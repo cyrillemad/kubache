@@ -1,0 +1,125 @@
+{
+  "namespace": "createoreexcavation",
+  "name": "Create Ore Excavation",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2022 tom5454",
+  "source": {
+    "repository": "https://github.com/tom5454/Create-Ore-Excavation",
+    "commit": "724e18dd2c792440976c0ec469d56d9f2c5e8411",
+    "java": [
+      "NeoForge/src/platform-shared/java",
+      "NeoForge/src/main/java"
+    ],
+    "generated": "NeoForge/src/generated/resources"
+  },
+  "jar": {
+    "project": "ResbpANg",
+    "version": "1.6.8",
+    "version_id": "tivxiPTo",
+    "file": "createoreexcavation-1.21-1.6.8.jar",
+    "url": "https://cdn.modrinth.com/data/ResbpANg/versions/tivxiPTo/createoreexcavation-1.21-1.6.8.jar",
+    "sha512": "844ae32ff0d22f4d3c83db3bae2f6edc0f74cd1a530f900bf18829838d5a354b1e439e52688416130d9fd9a52c3310458bbdbc7458f4c1c1d8ffb088ae802d32"
+  },
+  "creative_tab": {
+    "name": "create_ore_excavation",
+    "icon": "drilling_machine"
+  },
+  "blocks": [
+    {
+      "name": "drilling_machine",
+      "entity": true,
+      "why": "Registration.DRILL_BLOCK: DrillBlock, SharedProperties::copperMetal then MultiblockPart.props() (strength 10, noOcclusion), pickaxe and iron tool, item MultiBlockItem stacksTo(1); DrillBlockEntity. The port's minimal machine is this one block drawing the jar's drill_model, without the ghost parts",
+      "declaration": {
+        "template": "minecraft:copper_block",
+        "properties": {
+          "hardness": 10.0,
+          "explosion_resistance": 10.0,
+          "requires_tool": true,
+          "sounds": "minecraft:copper_block",
+          "occludes": false
+        },
+        "item": true,
+        "components": {
+          "minecraft:max_stack_size": 1
+        },
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          }
+        },
+        "default_state": {
+          "facing": "north"
+        }
+      }
+    }
+  ],
+  "items": [
+    {
+      "name": "drill",
+      "why": "Registration.NORMAL_DRILL: Item, tool (stacksTo(1)), tagged #createoreexcavation:drills",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1
+      }
+    },
+    {
+      "name": "diamond_drill",
+      "why": "Registration.DIAMOND_DRILL: Item, tool (stacksTo(1)), tagged #createoreexcavation:drills",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1
+      }
+    },
+    {
+      "name": "netherite_drill",
+      "why": "Registration.NETHERITE_DRILL: Item, tool (stacksTo(1)), tagged #createoreexcavation:drills",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1
+      }
+    },
+    {
+      "name": "raw_diamond",
+      "why": "Registration.RAW_DIAMOND: Item, default properties",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "raw_emerald",
+      "why": "Registration.RAW_EMERALD: Item, default properties",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "raw_redstone",
+      "why": "Registration.RAW_REDSTONE: Item, default properties",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "vein_finder",
+      "why": "Registration.VEIN_FINDER: OreVeinFinderItem, tool (stacksTo(1)); its use is the native mod's",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1
+      }
+    }
+  ],
+  "pending": {
+    "extractor": "block ExtractorBlock: the fluid well extractor comes with the full version",
+    "sample_drill": "block SampleDrillBlock: the sample drill comes with the full version",
+    "kinetic_input": "block KineticInputBlock: a ghost part of the multiblock, which the minimal machine does without",
+    "multiblock": "block MultiblockBlock: a ghost part of the multiblock, which the minimal machine does without",
+    "io_block": "block IOBlock: a ghost part of the multiblock, which the minimal machine does without",
+    "vein_atlas": "item OreVeinAtlasItem and its menu: the vein atlas comes with the full version"
+  }
+}

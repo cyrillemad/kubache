@@ -1,0 +1,751 @@
+//! The game glue: Create's engine driven through the mod API. Each subsystem is one module;
+//! `lib.rs` hands every hook to all of them through `SUBSYSTEMS`.
+
+pub(crate) mod advancements;
+pub mod blocks;
+#[cfg(feature = "kubache")]
+pub(crate) mod quick_build;
+#[cfg(feature = "kubache")]
+pub(crate) mod locks;
+#[cfg(feature = "kubache")]
+pub(crate) mod printing;
+#[cfg(feature = "kubache")]
+pub(crate) mod browser;
+#[cfg(feature = "kubache")]
+pub(crate) mod drinks;
+#[cfg(feature = "kubache")]
+pub(crate) mod delight;
+pub mod chunkload;
+pub mod contraptions;
+pub mod copycat;
+#[cfg(feature = "kubache")]
+pub(crate) mod preview;
+pub mod cracks;
+mod data_dir;
+pub mod debug_info;
+pub mod decor;
+pub mod diesel;
+pub mod display;
+pub(crate) mod drawn;
+pub mod entity_data;
+pub mod equipment;
+pub mod factory;
+pub mod fluids;
+pub mod foreign;
+pub mod gauges;
+pub mod interaction;
+pub mod items;
+pub(crate) mod journal;
+pub mod keys;
+pub mod kinetic_models;
+pub mod kinetics;
+pub(crate) mod lang;
+pub mod level_data;
+pub mod limits;
+#[macro_use]
+pub mod log;
+pub mod logistics;
+pub mod models;
+pub mod names;
+pub mod net;
+pub mod ore_veins;
+pub mod owned;
+pub mod packages;
+pub mod persist;
+pub mod pipelines;
+pub mod placement;
+pub(crate) mod ponder;
+pub mod probe;
+pub mod processing;
+pub mod redstone;
+pub mod schematics;
+pub mod sequencer;
+pub mod server;
+pub mod sources;
+pub mod states;
+pub mod stock;
+pub mod subsystem;
+pub mod trains;
+pub mod transmission;
+pub mod world;
+
+#[cfg(test)]
+#[path = "../test_support/temp_dir.rs"]
+mod temp_dir;
+
+#[cfg(test)]
+#[path = "../test_support/prompt.rs"]
+mod prompt;
+
+use crate::platform::text::TextContent;
+use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Text};
+use create_engine::world::StateTable;
+use server::ServerLevel;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use subsystem::Subsystem;
+
+/// Resolve a stack's hover name in the caller's language for plain labels and search.
+pub(crate) fn item_name(host: &dyn Host, stack: &ItemStack) -> String {
+    host.hover_name(stack)
+        .map(|name| host.text_string(&name))
+        .unwrap_or_default()
+}
+
+/// Keep the name as a translation argument: its style and any literal percent signs are data.
+pub(crate) fn item_name_message(
+    key: &str,
+    fallback: Option<&str>,
+    mut name: Text,
+    count: Option<u32>,
+) -> Text {
+    if let Some(count) = count {
+        name = name.append(Text::literal(format!(" x{count}")));
+    }
+    Text::new(TextContent::Translatable {
+        key: key.to_owned(),
+        fallback: fallback.map(str::to_owned),
+        arguments: vec![name],
+    })
+}
+
+/// `BlockState.isAir` by block name: air, cave air, void air.
+pub(crate) fn is_air(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    )
+}
+
+/// A saved float: the NaN or infinity a damaged save holds reads as 0.
+pub(crate) fn finite_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// A saved float kept as its bits in an int: the NaN or infinity a damaged save holds reads
+/// as 0.
+pub(crate) fn f32_from_int_bits(bits: i32) -> f32 {
+    finite_f32(f32::from_bits(bits as u32))
+}
+
+/// `items` as whole records of `N`; none where a partial record trails, since every record
+/// after it would be misaligned.
+pub(crate) fn records<const N: usize, T>(items: &[T]) -> Option<&[[T; N]]> {
+    let (chunks, rest) = items.as_chunks::<N>();
+    rest.is_empty().then_some(chunks)
+}
+
+/// `ints` as records of `N` ints, each with the entry of `items` beside it; none when the last
+/// record is partial or the counts differ (a damaged save reads as nothing, never as a part).
+pub(crate) fn paired<'a, const N: usize>(
+    ints: &'a [i32],
+    items: &'a [Tag],
+) -> Option<impl Iterator<Item = (&'a [i32; N], &'a Tag)>> {
+    let chunks = records::<N, _>(ints)?;
+    (chunks.len() == items.len()).then(|| chunks.iter().zip(items))
+}
+
+/// `tag` under `key` of `data`, or no `key` at all for none: a compound written before keeps no
+/// entry that has nothing to say now.
+pub(crate) fn put_or_remove(data: &mut Compound, key: &str, tag: Option<Tag>) {
+    match tag {
+        Some(t) => {
+            data.insert(key.into(), t);
+        }
+        None => {
+            data.remove(&key.into());
+        }
+    }
+}
+
+/// A saved double: the NaN or infinity a damaged save holds reads as 0.
+pub(crate) fn finite_f64(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// A saved double kept as two ints, high half first: the NaN or infinity a damaged save holds
+/// reads as 0.
+pub(crate) fn f64_from_halves(hi: i32, lo: i32) -> f64 {
+    finite_f64(f64::from_bits(
+        (u64::from(hi as u32) << 32) | u64::from(lo as u32),
+    ))
+}
+
+/// A double as the two ints [`f64_from_halves`] reads, high half first.
+pub(crate) fn f64_to_halves(v: f64) -> (i32, i32) {
+    let bits = v.to_bits();
+    ((bits >> 32) as u32 as i32, bits as u32 as i32)
+}
+
+/// A saved fraction (a progress, a lid, a position along a belt): within 0 to 1, and 0 for what
+/// is no number.
+pub(crate) fn unit_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Every subsystem, in the order their level ticks run.
+///
+/// Before the kinetic solve, so that what they change turns in this tick's solve:
+/// - `Equipment`: backtanks fill (first, ahead of Create's own tick).
+/// - `Kinetics`: cranks and valves turn down, water wheels, clutches and gearshifts follow
+///   redstone, chain drives, sequenced gearshifts. It declares the `create:kinetic` block entity
+///   type in `register`, so whatever attaches to `kinetics::kind()` there comes after it.
+/// - `Blocks`: sliding doors (postboxes open and shut at their menu, not here).
+/// - `Redstone`: latches, controller rails, diodes, lamps, cuckoo clocks, links, then the
+///   contents touched since the last tick.
+/// - `Controller` (linked controllers), `Display` (display links), `Contraptions` (bearings,
+///   their actors, gantries, windmills, stickers, pistons, mounted interfaces, lifts; their
+///   assemblies wait for the walk) and its `Drawing`.
+/// - `Processing`: what comes before the machines' turns (deployers' redstone, nozzles, crushing
+///   wheel controllers, blaze burners).
+/// - `Fluids`: pipes and pumps, boilers, valves and hoses, tank states, spouts, drains.
+/// - `Carts`, then `Trains` (the controls, the trains, the HUD, curves) and `TrainControls`.
+/// - `Logistics`: vaults, chutes, then the level's block-entity walk: every block entity in
+///   `Level.blockEntityTickers` order, its `KineticBlockEntity.tick` first, then its own turn
+///   (pipes, tanks, spouts, drains, funnels, tunnels, depots, belts whose machines answer
+///   `belt_process`, presses, mixers, basins, saws, drills, deployers, millstones, fans,
+///   crushers, crafters, sequenced gearshifts and cranks, contraption anchors answering
+///   `assembleNextTick`); and `Entities`, its part of the kinetic type.
+/// - `processing::Tools`: what the machines' turns leave for clients, and the entities inside
+///   turning saws and drills.
+/// - `Arms`: mechanical arms, weighted ejectors.
+/// - `redstone::Detectors`: smart observers and threshold switches, reading this tick's tank
+///   changes before `fluids::Tanks` hands them on (and drains them).
+/// - `kinetics::Solve`: the base ticks of block entities placed since the walk, the network
+///   is solved, speeds go to clients.
+///
+/// After the solve:
+/// - `Gauges`: dials the solve moved.
+/// - `Packages`, `Stock`, `Schematics`, `Decor`, `Seats`, `Copycats`, `Items`: the
+///   subsystems that tick after Create's own.
+/// - `Comparators`, last: comparators beside every block whose output changed read it again.
+///
+/// The same order is the order the shared moments ask them in: the wheel goes to the train
+/// controls before the value boxes; a left click to decor before the items; a placement to the
+/// equipment before the items; the kinetic world hears of a block change before the others.
+pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
+    // First: a placement over a limit reaches no other subsystem.
+    &limits::Limits,
+    #[cfg(feature = "kubache")]
+    &browser::Browser,
+    #[cfg(feature = "kubache")]
+    &locks::Locks,
+    #[cfg(feature = "kubache")]
+    &drinks::Drinks,
+    #[cfg(feature = "kubache")]
+    &delight::Delight,
+    #[cfg(feature = "kubache")]
+    &delight::nutrition::Nutrition,
+    #[cfg(feature = "kubache")]
+    &drinks::source::Source,
+    #[cfg(feature = "kubache")]
+    &quick_build::Builder,
+    &equipment::Equipment,
+    &items::potato::PotatoCannon,
+    &kinetics::Kinetics,
+    // After Kinetics: counts the block entity type it registers as it loads.
+    &limits::Loaded,
+    &blocks::Blocks,
+    &redstone::Redstone,
+    &contraptions::controller::Controller,
+    &display::Display,
+    &contraptions::Contraptions,
+    &contraptions::draw::Drawing,
+    &processing::Processing,
+    &fluids::Fluids,
+    &trains::Carts,
+    &trains::Trains,
+    &trains::TrainControls,
+    &contraptions::colliders::Colliders,
+    &interaction::Interaction,
+    &ponder::Ponder,
+    &logistics::Logistics,
+    // Right after Logistics: the new core's belts (off unless `KUBACHE_FACTORY=new`).
+    &factory::Factory,
+    &logistics::Entities,
+    &processing::Tools,
+    &logistics::Arms,
+    &redstone::Detectors,
+    &fluids::Tanks,
+    &kinetics::Solve,
+    &gauges::Gauges,
+    &sources::Sources,
+    &packages::Packages,
+    &stock::Stock,
+    &schematics::Schematics,
+    &decor::Decor,
+    &contraptions::seats::Seats,
+    &copycat::Copycats,
+    &items::Items,
+    &redstone::Comparators,
+    &advancements::Owners,
+    &placement::Placement,
+    &chunkload::ChunkLoad,
+    &ore_veins::OreVeins,
+    &diesel::Diesel,
+    &debug_info::DebugInfo,
+];
+
+thread_local! {
+    /// The columns of each level whose saved data the subsystems have been given.
+    static COLUMNS: RefCell<HashSet<(usize, [i32; 2])>> = RefCell::new(HashSet::new());
+    /// The client's copy of the engine's state table, for drawing (a client of a remote server
+    /// has no server thread of its own to build it).
+    static CLIENT_TABLE: RefCell<Option<StateTable>> = const { RefCell::new(None) };
+}
+
+/// A block entity being drawn (`block_entity_submit`, or one the glue draws itself riding a
+/// structure).
+pub struct Submit<'a> {
+    pub pos: [i32; 3],
+    pub block: &'a str,
+    pub state: crate::platform::BlockState,
+    pub entity: crate::platform::BlockEntityDataView<'a>,
+    pub draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
+}
+
+impl<'a> Submit<'a> {
+    pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
+        Submit {
+            pos: event.pos,
+            block: event.block,
+            state: event.state,
+            entity: event.entity,
+            draw: &mut *event.draw,
+        }
+    }
+}
+
+fn group_id([x, y, z]: [i32; 3]) -> u64 {
+    ((i64::from(x) & 0x3FF_FFFF) << 38
+        | (i64::from(z) & 0x3FF_FFFF) << 12
+        | (i64::from(y) & 0xFFF)) as u64
+}
+
+/// `ConnectivityHandler.isConnected` for connected textures: the block at `pos` joins the blocks
+/// of the multiblock whose controller is `controller` (`BlockPos.asLong`), none for None.
+pub fn connection_group(
+    lv: &mut server::ServerLevel<'_>,
+    pos: [i32; 3],
+    controller: Option<[i32; 3]>,
+) {
+    let group = controller.map(group_id);
+    let level = lv.level;
+    let _ = level.set_connection_group(&mut *lv.host, pos, group);
+}
+
+/// Registers one of Create's particle types (`ICustomParticleData.createType`, which does not
+/// override the limiter). Each particle keeps its own state, so the options carry nothing.
+pub fn particle_type(
+    r: &mut dyn crate::platform::Registrar,
+    id: &str,
+) -> crate::platform::ParticleType<()> {
+    r.register_particle_type(
+        id,
+        false,
+        crate::platform::ParticleMapCodec::unit(),
+        crate::platform::ParticleStreamCodec::wire(),
+    )
+}
+
+/// The server's block entity of a `block_entity_on_load`, and the host to reach it with.
+pub fn loaded_entity<'a>(
+    subject: &'a mut crate::platform::BlockEntitySideScope<'_>,
+) -> Option<(
+    crate::platform::BlockEntityRef,
+    &'a mut dyn crate::platform::ServerHost,
+)> {
+    let crate::platform::BlockEntitySideScope::Server(scope) = subject else {
+        return None;
+    };
+    let entity = scope.with_view(|v| v.handle())?;
+    Some((entity, scope.host()))
+}
+
+/// `player`'s client got (or, behind, missed changes in) `columns` of `lv`: their machines go to
+/// it whole, as Create syncs block entities with a chunk sent.
+pub(crate) fn chunk_sent_columns(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    columns: &[[i32; 2]],
+) {
+    if columns.is_empty() {
+        return;
+    }
+    logistics::send_chunk_machines(lv, player, columns);
+    logistics::arms::send_chunk_arms(lv, player, columns);
+    processing::send_chunk_deployers(lv, player, columns);
+    // The new core's lines of these columns, as snapshots (F3).
+    if factory::enabled() {
+        factory::net::chunk_sent(lv, player, columns);
+    }
+}
+
+/// A test of "is this column one of `columns`" that stays cheap for one column and for many.
+pub(crate) fn column_filter(columns: &[[i32; 2]]) -> impl Fn([i32; 2]) -> bool + '_ {
+    let set: Option<HashSet<[i32; 2]>> =
+        (columns.len() > 8).then(|| columns.iter().copied().collect());
+    move |c| match &set {
+        Some(set) => set.contains(&c),
+        None => columns.contains(&c),
+    }
+}
+
+/// Gives the subsystems column `chunk`'s saved data, once while it is loaded: when the column
+/// loads, or earlier when one of its block entities loads first.
+pub fn ensure_column(host: &mut dyn ServerHost, dimension: &str, chunk: [i32; 2]) {
+    let Some(mut lv) = ServerLevel::new(host, dimension) else {
+        return;
+    };
+    if !COLUMNS.with_borrow_mut(|c| c.insert((lv.dim, chunk))) {
+        return;
+    }
+    load_column(&mut lv, chunk);
+}
+
+fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+    let data = persist::read(lv, chunk);
+    // Old keys move into the railway, which is not read yet (the overworld opens it): the column
+    // is neither read nor rewritten now, and is asked for again.
+    if trains::railway_data::legacy_waits(lv, &data) {
+        forget_column(lv.dim, chunk);
+        return;
+    }
+    for s in SUBSYSTEMS {
+        s.chunk_load(lv, chunk, &data);
+    }
+    let legacy = persist::holds_legacy(&data);
+    if legacy {
+        persist::mark_unsaved(lv.dim, chunk);
+    }
+    entity_data::load(lv, chunk, legacy);
+}
+
+/// Has the subsystems read the data block entities of `lv` loaded since they last asked: a
+/// column's when it comes in, then each one `/data` or a placement gives a block entity.
+pub fn load_entities(lv: &mut ServerLevel<'_>) {
+    for chunk in entity_data::pending_columns(lv) {
+        if COLUMNS.with_borrow_mut(|c| c.insert((lv.dim, chunk))) {
+            load_column(lv, chunk);
+        } else {
+            entity_data::load(lv, chunk, false);
+        }
+    }
+}
+
+/// Column `chunk` of level `dim` left: the next load reads its data again.
+pub fn forget_column(dim: usize, chunk: [i32; 2]) {
+    COLUMNS.with_borrow_mut(|c| c.remove(&(dim, chunk)));
+}
+
+/// Forgets every column (the world closed).
+pub fn forget_columns() {
+    COLUMNS.with_borrow_mut(HashSet::clear);
+}
+
+/// Runs `f` on the client's state table, building it on first use. `None` when Create's blocks
+/// are not in the game.
+pub fn client_table<R>(host: &dyn Host, f: impl FnOnce(&StateTable) -> R) -> Option<R> {
+    CLIENT_TABLE.with_borrow_mut(|t| {
+        if t.is_none() {
+            *t = states::open(host);
+        }
+        t.as_ref().map(f)
+    })
+}
+
+/// The Create block and facts of `state` on this client, as its table knows them.
+pub(crate) fn client_state(
+    host: &dyn Host,
+    state: crate::platform::BlockState,
+) -> Option<(create_engine::Block, create_engine::parts::StateInfo)> {
+    client_table(host, |t| {
+        t.get(states::id(state)?)
+            .map(|(block, info)| (block, *info))
+    })
+    .flatten()
+}
+
+/// A block's answer to a click (`create_engine::block_use`) as the hook's result.
+pub(crate) fn click_result(
+    answer: create_engine::block_use::Answer,
+) -> crate::platform::InteractionResult {
+    match answer {
+        create_engine::block_use::Answer::Success => crate::platform::InteractionResult::Success,
+        create_engine::block_use::Answer::Fail => crate::platform::InteractionResult::Fail,
+    }
+}
+
+/// The client left its world.
+pub fn client_reset(_host: &mut dyn ClientHost) {
+    CLIENT_TABLE.with_borrow_mut(|t| *t = None);
+    models::forget();
+    for s in SUBSYSTEMS {
+        s.client_reset();
+    }
+}
+
+/// Whether `block` is in the block tag named `tag` (`minecraft:rails`): the tag's key is looked
+/// up in `tags` by its name, and `None` when the name or the tag does not exist.
+pub fn block_in_tag(
+    tags: &dyn crate::platform::Tags,
+    block: crate::platform::BlockKey,
+    tag: &str,
+) -> Option<bool> {
+    tags.block_in_tag(
+        block,
+        tags.key(&crate::platform::Identifier::parse(tag).ok()?)?
+            .typed(),
+    )
+}
+
+/// The block-local boxes of `state`'s `kind` shape at `pos` (`BlockState.getShape`,
+/// `getCollisionShape`), none when the level or state is unavailable.
+pub fn block_shape(
+    level: crate::platform::LevelRef,
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+    pos: [i32; 3],
+    kind: crate::platform::BlockShapeKind,
+) -> Option<Vec<[f64; 6]>> {
+    let mut boxes = Vec::new();
+    level
+        .visit_block_shape(host, state, pos, kind, &mut |b| {
+            boxes.push(b);
+            std::ops::ControlFlow::Continue(())
+        })
+        .map(|_| boxes)
+}
+
+/// The world-space boxes of the block collision shapes meeting `bounds`
+/// (`CollisionGetter.getBlockCollisions`), none when the level is unavailable.
+pub fn collision_boxes(
+    level: crate::platform::LevelRef,
+    host: &dyn crate::platform::Host,
+    bounds: [f64; 6],
+) -> Option<Vec<[f64; 6]>> {
+    let mut boxes = Vec::new();
+    level
+        .visit_block_collisions(host, bounds, &mut |shape| {
+            boxes.extend(shape.boxes());
+            std::ops::ControlFlow::Continue(())
+        })
+        .map(|_| boxes)
+}
+
+/// The entities riding `entity`, none when it cannot be read.
+pub fn passengers(
+    entity: crate::platform::EntityRef,
+    host: &dyn crate::platform::Host,
+) -> Option<Vec<crate::platform::EntityRef>> {
+    let mut riders = Vec::new();
+    entity
+        .visit_passengers(host, &mut |rider| {
+            riders.push(rider);
+            std::ops::ControlFlow::Continue(())
+        })
+        .ok()
+        .map(|_| riders)
+}
+
+/// `living`'s modifiers on `attribute`, none when it cannot be read; one whose id does not parse
+/// is left out.
+pub fn attribute_modifiers(
+    living: crate::platform::LivingRef,
+    host: &dyn crate::platform::Host,
+    attribute: &str,
+) -> Option<Vec<crate::platform::AttributeModifier>> {
+    let mut modifiers = Vec::new();
+    living
+        .visit_attribute_modifiers(host, attribute, &mut |m| {
+            if let Ok(id) = crate::platform::Identifier::parse(m.id) {
+                modifiers.push(crate::platform::AttributeModifier::new(
+                    id,
+                    m.amount,
+                    m.operation,
+                ));
+            }
+            std::ops::ControlFlow::Continue(())
+        })
+        .ok()
+        .map(|_| modifiers)
+}
+
+/// The menu `uuid`'s player has open, when its window is `window`.
+pub fn open_menu(
+    host: &dyn crate::platform::Host,
+    uuid: u128,
+    window: i32,
+) -> Option<crate::platform::MenuRef> {
+    let menu = host.player(uuid)?.container_menu(host)?;
+    (menu.container_id(host) == Some(window)).then_some(menu)
+}
+
+/// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`).
+pub fn close_menu(host: &mut dyn crate::platform::ServerHost, uuid: u128) {
+    if let Some(menu) = host
+        .player(uuid)
+        .and_then(|player| player.container_menu(&*host))
+    {
+        menu.close_container(host);
+    }
+}
+
+#[cfg(test)]
+mod item_name_tests {
+    use super::*;
+    use crate::platform::text::TextStyle;
+
+    #[test]
+    fn item_name_message_keeps_the_style_and_count() {
+        let mut style = TextStyle::default();
+        style.color = Some("#9E57CE".into());
+        style.italic = Some(true);
+        let name = Text::literal("Cogwheel").with_style(style);
+        let message = item_name_message("create.send", Some("Send %1$s"), name.clone(), Some(4));
+        assert_eq!(
+            message.content,
+            TextContent::Translatable {
+                key: "create.send".into(),
+                fallback: Some("Send %1$s".into()),
+                arguments: vec![name.append(Text::literal(" x4"))],
+            }
+        );
+    }
+
+    #[test]
+    fn item_name_message_never_treats_an_items_percent_signs_as_placeholders() {
+        let name = Text::literal("Cog %s %1$s");
+        let message = item_name_message("create.send", Some("Send %s"), name.clone(), None);
+        assert_eq!(
+            message.content,
+            TextContent::Translatable {
+                key: "create.send".into(),
+                fallback: Some("Send %s".into()),
+                arguments: vec![name],
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::*;
+
+    #[test]
+    fn saved_floats_that_are_not_finite_read_as_zero() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(finite_f32(v), 0.0);
+            assert_eq!(unit_f32(v), 0.0);
+        }
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(finite_f64(v), 0.0);
+        }
+        assert_eq!(finite_f32(-90.5), -90.5);
+        assert_eq!(finite_f64(12.25), 12.25);
+    }
+
+    #[test]
+    fn a_double_kept_as_two_ints_round_trips() {
+        for v in [0.0, 12.25, -3.5e10, f64::MIN_POSITIVE, f64::MAX, -64.0] {
+            let (hi, lo) = f64_to_halves(v);
+            assert_eq!(f64_from_halves(hi, lo), v);
+        }
+        let (hi, lo) = f64_to_halves(-2.0);
+        assert!(hi < 0);
+        assert_eq!(f64_from_halves(hi, lo), -2.0);
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (hi, lo) = f64_to_halves(v);
+            assert_eq!(f64_from_halves(hi, lo), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_float_kept_as_int_bits_reads_finite() {
+        for v in [0.0f32, 1.5, -90.5, f32::MAX] {
+            assert_eq!(f32_from_int_bits(v.to_bits() as i32), v);
+        }
+        assert_eq!(f32_from_int_bits((-1.0f32).to_bits() as i32), -1.0);
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(f32_from_int_bits(v.to_bits() as i32), 0.0);
+        }
+    }
+
+    #[test]
+    fn records_split_whole_records_and_refuse_a_ragged_tail() {
+        assert_eq!(
+            records::<3, _>(&[1, 2, 3, 4, 5, 6]),
+            Some(&[[1, 2, 3], [4, 5, 6]][..])
+        );
+        assert_eq!(records::<4, i32>(&[]), Some(&[][..]));
+        assert_eq!(records::<3, _>(&[1, 2, 3, 4]), None);
+        assert_eq!(records::<2, _>(&[7]), None);
+    }
+
+    #[test]
+    fn records_split_bytes_too() {
+        assert_eq!(records::<2, u8>(&[1, 2, 3, 4]), Some(&[[1, 2], [3, 4]][..]));
+        assert_eq!(records::<2, u8>(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn put_or_remove_inserts_a_tag_and_drops_the_key_for_none() {
+        let mut data = Compound::from([("keep".into(), Tag::Int(1))]);
+        put_or_remove(&mut data, "a", Some(Tag::Int(5)));
+        assert_eq!(data.get(&"a".into()), Some(&Tag::Int(5)));
+        put_or_remove(&mut data, "a", Some(Tag::Int(6)));
+        assert_eq!(data.get(&"a".into()), Some(&Tag::Int(6)));
+        put_or_remove(&mut data, "a", None);
+        assert_eq!(data.get(&"a".into()), None);
+        put_or_remove(&mut data, "never", None);
+        assert_eq!(data.get(&"never".into()), None);
+        assert_eq!(data.get(&"keep".into()), Some(&Tag::Int(1)));
+    }
+
+    #[test]
+    fn paired_zips_records_with_their_entries_only_when_the_counts_agree() {
+        let items = [Tag::Int(10), Tag::Int(20)];
+        let rows: Vec<_> = paired::<2>(&[1, 2, 3, 4], &items).unwrap().collect();
+        assert_eq!(
+            rows,
+            vec![(&[1, 2], &Tag::Int(10)), (&[3, 4], &Tag::Int(20))]
+        );
+        assert!(paired::<2>(&[1, 2, 3, 4, 5], &items).is_none());
+        assert!(paired::<2>(&[1, 2, 3, 4], &items[..1]).is_none());
+        assert!(paired::<2>(&[1, 2], &items).is_none());
+        assert_eq!(paired::<3>(&[], &[]).unwrap().count(), 0);
+        assert!(paired::<3>(&[], &items).is_none());
+    }
+
+    #[test]
+    fn saved_fractions_stay_within_zero_to_one() {
+        assert_eq!(unit_f32(-3.5), 0.0);
+        assert_eq!(unit_f32(7.0), 1.0);
+        assert_eq!(unit_f32(0.25), 0.25);
+        assert_eq!(unit_f32(1.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod air_tests {
+    use super::is_air;
+
+    #[test]
+    fn air_is_the_three_air_blocks_only() {
+        for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
+            assert!(is_air(name), "{name}");
+        }
+        for name in [
+            "minecraft:structure_void",
+            "minecraft:water",
+            "air",
+            "create:shaft",
+        ] {
+            assert!(!is_air(name), "{name}");
+        }
+    }
+}

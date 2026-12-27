@@ -1,0 +1,168 @@
+//! `AssemblyOperatorBlockItem`, the item of the mechanical press, the mechanical mixer, the
+//! spout and the deployer: placed on top of what it works on (a horizontal belt, a basin, a
+//! depot or a weighted ejector), it goes two above it, leaving room for its head, whisk or
+//! nozzle; with that spot taken nothing is placed. Elsewhere it places as a block item does.
+//!
+//! The placement two above is `BlockItem.place` with the click moved there
+//! (`AssemblyOperatorUseContext`: the top face of that spot): the state Create gives the block
+//! there (`logistics::placement::placed_state`), the spot free of entities, the placement's
+//! `entity_place` (the placer's ownership, the symmetry wand) coming from `place_block`, the
+//! place sound, one used up outside creative.
+
+use super::super::items::{obstructed, sneaking};
+use super::super::server::ServerLevel;
+use super::super::states;
+use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockFace, BlockState, ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    Registrar, ServerHost, UseOnEvent,
+};
+use create_engine::Block;
+use create_engine::belt::Slope;
+use create_engine::kinetics::Dir;
+use create_engine::parts::StateInfo;
+
+/// The blocks whose items are `AssemblyOperatorBlockItem`s (`AllBlocks`).
+const OPERATORS: [Block; 4] = [
+    Block::MechanicalPress,
+    Block::MechanicalMixer,
+    Block::Spout,
+    Block::Deployer,
+];
+
+pub(super) fn register(r: &mut dyn Registrar) {
+    for block in OPERATORS {
+        let item = r.item_key(block.id());
+        r.item_part(item, OperatorItem);
+    }
+}
+
+/// `operatesOn`: a horizontal belt, a basin, a depot or a weighted ejector.
+fn operates_on((block, info): (Block, StateInfo)) -> bool {
+    match block {
+        Block::Belt => info.belt.is_some_and(|s| s.slope == Slope::Horizontal),
+        Block::Basin | Block::Depot | Block::WeightedEjector => true,
+        _ => false,
+    }
+}
+
+/// `place`'s test: the block placed on (behind the clicked face of the spot the item would go)
+/// when it is clicked from above and operated on, and so the spot two above it.
+/// `info_at` reads Create's blocks, `replaceable` whether a spot can be replaced.
+fn moved_spot(
+    event: &UseOnEvent<'_>,
+    info_at: impl Fn([i32; 3]) -> Option<(Block, StateInfo)>,
+    replaceable: impl Fn([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
+    if event.face != [0, 1, 0] {
+        return None;
+    }
+    // `context.getClickedPos().relative(context.getClickedFace().getOpposite())`: the clicked
+    // block, or the one under it when the clicked block is replaced.
+    let p = event.pos;
+    let on = if replaceable(p) {
+        [p[0], p[1] - 1, p[2]]
+    } else {
+        p
+    };
+    info_at(on)
+        .filter(|i| operates_on(*i))
+        .map(|_| [on[0], on[1] + 2, on[2]])
+}
+
+struct OperatorItem;
+
+#[crate::platform::sunrise_part]
+impl ItemPart for OperatorItem {
+    fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        match host {
+            HostSide::Server(host) => use_on(host, event),
+            HostSide::Client(host) => predict(host, event),
+        }
+    }
+}
+
+/// The client's answer, as the server's will be, so it does not place the block where the
+/// item would go elsewhere.
+fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
+    let level = host.level(host.dimension())?;
+    let facts = host.block_states();
+    let state_at = |p: [i32; 3]| level.block_state(&*host, p);
+    let info_at = |p: [i32; 3]| super::super::client_state(&*host, state_at(p)?);
+    let replaceable = |p: [i32; 3]| state_at(p).is_some_and(|s| facts.replaceable(s) == Some(true));
+    let up = moved_spot(event, info_at, replaceable)?;
+    Some(if replaceable(up) {
+        InteractionResult::Success
+    } else {
+        InteractionResult::Fail
+    })
+}
+
+fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
+    let player = host.player(event.player)?;
+    let dimension = player.dimension(&*host)?.to_string();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let up = moved_spot(event, |p| lv.info(p), |p| lv.free(p))?;
+    // `if (level.getBlockState(placedOnPos.above(2)).canBeReplaced()) .. else return FAIL`.
+    if !lv.free(up) {
+        return Some(InteractionResult::Fail);
+    }
+    let block = OPERATORS
+        .into_iter()
+        .find(|b| event.stack.item().name(&*lv.host) == b.id())?;
+    // `getPlacementState` with the click on the top face of the spot.
+    let state = {
+        let facts = lv.host.block_states();
+        let default = lv.host.block_state_default(states::key(block))?;
+        let set = |s: BlockState, k: &str, v: &str| s.with(&facts, k, v).unwrap_or(s);
+        let water = lv
+            .block_state(up)
+            .and_then(|s| lv.host.block_state_string(s))
+            .is_some_and(|t| t == "minecraft:water[level=0]");
+        let default = if water {
+            set(default, "waterlogged", "true")
+        } else {
+            default
+        };
+        let rotation = player.entity().rotation(&*lv.host).unwrap_or([0.0, 0.0]);
+        let ctx = create_engine::place::Context {
+            yaw: rotation[0],
+            pitch: rotation[1],
+            sneaking: sneaking(&*lv.host, player),
+            clicked_face: Dir::Up,
+            operator: true,
+        };
+        let neighbours = create_engine::place::Neighbours(&|pos| lv.info(pos));
+        match super::super::logistics::placement::placed_state(
+            block,
+            default,
+            water,
+            up,
+            ctx,
+            &set,
+            &neighbours,
+        ) {
+            Some(None) => return Some(InteractionResult::Fail),
+            Some(Some(s)) => s,
+            None => default,
+        }
+    };
+    // `BlockItem.canPlace`: no entity in the way.
+    if obstructed(&lv, state, up) {
+        return Some(InteractionResult::Fail);
+    }
+    // `BlockItem.placeBlock`; `place_block` tells every `entity_place` listener, a veto comes
+    // back as `Canceled`.
+    let level = lv.level;
+    if player
+        .place_block(&mut *lv.host, level, up, state, BlockFace::Up, true)
+        .is_err()
+    {
+        return Some(InteractionResult::Fail);
+    }
+    if !crate::glue::items::use_one(&mut *lv.host, player, event.hand) {
+        return Some(InteractionResult::Fail);
+    }
+    lv.place_sound(up);
+    Some(InteractionResult::Success)
+}

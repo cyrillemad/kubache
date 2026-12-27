@@ -1,0 +1,43 @@
+[workspace]
+members = ["dist-format", "publish", "gate", "launcher", "e2e", "report"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.3"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+base64 = "0.22"
+data-encoding = "2"
+rand = "0.8"
+tempfile = "3"
+tar = { version = "0.4", default-features = false }
+zstd = "0.13"
+anyhow = "1"
+rayon = "1"
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+dirs = "5"
+rusty-s3 = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+semver = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+hmac = "0.12"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tower = { version = "0.5", features = ["util"] }
+async-trait = "0.1"
+http-body-util = "0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+self-replace = "1"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+ratatui = "0.29"
+arboard = { version = "3", default-features = false }

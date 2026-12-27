@@ -1,0 +1,28 @@
+[package]
+name = "create"
+version = "6.0.11-0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Create for Sunrise: the native mod (game glue on the mod API)"
+
+[features]
+# Requires Kubache's extended inventory and permission API.
+kubache = ["dep:getrandom"]
+
+[dependencies.getrandom]
+version = "0.2"
+optional = true
+
+[dependencies]
+toml = "1.1"
+# The API is part of this source tree.
+sunrise-mod-api = { path = "../../../core/crates/sunrise-mod-api" }
+# Create's rules as plain Rust with no game types.
+create-engine = { path = "src/engine" }
+# The new factory core (belt lines, journal, ledger), no engine or game types.
+factory = { path = "src/factory" }
+log = { version = "0.4" }
+
+[dev-dependencies]
+sunrise-mod-api = { path = "../../../core/crates/sunrise-mod-api", features = ["testing"] }

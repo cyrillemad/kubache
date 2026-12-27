@@ -1,0 +1,14 @@
+{
+  "layers": {
+    "humanoid": [
+      {
+        "texture": "create:copper_diving"
+      }
+    ],
+    "humanoid_baby": [
+      {
+        "texture": "minecraft:copper"
+      }
+    ]
+  }
+}

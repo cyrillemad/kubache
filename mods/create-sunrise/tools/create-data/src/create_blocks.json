@@ -1,0 +1,2177 @@
+[
+  {
+    "name": "acacia_window"
+  },
+  {
+    "name": "acacia_window_pane"
+  },
+  {
+    "name": "adjustable_chain_gearshift",
+    "entity": true
+  },
+  {
+    "name": "analog_lever",
+    "entity": true
+  },
+  {
+    "name": "andesite_alloy_block"
+  },
+  {
+    "name": "andesite_bars"
+  },
+  {
+    "name": "andesite_belt_funnel",
+    "entity": true
+  },
+  {
+    "name": "andesite_casing"
+  },
+  {
+    "name": "andesite_door",
+    "entity": true
+  },
+  {
+    "name": "andesite_encased_cogwheel",
+    "entity": true
+  },
+  {
+    "name": "andesite_encased_large_cogwheel",
+    "entity": true
+  },
+  {
+    "name": "andesite_encased_shaft",
+    "entity": true
+  },
+  {
+    "name": "andesite_funnel",
+    "entity": true
+  },
+  {
+    "name": "andesite_ladder"
+  },
+  {
+    "name": "andesite_pillar"
+  },
+  {
+    "name": "andesite_scaffolding"
+  },
+  {
+    "name": "andesite_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "andesite_tunnel",
+    "entity": true
+  },
+  {
+    "name": "asurine"
+  },
+  {
+    "name": "asurine_pillar"
+  },
+  {
+    "name": "bamboo_window"
+  },
+  {
+    "name": "bamboo_window_pane"
+  },
+  {
+    "name": "basin",
+    "entity": true
+  },
+  {
+    "name": "belt",
+    "entity": true
+  },
+  {
+    "name": "birch_window"
+  },
+  {
+    "name": "birch_window_pane"
+  },
+  {
+    "name": "black_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "black_postbox",
+    "entity": true
+  },
+  {
+    "name": "black_sail"
+  },
+  {
+    "name": "black_seat"
+  },
+  {
+    "name": "black_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "black_toolbox",
+    "entity": true
+  },
+  {
+    "name": "black_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "blaze_burner",
+    "entity": true
+  },
+  {
+    "name": "blue_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "blue_postbox",
+    "entity": true
+  },
+  {
+    "name": "blue_sail"
+  },
+  {
+    "name": "blue_seat"
+  },
+  {
+    "name": "blue_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "blue_toolbox",
+    "entity": true
+  },
+  {
+    "name": "blue_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "bound_cardboard_block"
+  },
+  {
+    "name": "brass_bars"
+  },
+  {
+    "name": "brass_belt_funnel",
+    "entity": true
+  },
+  {
+    "name": "brass_block"
+  },
+  {
+    "name": "brass_casing"
+  },
+  {
+    "name": "brass_door",
+    "entity": true
+  },
+  {
+    "name": "brass_encased_cogwheel",
+    "entity": true
+  },
+  {
+    "name": "brass_encased_large_cogwheel",
+    "entity": true
+  },
+  {
+    "name": "brass_encased_shaft",
+    "entity": true
+  },
+  {
+    "name": "brass_funnel",
+    "entity": true
+  },
+  {
+    "name": "brass_ladder"
+  },
+  {
+    "name": "brass_scaffolding"
+  },
+  {
+    "name": "brass_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "brass_tunnel",
+    "entity": true
+  },
+  {
+    "name": "brown_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "brown_postbox",
+    "entity": true
+  },
+  {
+    "name": "brown_sail"
+  },
+  {
+    "name": "brown_seat"
+  },
+  {
+    "name": "brown_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "brown_toolbox",
+    "entity": true
+  },
+  {
+    "name": "brown_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "calcite_pillar"
+  },
+  {
+    "name": "cardboard_block"
+  },
+  {
+    "name": "cart_assembler",
+    "entity": true
+  },
+  {
+    "name": "chain_conveyor",
+    "impact": 1.0,
+    "entity": true
+  },
+  {
+    "name": "cherry_window"
+  },
+  {
+    "name": "cherry_window_pane"
+  },
+  {
+    "name": "chocolate"
+  },
+  {
+    "name": "chute",
+    "entity": true
+  },
+  {
+    "name": "clipboard",
+    "entity": true
+  },
+  {
+    "name": "clockwork_bearing",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "clutch",
+    "entity": true
+  },
+  {
+    "name": "cogwheel",
+    "entity": true
+  },
+  {
+    "name": "content_observer",
+    "entity": true
+  },
+  {
+    "name": "contraption_controls",
+    "entity": true
+  },
+  {
+    "name": "controller_rail"
+  },
+  {
+    "name": "controls"
+  },
+  {
+    "name": "copper_backtank",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "copper_bars"
+  },
+  {
+    "name": "copper_casing"
+  },
+  {
+    "name": "copper_door",
+    "entity": true
+  },
+  {
+    "name": "copper_ladder"
+  },
+  {
+    "name": "copper_scaffolding"
+  },
+  {
+    "name": "copper_shingle_slab"
+  },
+  {
+    "name": "copper_shingle_stairs"
+  },
+  {
+    "name": "copper_shingles"
+  },
+  {
+    "name": "copper_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "copper_tile_slab"
+  },
+  {
+    "name": "copper_tile_stairs"
+  },
+  {
+    "name": "copper_tiles"
+  },
+  {
+    "name": "copper_valve_handle",
+    "capacity": 8.0,
+    "entity": true
+  },
+  {
+    "name": "copycat_bars"
+  },
+  {
+    "name": "copycat_base"
+  },
+  {
+    "name": "copycat_panel",
+    "entity": true
+  },
+  {
+    "name": "copycat_step",
+    "entity": true
+  },
+  {
+    "name": "creative_crate",
+    "entity": true
+  },
+  {
+    "name": "creative_fluid_tank",
+    "entity": true
+  },
+  {
+    "name": "creative_motor",
+    "capacity": 16384.0,
+    "entity": true
+  },
+  {
+    "name": "crimsite"
+  },
+  {
+    "name": "crimsite_pillar"
+  },
+  {
+    "name": "crimson_window"
+  },
+  {
+    "name": "crimson_window_pane"
+  },
+  {
+    "name": "crushing_wheel",
+    "impact": 8.0,
+    "entity": true
+  },
+  {
+    "name": "crushing_wheel_controller",
+    "entity": true
+  },
+  {
+    "name": "cuckoo_clock",
+    "impact": 1.0,
+    "entity": true
+  },
+  {
+    "name": "cut_andesite"
+  },
+  {
+    "name": "cut_andesite_brick_slab"
+  },
+  {
+    "name": "cut_andesite_brick_stairs"
+  },
+  {
+    "name": "cut_andesite_brick_wall"
+  },
+  {
+    "name": "cut_andesite_bricks"
+  },
+  {
+    "name": "cut_andesite_slab"
+  },
+  {
+    "name": "cut_andesite_stairs"
+  },
+  {
+    "name": "cut_andesite_wall"
+  },
+  {
+    "name": "cut_asurine"
+  },
+  {
+    "name": "cut_asurine_brick_slab"
+  },
+  {
+    "name": "cut_asurine_brick_stairs"
+  },
+  {
+    "name": "cut_asurine_brick_wall"
+  },
+  {
+    "name": "cut_asurine_bricks"
+  },
+  {
+    "name": "cut_asurine_slab"
+  },
+  {
+    "name": "cut_asurine_stairs"
+  },
+  {
+    "name": "cut_asurine_wall"
+  },
+  {
+    "name": "cut_calcite"
+  },
+  {
+    "name": "cut_calcite_brick_slab"
+  },
+  {
+    "name": "cut_calcite_brick_stairs"
+  },
+  {
+    "name": "cut_calcite_brick_wall"
+  },
+  {
+    "name": "cut_calcite_bricks"
+  },
+  {
+    "name": "cut_calcite_slab"
+  },
+  {
+    "name": "cut_calcite_stairs"
+  },
+  {
+    "name": "cut_calcite_wall"
+  },
+  {
+    "name": "cut_crimsite"
+  },
+  {
+    "name": "cut_crimsite_brick_slab"
+  },
+  {
+    "name": "cut_crimsite_brick_stairs"
+  },
+  {
+    "name": "cut_crimsite_brick_wall"
+  },
+  {
+    "name": "cut_crimsite_bricks"
+  },
+  {
+    "name": "cut_crimsite_slab"
+  },
+  {
+    "name": "cut_crimsite_stairs"
+  },
+  {
+    "name": "cut_crimsite_wall"
+  },
+  {
+    "name": "cut_deepslate"
+  },
+  {
+    "name": "cut_deepslate_brick_slab"
+  },
+  {
+    "name": "cut_deepslate_brick_stairs"
+  },
+  {
+    "name": "cut_deepslate_brick_wall"
+  },
+  {
+    "name": "cut_deepslate_bricks"
+  },
+  {
+    "name": "cut_deepslate_slab"
+  },
+  {
+    "name": "cut_deepslate_stairs"
+  },
+  {
+    "name": "cut_deepslate_wall"
+  },
+  {
+    "name": "cut_diorite"
+  },
+  {
+    "name": "cut_diorite_brick_slab"
+  },
+  {
+    "name": "cut_diorite_brick_stairs"
+  },
+  {
+    "name": "cut_diorite_brick_wall"
+  },
+  {
+    "name": "cut_diorite_bricks"
+  },
+  {
+    "name": "cut_diorite_slab"
+  },
+  {
+    "name": "cut_diorite_stairs"
+  },
+  {
+    "name": "cut_diorite_wall"
+  },
+  {
+    "name": "cut_dripstone"
+  },
+  {
+    "name": "cut_dripstone_brick_slab"
+  },
+  {
+    "name": "cut_dripstone_brick_stairs"
+  },
+  {
+    "name": "cut_dripstone_brick_wall"
+  },
+  {
+    "name": "cut_dripstone_bricks"
+  },
+  {
+    "name": "cut_dripstone_slab"
+  },
+  {
+    "name": "cut_dripstone_stairs"
+  },
+  {
+    "name": "cut_dripstone_wall"
+  },
+  {
+    "name": "cut_granite"
+  },
+  {
+    "name": "cut_granite_brick_slab"
+  },
+  {
+    "name": "cut_granite_brick_stairs"
+  },
+  {
+    "name": "cut_granite_brick_wall"
+  },
+  {
+    "name": "cut_granite_bricks"
+  },
+  {
+    "name": "cut_granite_slab"
+  },
+  {
+    "name": "cut_granite_stairs"
+  },
+  {
+    "name": "cut_granite_wall"
+  },
+  {
+    "name": "cut_limestone"
+  },
+  {
+    "name": "cut_limestone_brick_slab"
+  },
+  {
+    "name": "cut_limestone_brick_stairs"
+  },
+  {
+    "name": "cut_limestone_brick_wall"
+  },
+  {
+    "name": "cut_limestone_bricks"
+  },
+  {
+    "name": "cut_limestone_slab"
+  },
+  {
+    "name": "cut_limestone_stairs"
+  },
+  {
+    "name": "cut_limestone_wall"
+  },
+  {
+    "name": "cut_ochrum"
+  },
+  {
+    "name": "cut_ochrum_brick_slab"
+  },
+  {
+    "name": "cut_ochrum_brick_stairs"
+  },
+  {
+    "name": "cut_ochrum_brick_wall"
+  },
+  {
+    "name": "cut_ochrum_bricks"
+  },
+  {
+    "name": "cut_ochrum_slab"
+  },
+  {
+    "name": "cut_ochrum_stairs"
+  },
+  {
+    "name": "cut_ochrum_wall"
+  },
+  {
+    "name": "cut_scorchia"
+  },
+  {
+    "name": "cut_scorchia_brick_slab"
+  },
+  {
+    "name": "cut_scorchia_brick_stairs"
+  },
+  {
+    "name": "cut_scorchia_brick_wall"
+  },
+  {
+    "name": "cut_scorchia_bricks"
+  },
+  {
+    "name": "cut_scorchia_slab"
+  },
+  {
+    "name": "cut_scorchia_stairs"
+  },
+  {
+    "name": "cut_scorchia_wall"
+  },
+  {
+    "name": "cut_scoria"
+  },
+  {
+    "name": "cut_scoria_brick_slab"
+  },
+  {
+    "name": "cut_scoria_brick_stairs"
+  },
+  {
+    "name": "cut_scoria_brick_wall"
+  },
+  {
+    "name": "cut_scoria_bricks"
+  },
+  {
+    "name": "cut_scoria_slab"
+  },
+  {
+    "name": "cut_scoria_stairs"
+  },
+  {
+    "name": "cut_scoria_wall"
+  },
+  {
+    "name": "cut_tuff"
+  },
+  {
+    "name": "cut_tuff_brick_slab"
+  },
+  {
+    "name": "cut_tuff_brick_stairs"
+  },
+  {
+    "name": "cut_tuff_brick_wall"
+  },
+  {
+    "name": "cut_tuff_bricks"
+  },
+  {
+    "name": "cut_tuff_slab"
+  },
+  {
+    "name": "cut_tuff_stairs"
+  },
+  {
+    "name": "cut_tuff_wall"
+  },
+  {
+    "name": "cut_veridium"
+  },
+  {
+    "name": "cut_veridium_brick_slab"
+  },
+  {
+    "name": "cut_veridium_brick_stairs"
+  },
+  {
+    "name": "cut_veridium_brick_wall"
+  },
+  {
+    "name": "cut_veridium_bricks"
+  },
+  {
+    "name": "cut_veridium_slab"
+  },
+  {
+    "name": "cut_veridium_stairs"
+  },
+  {
+    "name": "cut_veridium_wall"
+  },
+  {
+    "name": "cyan_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "cyan_postbox",
+    "entity": true
+  },
+  {
+    "name": "cyan_sail"
+  },
+  {
+    "name": "cyan_seat"
+  },
+  {
+    "name": "cyan_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "cyan_toolbox",
+    "entity": true
+  },
+  {
+    "name": "cyan_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "dark_oak_window"
+  },
+  {
+    "name": "dark_oak_window_pane"
+  },
+  {
+    "name": "deepslate_pillar"
+  },
+  {
+    "name": "deepslate_zinc_ore"
+  },
+  {
+    "name": "deployer",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "depot",
+    "entity": true
+  },
+  {
+    "name": "desk_bell",
+    "entity": true
+  },
+  {
+    "name": "diorite_pillar"
+  },
+  {
+    "name": "display_board",
+    "entity": true
+  },
+  {
+    "name": "display_link",
+    "entity": true
+  },
+  {
+    "name": "dripstone_pillar"
+  },
+  {
+    "name": "elevator_contact",
+    "entity": true
+  },
+  {
+    "name": "elevator_pulley",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "encased_chain_drive",
+    "entity": true
+  },
+  {
+    "name": "encased_fan",
+    "impact": 2.0,
+    "entity": true
+  },
+  {
+    "name": "encased_fluid_pipe",
+    "entity": true
+  },
+  {
+    "name": "experience_block"
+  },
+  {
+    "name": "exposed_copper_shingle_slab"
+  },
+  {
+    "name": "exposed_copper_shingle_stairs"
+  },
+  {
+    "name": "exposed_copper_shingles"
+  },
+  {
+    "name": "exposed_copper_tile_slab"
+  },
+  {
+    "name": "exposed_copper_tile_stairs"
+  },
+  {
+    "name": "exposed_copper_tiles"
+  },
+  {
+    "name": "factory_gauge",
+    "entity": true
+  },
+  {
+    "name": "fake_track",
+    "entity": true
+  },
+  {
+    "name": "fluid_pipe",
+    "entity": true
+  },
+  {
+    "name": "fluid_tank",
+    "entity": true
+  },
+  {
+    "name": "fluid_valve",
+    "entity": true
+  },
+  {
+    "name": "flywheel",
+    "entity": true
+  },
+  {
+    "name": "framed_glass"
+  },
+  {
+    "name": "framed_glass_door",
+    "entity": true
+  },
+  {
+    "name": "framed_glass_pane"
+  },
+  {
+    "name": "framed_glass_trapdoor"
+  },
+  {
+    "name": "gantry_carriage",
+    "entity": true
+  },
+  {
+    "name": "gantry_shaft",
+    "entity": true
+  },
+  {
+    "name": "gearbox",
+    "entity": true
+  },
+  {
+    "name": "gearshift",
+    "entity": true
+  },
+  {
+    "name": "glass_fluid_pipe",
+    "entity": true
+  },
+  {
+    "name": "granite_pillar"
+  },
+  {
+    "name": "gray_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "gray_postbox",
+    "entity": true
+  },
+  {
+    "name": "gray_sail"
+  },
+  {
+    "name": "gray_seat"
+  },
+  {
+    "name": "gray_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "gray_toolbox",
+    "entity": true
+  },
+  {
+    "name": "gray_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "green_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "green_postbox",
+    "entity": true
+  },
+  {
+    "name": "green_sail"
+  },
+  {
+    "name": "green_seat"
+  },
+  {
+    "name": "green_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "green_toolbox",
+    "entity": true
+  },
+  {
+    "name": "green_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "hand_crank",
+    "capacity": 8.0,
+    "entity": true
+  },
+  {
+    "name": "haunted_bell",
+    "entity": true
+  },
+  {
+    "name": "honey"
+  },
+  {
+    "name": "horizontal_framed_glass"
+  },
+  {
+    "name": "horizontal_framed_glass_pane"
+  },
+  {
+    "name": "hose_pulley",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "industrial_iron_block"
+  },
+  {
+    "name": "industrial_iron_window"
+  },
+  {
+    "name": "industrial_iron_window_pane"
+  },
+  {
+    "name": "item_drain",
+    "entity": true
+  },
+  {
+    "name": "item_hatch",
+    "entity": true
+  },
+  {
+    "name": "item_vault",
+    "entity": true
+  },
+  {
+    "name": "jungle_window"
+  },
+  {
+    "name": "jungle_window_pane"
+  },
+  {
+    "name": "large_bogey",
+    "entity": true
+  },
+  {
+    "name": "large_cogwheel",
+    "entity": true
+  },
+  {
+    "name": "large_water_wheel",
+    "capacity": 128.0,
+    "entity": true
+  },
+  {
+    "name": "layered_andesite"
+  },
+  {
+    "name": "layered_asurine"
+  },
+  {
+    "name": "layered_calcite"
+  },
+  {
+    "name": "layered_crimsite"
+  },
+  {
+    "name": "layered_deepslate"
+  },
+  {
+    "name": "layered_diorite"
+  },
+  {
+    "name": "layered_dripstone"
+  },
+  {
+    "name": "layered_granite"
+  },
+  {
+    "name": "layered_limestone"
+  },
+  {
+    "name": "layered_ochrum"
+  },
+  {
+    "name": "layered_scorchia"
+  },
+  {
+    "name": "layered_scoria"
+  },
+  {
+    "name": "layered_tuff"
+  },
+  {
+    "name": "layered_veridium"
+  },
+  {
+    "name": "lectern_controller",
+    "entity": true
+  },
+  {
+    "name": "light_blue_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "light_blue_postbox",
+    "entity": true
+  },
+  {
+    "name": "light_blue_sail"
+  },
+  {
+    "name": "light_blue_seat"
+  },
+  {
+    "name": "light_blue_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "light_blue_toolbox",
+    "entity": true
+  },
+  {
+    "name": "light_blue_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "light_gray_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "light_gray_postbox",
+    "entity": true
+  },
+  {
+    "name": "light_gray_sail"
+  },
+  {
+    "name": "light_gray_seat"
+  },
+  {
+    "name": "light_gray_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "light_gray_toolbox",
+    "entity": true
+  },
+  {
+    "name": "light_gray_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "lime_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "lime_postbox",
+    "entity": true
+  },
+  {
+    "name": "lime_sail"
+  },
+  {
+    "name": "lime_seat"
+  },
+  {
+    "name": "lime_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "lime_toolbox",
+    "entity": true
+  },
+  {
+    "name": "lime_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "limestone"
+  },
+  {
+    "name": "limestone_pillar"
+  },
+  {
+    "name": "linear_chassis",
+    "entity": true
+  },
+  {
+    "name": "lit_blaze_burner"
+  },
+  {
+    "name": "magenta_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "magenta_postbox",
+    "entity": true
+  },
+  {
+    "name": "magenta_sail"
+  },
+  {
+    "name": "magenta_seat"
+  },
+  {
+    "name": "magenta_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "magenta_toolbox",
+    "entity": true
+  },
+  {
+    "name": "magenta_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "mangrove_window"
+  },
+  {
+    "name": "mangrove_window_pane"
+  },
+  {
+    "name": "mechanical_arm",
+    "impact": 2.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_bearing",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_crafter",
+    "impact": 2.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_drill",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_harvester",
+    "entity": true
+  },
+  {
+    "name": "mechanical_mixer",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_piston",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_piston_head"
+  },
+  {
+    "name": "mechanical_plough"
+  },
+  {
+    "name": "mechanical_press",
+    "impact": 8.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_pump",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "mechanical_roller",
+    "entity": true
+  },
+  {
+    "name": "mechanical_saw",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "metal_bracket"
+  },
+  {
+    "name": "metal_girder"
+  },
+  {
+    "name": "metal_girder_encased_shaft",
+    "entity": true
+  },
+  {
+    "name": "millstone",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "minecart_anchor"
+  },
+  {
+    "name": "mysterious_cuckoo_clock",
+    "impact": 1.0,
+    "entity": true
+  },
+  {
+    "name": "netherite_backtank",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "nozzle",
+    "entity": true
+  },
+  {
+    "name": "oak_window"
+  },
+  {
+    "name": "oak_window_pane"
+  },
+  {
+    "name": "ochrum"
+  },
+  {
+    "name": "ochrum_pillar"
+  },
+  {
+    "name": "orange_postbox",
+    "entity": true
+  },
+  {
+    "name": "orange_sail"
+  },
+  {
+    "name": "orange_seat"
+  },
+  {
+    "name": "orange_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "orange_toolbox",
+    "entity": true
+  },
+  {
+    "name": "orange_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "ornate_iron_window"
+  },
+  {
+    "name": "ornate_iron_window_pane"
+  },
+  {
+    "name": "oxidized_copper_shingle_slab"
+  },
+  {
+    "name": "oxidized_copper_shingle_stairs"
+  },
+  {
+    "name": "oxidized_copper_shingles"
+  },
+  {
+    "name": "oxidized_copper_tile_slab"
+  },
+  {
+    "name": "oxidized_copper_tile_stairs"
+  },
+  {
+    "name": "oxidized_copper_tiles"
+  },
+  {
+    "name": "package_frogport",
+    "entity": true
+  },
+  {
+    "name": "packager",
+    "entity": true
+  },
+  {
+    "name": "peculiar_bell",
+    "entity": true
+  },
+  {
+    "name": "pink_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "pink_postbox",
+    "entity": true
+  },
+  {
+    "name": "pink_sail"
+  },
+  {
+    "name": "pink_seat"
+  },
+  {
+    "name": "pink_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "pink_toolbox",
+    "entity": true
+  },
+  {
+    "name": "pink_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "piston_extension_pole"
+  },
+  {
+    "name": "placard",
+    "entity": true
+  },
+  {
+    "name": "polished_cut_andesite"
+  },
+  {
+    "name": "polished_cut_andesite_slab"
+  },
+  {
+    "name": "polished_cut_andesite_stairs"
+  },
+  {
+    "name": "polished_cut_andesite_wall"
+  },
+  {
+    "name": "polished_cut_asurine"
+  },
+  {
+    "name": "polished_cut_asurine_slab"
+  },
+  {
+    "name": "polished_cut_asurine_stairs"
+  },
+  {
+    "name": "polished_cut_asurine_wall"
+  },
+  {
+    "name": "polished_cut_calcite"
+  },
+  {
+    "name": "polished_cut_calcite_slab"
+  },
+  {
+    "name": "polished_cut_calcite_stairs"
+  },
+  {
+    "name": "polished_cut_calcite_wall"
+  },
+  {
+    "name": "polished_cut_crimsite"
+  },
+  {
+    "name": "polished_cut_crimsite_slab"
+  },
+  {
+    "name": "polished_cut_crimsite_stairs"
+  },
+  {
+    "name": "polished_cut_crimsite_wall"
+  },
+  {
+    "name": "polished_cut_deepslate"
+  },
+  {
+    "name": "polished_cut_deepslate_slab"
+  },
+  {
+    "name": "polished_cut_deepslate_stairs"
+  },
+  {
+    "name": "polished_cut_deepslate_wall"
+  },
+  {
+    "name": "polished_cut_diorite"
+  },
+  {
+    "name": "polished_cut_diorite_slab"
+  },
+  {
+    "name": "polished_cut_diorite_stairs"
+  },
+  {
+    "name": "polished_cut_diorite_wall"
+  },
+  {
+    "name": "polished_cut_dripstone"
+  },
+  {
+    "name": "polished_cut_dripstone_slab"
+  },
+  {
+    "name": "polished_cut_dripstone_stairs"
+  },
+  {
+    "name": "polished_cut_dripstone_wall"
+  },
+  {
+    "name": "polished_cut_granite"
+  },
+  {
+    "name": "polished_cut_granite_slab"
+  },
+  {
+    "name": "polished_cut_granite_stairs"
+  },
+  {
+    "name": "polished_cut_granite_wall"
+  },
+  {
+    "name": "polished_cut_limestone"
+  },
+  {
+    "name": "polished_cut_limestone_slab"
+  },
+  {
+    "name": "polished_cut_limestone_stairs"
+  },
+  {
+    "name": "polished_cut_limestone_wall"
+  },
+  {
+    "name": "polished_cut_ochrum"
+  },
+  {
+    "name": "polished_cut_ochrum_slab"
+  },
+  {
+    "name": "polished_cut_ochrum_stairs"
+  },
+  {
+    "name": "polished_cut_ochrum_wall"
+  },
+  {
+    "name": "polished_cut_scorchia"
+  },
+  {
+    "name": "polished_cut_scorchia_slab"
+  },
+  {
+    "name": "polished_cut_scorchia_stairs"
+  },
+  {
+    "name": "polished_cut_scorchia_wall"
+  },
+  {
+    "name": "polished_cut_scoria"
+  },
+  {
+    "name": "polished_cut_scoria_slab"
+  },
+  {
+    "name": "polished_cut_scoria_stairs"
+  },
+  {
+    "name": "polished_cut_scoria_wall"
+  },
+  {
+    "name": "polished_cut_tuff"
+  },
+  {
+    "name": "polished_cut_tuff_slab"
+  },
+  {
+    "name": "polished_cut_tuff_stairs"
+  },
+  {
+    "name": "polished_cut_tuff_wall"
+  },
+  {
+    "name": "polished_cut_veridium"
+  },
+  {
+    "name": "polished_cut_veridium_slab"
+  },
+  {
+    "name": "polished_cut_veridium_stairs"
+  },
+  {
+    "name": "polished_cut_veridium_wall"
+  },
+  {
+    "name": "portable_fluid_interface",
+    "entity": true
+  },
+  {
+    "name": "portable_storage_interface",
+    "entity": true
+  },
+  {
+    "name": "powered_latch"
+  },
+  {
+    "name": "powered_shaft",
+    "entity": true
+  },
+  {
+    "name": "powered_toggle_latch"
+  },
+  {
+    "name": "pulley_magnet"
+  },
+  {
+    "name": "pulse_extender",
+    "entity": true
+  },
+  {
+    "name": "pulse_repeater",
+    "entity": true
+  },
+  {
+    "name": "pulse_timer",
+    "entity": true
+  },
+  {
+    "name": "purple_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "purple_postbox",
+    "entity": true
+  },
+  {
+    "name": "purple_sail"
+  },
+  {
+    "name": "purple_seat"
+  },
+  {
+    "name": "purple_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "purple_toolbox",
+    "entity": true
+  },
+  {
+    "name": "purple_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "radial_chassis",
+    "entity": true
+  },
+  {
+    "name": "railway_casing"
+  },
+  {
+    "name": "raw_zinc_block"
+  },
+  {
+    "name": "red_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "red_postbox",
+    "entity": true
+  },
+  {
+    "name": "red_sail"
+  },
+  {
+    "name": "red_seat"
+  },
+  {
+    "name": "red_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "red_toolbox",
+    "entity": true
+  },
+  {
+    "name": "red_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "redstone_contact"
+  },
+  {
+    "name": "redstone_link",
+    "entity": true
+  },
+  {
+    "name": "redstone_requester",
+    "entity": true
+  },
+  {
+    "name": "refined_radiance_casing"
+  },
+  {
+    "name": "repackager",
+    "entity": true
+  },
+  {
+    "name": "rope"
+  },
+  {
+    "name": "rope_pulley",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "rose_quartz_block"
+  },
+  {
+    "name": "rose_quartz_lamp"
+  },
+  {
+    "name": "rose_quartz_tiles"
+  },
+  {
+    "name": "rotation_speed_controller",
+    "entity": true
+  },
+  {
+    "name": "sail_frame"
+  },
+  {
+    "name": "schematic_table",
+    "entity": true
+  },
+  {
+    "name": "schematicannon",
+    "entity": true
+  },
+  {
+    "name": "scorchia"
+  },
+  {
+    "name": "scorchia_pillar"
+  },
+  {
+    "name": "scoria"
+  },
+  {
+    "name": "scoria_pillar"
+  },
+  {
+    "name": "secondary_linear_chassis",
+    "entity": true
+  },
+  {
+    "name": "sequenced_gearshift",
+    "entity": true
+  },
+  {
+    "name": "shadow_steel_casing"
+  },
+  {
+    "name": "shaft",
+    "entity": true
+  },
+  {
+    "name": "small_andesite_brick_slab"
+  },
+  {
+    "name": "small_andesite_brick_stairs"
+  },
+  {
+    "name": "small_andesite_brick_wall"
+  },
+  {
+    "name": "small_andesite_bricks"
+  },
+  {
+    "name": "small_asurine_brick_slab"
+  },
+  {
+    "name": "small_asurine_brick_stairs"
+  },
+  {
+    "name": "small_asurine_brick_wall"
+  },
+  {
+    "name": "small_asurine_bricks"
+  },
+  {
+    "name": "small_bogey",
+    "entity": true
+  },
+  {
+    "name": "small_calcite_brick_slab"
+  },
+  {
+    "name": "small_calcite_brick_stairs"
+  },
+  {
+    "name": "small_calcite_brick_wall"
+  },
+  {
+    "name": "small_calcite_bricks"
+  },
+  {
+    "name": "small_crimsite_brick_slab"
+  },
+  {
+    "name": "small_crimsite_brick_stairs"
+  },
+  {
+    "name": "small_crimsite_brick_wall"
+  },
+  {
+    "name": "small_crimsite_bricks"
+  },
+  {
+    "name": "small_deepslate_brick_slab"
+  },
+  {
+    "name": "small_deepslate_brick_stairs"
+  },
+  {
+    "name": "small_deepslate_brick_wall"
+  },
+  {
+    "name": "small_deepslate_bricks"
+  },
+  {
+    "name": "small_diorite_brick_slab"
+  },
+  {
+    "name": "small_diorite_brick_stairs"
+  },
+  {
+    "name": "small_diorite_brick_wall"
+  },
+  {
+    "name": "small_diorite_bricks"
+  },
+  {
+    "name": "small_dripstone_brick_slab"
+  },
+  {
+    "name": "small_dripstone_brick_stairs"
+  },
+  {
+    "name": "small_dripstone_brick_wall"
+  },
+  {
+    "name": "small_dripstone_bricks"
+  },
+  {
+    "name": "small_granite_brick_slab"
+  },
+  {
+    "name": "small_granite_brick_stairs"
+  },
+  {
+    "name": "small_granite_brick_wall"
+  },
+  {
+    "name": "small_granite_bricks"
+  },
+  {
+    "name": "small_limestone_brick_slab"
+  },
+  {
+    "name": "small_limestone_brick_stairs"
+  },
+  {
+    "name": "small_limestone_brick_wall"
+  },
+  {
+    "name": "small_limestone_bricks"
+  },
+  {
+    "name": "small_ochrum_brick_slab"
+  },
+  {
+    "name": "small_ochrum_brick_stairs"
+  },
+  {
+    "name": "small_ochrum_brick_wall"
+  },
+  {
+    "name": "small_ochrum_bricks"
+  },
+  {
+    "name": "small_rose_quartz_tiles"
+  },
+  {
+    "name": "small_scorchia_brick_slab"
+  },
+  {
+    "name": "small_scorchia_brick_stairs"
+  },
+  {
+    "name": "small_scorchia_brick_wall"
+  },
+  {
+    "name": "small_scorchia_bricks"
+  },
+  {
+    "name": "small_scoria_brick_slab"
+  },
+  {
+    "name": "small_scoria_brick_stairs"
+  },
+  {
+    "name": "small_scoria_brick_wall"
+  },
+  {
+    "name": "small_scoria_bricks"
+  },
+  {
+    "name": "small_tuff_brick_slab"
+  },
+  {
+    "name": "small_tuff_brick_stairs"
+  },
+  {
+    "name": "small_tuff_brick_wall"
+  },
+  {
+    "name": "small_tuff_bricks"
+  },
+  {
+    "name": "small_veridium_brick_slab"
+  },
+  {
+    "name": "small_veridium_brick_stairs"
+  },
+  {
+    "name": "small_veridium_brick_wall"
+  },
+  {
+    "name": "small_veridium_bricks"
+  },
+  {
+    "name": "smart_chute",
+    "entity": true
+  },
+  {
+    "name": "smart_fluid_pipe",
+    "entity": true
+  },
+  {
+    "name": "speedometer",
+    "entity": true
+  },
+  {
+    "name": "spout",
+    "entity": true
+  },
+  {
+    "name": "spruce_window"
+  },
+  {
+    "name": "spruce_window_pane"
+  },
+  {
+    "name": "steam_engine",
+    "capacity": 1024.0,
+    "entity": true
+  },
+  {
+    "name": "steam_whistle",
+    "entity": true
+  },
+  {
+    "name": "steam_whistle_extension"
+  },
+  {
+    "name": "sticker",
+    "entity": true
+  },
+  {
+    "name": "sticky_mechanical_piston",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "stock_link",
+    "entity": true
+  },
+  {
+    "name": "stock_ticker",
+    "entity": true
+  },
+  {
+    "name": "stockpile_switch",
+    "entity": true
+  },
+  {
+    "name": "stressometer",
+    "entity": true
+  },
+  {
+    "name": "tiled_glass"
+  },
+  {
+    "name": "tiled_glass_pane"
+  },
+  {
+    "name": "track",
+    "entity": true
+  },
+  {
+    "name": "track_observer",
+    "entity": true
+  },
+  {
+    "name": "track_signal",
+    "entity": true
+  },
+  {
+    "name": "track_station",
+    "entity": true
+  },
+  {
+    "name": "train_door",
+    "entity": true
+  },
+  {
+    "name": "train_trapdoor"
+  },
+  {
+    "name": "tuff_pillar"
+  },
+  {
+    "name": "turntable",
+    "impact": 4.0,
+    "entity": true
+  },
+  {
+    "name": "veridium"
+  },
+  {
+    "name": "veridium_pillar"
+  },
+  {
+    "name": "vertical_framed_glass"
+  },
+  {
+    "name": "vertical_framed_glass_pane"
+  },
+  {
+    "name": "warped_window"
+  },
+  {
+    "name": "warped_window_pane"
+  },
+  {
+    "name": "water_wheel",
+    "capacity": 32.0,
+    "entity": true
+  },
+  {
+    "name": "water_wheel_structure"
+  },
+  {
+    "name": "waxed_copper_shingle_slab"
+  },
+  {
+    "name": "waxed_copper_shingle_stairs"
+  },
+  {
+    "name": "waxed_copper_shingles"
+  },
+  {
+    "name": "waxed_copper_tile_slab"
+  },
+  {
+    "name": "waxed_copper_tile_stairs"
+  },
+  {
+    "name": "waxed_copper_tiles"
+  },
+  {
+    "name": "waxed_exposed_copper_shingle_slab"
+  },
+  {
+    "name": "waxed_exposed_copper_shingle_stairs"
+  },
+  {
+    "name": "waxed_exposed_copper_shingles"
+  },
+  {
+    "name": "waxed_exposed_copper_tile_slab"
+  },
+  {
+    "name": "waxed_exposed_copper_tile_stairs"
+  },
+  {
+    "name": "waxed_exposed_copper_tiles"
+  },
+  {
+    "name": "waxed_oxidized_copper_shingle_slab"
+  },
+  {
+    "name": "waxed_oxidized_copper_shingle_stairs"
+  },
+  {
+    "name": "waxed_oxidized_copper_shingles"
+  },
+  {
+    "name": "waxed_oxidized_copper_tile_slab"
+  },
+  {
+    "name": "waxed_oxidized_copper_tile_stairs"
+  },
+  {
+    "name": "waxed_oxidized_copper_tiles"
+  },
+  {
+    "name": "waxed_weathered_copper_shingle_slab"
+  },
+  {
+    "name": "waxed_weathered_copper_shingle_stairs"
+  },
+  {
+    "name": "waxed_weathered_copper_shingles"
+  },
+  {
+    "name": "waxed_weathered_copper_tile_slab"
+  },
+  {
+    "name": "waxed_weathered_copper_tile_stairs"
+  },
+  {
+    "name": "waxed_weathered_copper_tiles"
+  },
+  {
+    "name": "weathered_copper_shingle_slab"
+  },
+  {
+    "name": "weathered_copper_shingle_stairs"
+  },
+  {
+    "name": "weathered_copper_shingles"
+  },
+  {
+    "name": "weathered_copper_tile_slab"
+  },
+  {
+    "name": "weathered_copper_tile_stairs"
+  },
+  {
+    "name": "weathered_copper_tiles"
+  },
+  {
+    "name": "weathered_iron_block"
+  },
+  {
+    "name": "weathered_iron_window"
+  },
+  {
+    "name": "weathered_iron_window_pane"
+  },
+  {
+    "name": "weighted_ejector",
+    "impact": 2.0,
+    "entity": true
+  },
+  {
+    "name": "white_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "white_postbox",
+    "entity": true
+  },
+  {
+    "name": "white_sail"
+  },
+  {
+    "name": "white_seat"
+  },
+  {
+    "name": "white_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "white_toolbox",
+    "entity": true
+  },
+  {
+    "name": "white_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "windmill_bearing",
+    "capacity": 512.0,
+    "entity": true
+  },
+  {
+    "name": "wooden_bracket"
+  },
+  {
+    "name": "yellow_nixie_tube",
+    "entity": true
+  },
+  {
+    "name": "yellow_postbox",
+    "entity": true
+  },
+  {
+    "name": "yellow_sail"
+  },
+  {
+    "name": "yellow_seat"
+  },
+  {
+    "name": "yellow_table_cloth",
+    "entity": true
+  },
+  {
+    "name": "yellow_toolbox",
+    "entity": true
+  },
+  {
+    "name": "yellow_valve_handle",
+    "entity": true
+  },
+  {
+    "name": "zinc_block"
+  },
+  {
+    "name": "zinc_ore"
+  }
+]

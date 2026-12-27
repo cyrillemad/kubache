@@ -1,0 +1,31 @@
+[package]
+name = "kubache-publish"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "kubache_publish"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kubache-publish"
+path = "src/main.rs"
+
+[dependencies]
+dist-format = { path = "../dist-format" }
+anyhow.workspace = true
+rayon.workspace = true
+clap.workspace = true
+toml.workspace = true
+dirs.workspace = true
+rusty-s3.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+semver.workspace = true
+base64.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,17 @@
+{
+  "layers": {
+    "humanoid": [
+      {
+        "texture": "create:netherite_diving_2"
+      },
+      {
+        "texture": "create:netherite_diving"
+      }
+    ],
+    "humanoid_baby": [
+      {
+        "texture": "minecraft:netherite"
+      }
+    ]
+  }
+}

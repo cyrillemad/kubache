@@ -1,0 +1,7 @@
+ids = [
+    "method:prelude::ServicesClientHost::send_bug_report",
+    "method:prelude::ServicesClientHost::bug_report_status",
+    "type:BugReportStatus",
+]
+why = "Adds send_bug_report and bug_report_status: a client mod's report form sends the player's text, and the game adds the name, build, server, System Details, window size, language and the end of its log, then posts it on a worker thread to the address it was built with (sunrise-bug-report). A build without an address sends nothing and the ticket is 0."
+migrate = "Nothing to migrate."

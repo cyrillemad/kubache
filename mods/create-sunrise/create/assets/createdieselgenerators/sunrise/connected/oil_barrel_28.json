@@ -1,0 +1,29 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "createdieselgenerators:oil_barrel",
+      "state": {
+        "axis": [
+          "x"
+        ],
+        "color": [
+          "blue"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "createdieselgenerators:block/oil_barrel/sideways/iron"
+  ],
+  "faces": [
+    "north",
+    "south",
+    "up",
+    "down"
+  ],
+  "connect": "block",
+  "sheet": "createdieselgenerators:block/oil_barrel/sideways/blue_connected",
+  "table": "create:rectangle",
+  "connect_group": true
+}

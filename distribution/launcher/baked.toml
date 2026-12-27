@@ -1,0 +1,4 @@
+# Source builds have no operator, certificate pin or signing identity.
+gates_url = ""
+owner_keys = []
+gates = []

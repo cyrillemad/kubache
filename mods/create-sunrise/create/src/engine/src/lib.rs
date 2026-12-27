@@ -1,0 +1,203 @@
+//! Create 6.0.11's rules, translated from its MIT Java into plain Rust with no game types,
+//! so every rule is unit-tested here and the game glue (`runtime.rs`) stays thin.
+
+pub mod feast;
+pub mod kitchen;
+pub mod actors;
+pub mod arm;
+pub mod basin;
+pub mod basin_operator;
+pub mod bearing;
+pub mod belt;
+pub mod belt_connector;
+pub mod belt_items;
+pub mod bezier;
+pub mod block_entity;
+mod block_entity_order;
+pub mod block_use;
+pub mod board;
+pub mod burner;
+pub mod cart;
+pub mod chain;
+pub mod chain_conveyor;
+pub mod chain_riding;
+pub mod chase;
+pub mod chunkload;
+pub mod chute;
+pub mod connected_preview;
+pub mod client;
+pub mod clipboard;
+pub mod clock;
+pub mod collider;
+pub mod comparator;
+pub mod contact;
+pub mod contraption;
+pub mod controller;
+pub mod copycat;
+pub mod coupling;
+pub mod cracks;
+pub mod crafter;
+pub mod crafter_input;
+pub mod crusher;
+pub mod cuckoo;
+pub mod debug_info;
+pub mod decor;
+pub mod deployer;
+pub mod depot;
+pub mod diesel;
+pub mod diode;
+pub mod display;
+pub mod door;
+pub mod drain;
+pub mod drill;
+pub mod dye;
+pub mod ejector;
+pub mod elevator;
+pub mod equipment;
+pub mod factory;
+pub mod fan;
+pub mod filter;
+pub mod fluid_handler;
+pub mod fluids;
+pub mod funnel;
+pub mod gantry;
+pub mod gauge;
+pub mod goggles;
+pub mod generated;
+pub mod ghost_menu;
+pub mod glue;
+pub mod graph;
+pub mod gzip;
+pub mod hose;
+pub mod item_use_overrides;
+pub mod journal;
+pub mod kinetics;
+pub mod ladder;
+pub mod lamp;
+pub mod latch;
+pub mod lever;
+pub mod lifts;
+pub mod limits;
+pub mod link;
+pub mod locks;
+pub mod math;
+pub mod mounted;
+pub mod mounted_menu;
+pub mod movement_checks;
+pub mod moving_use;
+pub mod network;
+pub mod nozzle;
+pub mod nugget;
+pub mod observe;
+pub mod open_end;
+pub mod ore_drill;
+pub mod ore_veins;
+pub mod package;
+pub mod package_entity;
+pub mod packager;
+pub mod parts;
+pub mod pick;
+pub mod pillar;
+pub mod piston;
+pub mod place;
+pub mod placement;
+pub mod plumbing;
+pub mod ponder;
+pub mod port;
+pub mod portal;
+pub mod pos;
+pub mod postbox;
+pub mod potato;
+pub mod potion;
+pub mod press;
+pub mod probe;
+pub mod processing;
+pub mod psi;
+pub mod pulley;
+pub mod rail;
+pub mod rail_forecast;
+pub mod runtime_data;
+pub mod saw;
+pub mod schedule;
+pub mod scheduled;
+pub mod schematic;
+pub mod schematicannon;
+pub mod seat;
+pub mod sequenced;
+pub mod sequencer;
+pub mod server_speed;
+pub mod shapes;
+pub mod soul;
+pub mod spout;
+pub mod states;
+pub mod station_map;
+pub mod steam;
+pub mod stock;
+pub mod switches;
+pub mod symmetry;
+pub mod tank;
+pub mod toolbox;
+pub mod track;
+pub mod track_curves;
+pub mod track_render;
+pub mod track_target;
+pub mod train_controls;
+pub mod train_hud;
+pub mod trains;
+pub mod tree;
+pub mod tunnel;
+pub mod turntable;
+pub mod valve;
+pub mod vault;
+pub mod quick_build;
+pub mod waterwheel;
+pub mod weak_power;
+pub mod whistle;
+pub mod wire;
+pub mod world;
+pub mod worldshaper;
+pub mod wrench;
+
+pub use generated::Block;
+
+#[cfg(test)]
+mod tests {
+    use super::Block;
+
+    #[test]
+    fn block_names_round_trip_in_registry_order() {
+        assert!(
+            Block::IDS.windows(2).all(|w| w[0] < w[1]),
+            "sorted as Horizon registers them"
+        );
+        assert_eq!(Block::from_name("shaft"), Some(Block::Shaft));
+        assert_eq!(Block::Shaft.name(), "shaft");
+        assert_eq!(Block::Shaft.id(), "create:shaft");
+        assert_eq!(Block::from_id("create:shaft"), Some(Block::Shaft));
+        assert_eq!(Block::from_name("not_a_block"), None);
+        assert_eq!(Block::from_id("shaft"), None);
+        // Every block round-trips through its id and its namespace's name.
+        for b in Block::ALL {
+            assert_eq!(Block::from_id(b.id()), Some(b));
+            assert_eq!(Block::from_namespaced(b.namespace(), b.name()), Some(b));
+            assert_eq!(b.id(), format!("{}:{}", b.namespace(), b.name()));
+            assert_eq!(b.is_create(), b.namespace() == "create");
+            if b.is_create() {
+                assert_eq!(Block::from_name(b.name()), Some(b));
+            } else {
+                // An addon's block is not Create's, even where the names meet.
+                assert_ne!(Block::from_name(b.name()), Some(b));
+            }
+        }
+    }
+
+    #[test]
+    fn stress_values_come_from_create_s_registrations() {
+        // AllBlocks.java: CREATIVE_MOTOR setCapacity(16384.0), MECHANICAL_PRESS setImpact(8.0),
+        // SHAFT setNoImpact(), WATER_WHEEL setCapacity(32).
+        assert_eq!(Block::CreativeMotor.capacity(), 16384.0);
+        assert_eq!(Block::MechanicalPress.impact(), 8.0);
+        assert_eq!(Block::Shaft.impact(), 0.0);
+        assert_eq!(Block::WaterWheel.capacity(), 32.0);
+    }
+}

@@ -1,0 +1,7 @@
+ids = [
+    "type:TerrainUvScroll",
+    "type:TerrainModelOptions.uv_scroll",
+    "method:TerrainModelOptions::with_uv_scroll",
+]
+why = "A UV scroll that a kept block entity drawing keeps running, spin's sibling for a texture: TerrainModelOptions::with_uv_scroll(TerrainUvScroll::new(per_tick, phase, span)) moves the UVs of the faces drawn with the uv_shift's target sprite by fract(per_tick * t + phase) * span of the drawing's animation time, and a drawing kept with keep() goes on scrolling without a new block_entity_submit. A turning belt's texture (BeltRenderer, SuperByteBuffer.shiftUVScrolling) can be kept instead of drawn again every frame."
+migrate = "Additive: nothing to change. A mod that recomputed a TerrainUvShift offset every frame for a moving texture passes the motion once with with_uv_scroll and keeps the drawing."

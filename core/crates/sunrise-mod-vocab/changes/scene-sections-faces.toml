@@ -1,0 +1,14 @@
+ids = [
+    "type:SceneSection",
+    "type:SceneFace",
+    "type:Scene.sections",
+    "type:Scene.faces",
+    "method:Scene::with_sections",
+    "method:Scene::with_faces",
+    "type:SceneError.TooManyFaces",
+    "type:SceneError.BadSection",
+    "type:SceneError.BadFace",
+    "const:SCENE_MAX_FACES",
+]
+why = "A screen's scene could draw one still group of blocks. A tutorial scene slides parts of a structure in, turns and darkens them, and draws outlines, shadows and fluid surfaces among the blocks: Scene takes sections (blocks with a transform and a brightness) and faces (flat or textured quads in the scene's depth)."
+migrate = "Additive: Scene, SceneError and the new types are non-exhaustive, and a scene without sections or faces draws as before."

@@ -1,0 +1,31 @@
+[package]
+name = "kubache-report"
+version.workspace = true
+edition.workspace = true
+description = "Receives the game's bug reports (report.kubache.invalid) and keeps them in SQLite"
+
+[lib]
+name = "kubache_report"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kubache-report"
+path = "src/main.rs"
+
+[dependencies]
+# The report's format, as the game sends it (core); without the game's sending.
+dist-format = { path = "../dist-format" }
+sunrise-bug-report = { path = "../../core/crates/sunrise-bug-report" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+rand.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
+http-body-util.workspace = true

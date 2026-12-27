@@ -1,0 +1,1157 @@
+{
+  "namespace": "createdieselgenerators",
+  "name": "Create: Diesel Generators",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2023 George VI",
+  "source": {
+    "repository": "https://github.com/george8188625/Create-Diesel-Generators",
+    "commit": "150ff6ea6b809e6c7ce7138df5c7be9fbf807c15",
+    "java": [
+      "src/main/java"
+    ],
+    "generated": "src/generated/resources"
+  },
+  "jar": {
+    "project": "ZM3tt6p1",
+    "version": "1.21.1-1.3.16",
+    "version_id": "yzsE99E2",
+    "file": "createdieselgenerators-1.21.1-1.3.16.jar",
+    "url": "https://cdn.modrinth.com/data/ZM3tt6p1/versions/yzsE99E2/createdieselgenerators-1.21.1-1.3.16.jar",
+    "sha512": "af43bdbceb4b3443833ee8e97ff7b516516c3bd785efb7e4fd6befb436f65964e53ead3bec77a45ef86ebb2d8057f9cd6c85fda2eff87707c2c7becd0e3c85fb"
+  },
+  "creative_tab": {
+    "name": "cdg_creative_tab",
+    "title": "itemGroup.cdg_creative_tab",
+    "icon": "diesel_engine",
+    "items": [
+      "engine_piston",
+      "hammer",
+      "diesel_engine",
+      "large_diesel_engine",
+      "huge_diesel_engine",
+      "distillation_controller",
+      "oil_scanner",
+      "pumpjack_hole",
+      "pumpjack_bearing",
+      "pumpjack_crank",
+      "pumpjack_head",
+      "canister",
+      "oil_barrel",
+      "asphalt_block",
+      "asphalt_stairs",
+      "asphalt_slab",
+      "burner",
+      "crude_oil_bucket",
+      "diesel_bucket",
+      "gasoline_bucket",
+      "plant_oil_bucket",
+      "kelp_handle",
+      "lighter",
+      "chemical_sprayer",
+      "chemical_sprayer_lighter",
+      "track_layers_bag",
+      "white_cement_bucket",
+      "orange_cement_bucket",
+      "magenta_cement_bucket",
+      "light_blue_cement_bucket",
+      "yellow_cement_bucket",
+      "lime_cement_bucket",
+      "pink_cement_bucket",
+      "gray_cement_bucket",
+      "light_gray_cement_bucket",
+      "cyan_cement_bucket",
+      "purple_cement_bucket",
+      "blue_cement_bucket",
+      "brown_cement_bucket",
+      "green_cement_bucket",
+      "red_cement_bucket",
+      "black_cement_bucket"
+    ]
+  },
+  "copy": [
+    "createdieselgenerators/fuel_type/"
+  ],
+  "recipe_types": [
+    "distillation",
+    "hammering"
+  ],
+  "overrides": {
+    "data/createdieselgenerators/recipe/distillation/crude_oil.json": {
+      "why": "Owner's decision 16 (16.12): heated distillation gives 30 diesel and 70 gasoline (the jar: 50 and 50), so diesel costs more than gasoline",
+      "merge": {
+        "results": [
+          {
+            "id": "createdieselgenerators:diesel",
+            "amount": 30
+          },
+          {
+            "id": "createdieselgenerators:gasoline",
+            "amount": 70
+          }
+        ]
+      }
+    },
+    "data/createdieselgenerators/recipe/distillation/superheated_crude_oil.json": {
+      "why": "Owner's decision 16 (16.12): superheated distillation gives 50 diesel and 100 gasoline (the jar: 75 and 75)",
+      "merge": {
+        "results": [
+          {
+            "id": "createdieselgenerators:diesel",
+            "amount": 50
+          },
+          {
+            "id": "createdieselgenerators:gasoline",
+            "amount": 100
+          }
+        ]
+      }
+    }
+  },
+  "blocks": [
+    {
+      "name": "diesel_engine",
+      "entity": true,
+      "why": "CDGBlocks.DIESEL_ENGINE: DieselEngineBlock (DirectionalKineticBlock, ProperWaterloggedBlock: facing, waterlogged, powered; default not waterlogged, not powered), SharedProperties::softMetal, pickaxe; DieselEngineBlockEntity. Its behaviour, shape and stress capacity come with D1",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "down",
+              "up",
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          },
+          "powered": {
+            "type": "boolean"
+          },
+          "waterlogged": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "facing": "north",
+          "powered": "false",
+          "waterlogged": "false"
+        }
+      }
+    },
+    {
+      "name": "large_diesel_engine",
+      "entity": true,
+      "why": "CDGBlocks.MODULAR_DIESEL_ENGINE (id large_diesel_engine, \"Modular Diesel Engine\"): ModularDieselEngineBlock (HorizontalKineticBlock: facing; pipe, true by default; powered), SharedProperties::softMetal, pickaxe; ModularDieselEngineBlockEntity. Connected textures and behaviour come with D1",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          },
+          "pipe": {
+            "type": "boolean"
+          },
+          "powered": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "facing": "north",
+          "pipe": "true",
+          "powered": "false"
+        }
+      }
+    },
+    {
+      "name": "huge_diesel_engine",
+      "entity": true,
+      "why": "CDGBlocks.HUGE_DIESEL_ENGINE: HugeDieselEngineBlock (Block: powered, BlockStateProperties.FACING), SharedProperties::softMetal, noOcclusion, pickaxe; HugeDieselEngineBlockEntity. Its shaft and behaviour come with D1",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "down",
+              "up",
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          },
+          "powered": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "facing": "down",
+          "powered": "false"
+        }
+      }
+    },
+    {
+      "name": "powered_engine_shaft",
+      "entity": true,
+      "why": "CDGBlocks.POWERED_ENGINE_SHAFT: PoweredEngineShaftBlock (Create's PoweredShaftBlock), SharedProperties::stone, no item (the huge engine makes it from a shaft; it drops create:shaft). Declared as Create's powered_shaft is",
+      "declaration": {
+        "template": "minecraft:iron_chain",
+        "properties": {
+          "hardness": 1.5,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:andesite",
+          "render_shape": "ENTITYBLOCK_ANIMATED"
+        },
+        "item": false,
+        "shapes": {
+          "properties": [
+            "axis"
+          ],
+          "values": {
+            "x": [
+              [
+                0.0,
+                0.25,
+                0.25,
+                1.0,
+                0.75,
+                0.75
+              ]
+            ],
+            "y": [
+              [
+                0.25,
+                0.0,
+                0.25,
+                0.75,
+                1.0,
+                0.75
+              ]
+            ],
+            "z": [
+              [
+                0.25,
+                0.25,
+                0.0,
+                0.75,
+                0.75,
+                1.0
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "burner",
+      "entity": true,
+      "why": "CDGBlocks.BURNER: BurnerBlock (HorizontalAxisKineticBlock: axis x/z; blaze, Create's HeatLevel, none by default; lit, false), SharedProperties::copperMetal, pickaxe; BurnerBlockEntity. Its heat (BoilerHeater) comes with D3",
+      "declaration": {
+        "template": "minecraft:copper_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:copper_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "axis": {
+            "type": "enum",
+            "values": [
+              "x",
+              "z"
+            ]
+          },
+          "blaze": {
+            "type": "enum",
+            "values": [
+              "none",
+              "smouldering",
+              "fading",
+              "kindled",
+              "seething"
+            ]
+          },
+          "lit": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "axis": "x",
+          "blaze": "none",
+          "lit": "false"
+        }
+      }
+    },
+    {
+      "name": "pumpjack_hole",
+      "entity": true,
+      "why": "CDGBlocks.PUMPJACK_HOLE: PumpjackHoleBlock (Block: north, east, south, west, up, down; the four sides true by default), SharedProperties::copperMetal, pickaxe; PumpjackHoleBlockEntity. Its oil comes with D2",
+      "declaration": {
+        "template": "minecraft:copper_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:copper_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "down": {
+            "type": "boolean"
+          },
+          "east": {
+            "type": "boolean"
+          },
+          "north": {
+            "type": "boolean"
+          },
+          "south": {
+            "type": "boolean"
+          },
+          "up": {
+            "type": "boolean"
+          },
+          "west": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "down": "true",
+          "east": "true",
+          "north": "true",
+          "south": "true",
+          "up": "true",
+          "west": "true"
+        }
+      }
+    },
+    {
+      "name": "pumpjack_bearing",
+      "entity": true,
+      "why": "CDGBlocks.PUMPJACK_BEARING: PumpjackBearingBlock (Create's BearingBlock: facing), SharedProperties::softMetal, noOcclusion, pickaxe; PumpjackBearingBlockEntity. Declared as Create's mechanical_bearing; its contraption comes with D2",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "down",
+              "up",
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          }
+        },
+        "default_state": {
+          "facing": "north"
+        }
+      }
+    },
+    {
+      "name": "pumpjack_bearing_b",
+      "why": "CDGBlocks.PUMPJACK_BEARING_B: PumpjackBearingBBlock (Block: HORIZONTAL_FACING), SharedProperties::softMetal, pickaxe, no item (drops pumpjack_bearing): the bearing's other half in the pumpjack's contraption (D2)",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": false,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          }
+        },
+        "default_state": {
+          "facing": "north"
+        }
+      }
+    },
+    {
+      "name": "pumpjack_crank",
+      "entity": true,
+      "why": "CDGBlocks.PUMPJACK_CRANK: PumpjackCrankBlock (HorizontalKineticBlock: facing), SharedProperties::softMetal, pickaxe; PumpjackCrankBlockEntity. Its motion comes with D2",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          }
+        },
+        "default_state": {
+          "facing": "north"
+        }
+      }
+    },
+    {
+      "name": "pumpjack_head",
+      "why": "CDGBlocks.PUMPJACK_HEAD: PumpjackHeadBlock (Create's AttachedActorBlock: facing, waterlogged), SharedProperties::softMetal, pickaxe, simple item. Declared as Create's harvester; its movement comes with D2",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "facing": {
+            "type": "enum",
+            "values": [
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          },
+          "waterlogged": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "facing": "north",
+          "waterlogged": "false"
+        }
+      }
+    },
+    {
+      "name": "distillation_tank",
+      "entity": true,
+      "why": "CDGBlocks.DISTILLATION_TANK: DistillationTankBlock (Block: top, bottom, shape as Create's fluid tank), SharedProperties::copperMetal, noOcclusion, pickaxe, no item (the distillation controller makes one of a fluid tank; it drops both); DistillationTankBlockEntity. Declared as Create's fluid_tank; the column comes with D3",
+      "declaration": {
+        "template": "minecraft:glass",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:copper_block",
+          "occludes": false
+        },
+        "item": false,
+        "state_properties": {
+          "bottom": {
+            "type": "boolean"
+          },
+          "shape": {
+            "type": "enum",
+            "values": [
+              "window",
+              "plain",
+              "window_nw",
+              "window_sw",
+              "window_ne",
+              "window_se"
+            ]
+          },
+          "top": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "bottom": "true",
+          "shape": "window",
+          "top": "true"
+        }
+      }
+    },
+    {
+      "name": "canister",
+      "entity": true,
+      "why": "CDGBlocks.CANISTER: CanisterBlock (Block: BlockStateProperties.FACING, waterlogged, enchanted; not waterlogged nor enchanted by default), SharedProperties::softMetal, pickaxe; CanisterBlockItem (stacksTo(1)); CanisterBlockEntity. Its tank comes with D3",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block",
+          "occludes": false
+        },
+        "item": true,
+        "state_properties": {
+          "enchanted": {
+            "type": "boolean"
+          },
+          "facing": {
+            "type": "enum",
+            "values": [
+              "down",
+              "up",
+              "north",
+              "south",
+              "west",
+              "east"
+            ]
+          },
+          "waterlogged": {
+            "type": "boolean"
+          }
+        },
+        "default_state": {
+          "enchanted": "false",
+          "facing": "down",
+          "waterlogged": "false"
+        },
+        "components": {
+          "minecraft:max_stack_size": 1
+        }
+      }
+    },
+    {
+      "name": "oil_barrel",
+      "entity": true,
+      "why": "CDGBlocks.OIL_BARREL: OilBarrelBlock (Block: color, none by default and 16 dyes; axis), SharedProperties::softMetal, pickaxe; MultiBlockContainerBlockItem; OilBarrelBlockEntity. Connected textures, the multiblock and its tank come later (the train's fuel tank is Create's copper tank for now, the owner's decision 5)",
+      "declaration": {
+        "template": "minecraft:gold_block",
+        "properties": {
+          "hardness": 3.0,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:gold_block"
+        },
+        "item": true,
+        "state_properties": {
+          "axis": {
+            "type": "enum",
+            "values": [
+              "x",
+              "y",
+              "z"
+            ]
+          },
+          "color": {
+            "type": "enum",
+            "values": [
+              "white",
+              "orange",
+              "magenta",
+              "light_blue",
+              "yellow",
+              "lime",
+              "pink",
+              "gray",
+              "light_gray",
+              "cyan",
+              "purple",
+              "blue",
+              "brown",
+              "green",
+              "red",
+              "black",
+              "none"
+            ]
+          }
+        },
+        "default_state": {
+          "axis": "x",
+          "color": "none"
+        }
+      }
+    },
+    {
+      "name": "asphalt_block",
+      "why": "CDGBlocks.ASPHALT_BLOCK: Block, SharedProperties::stone, mapColor COLOR_BLACK, pickaxe, simple item. Its speedFactor 1.25 is left out on purpose (owner, 2026-12-24): asphalt is a plain block here",
+      "declaration": {
+        "template": "minecraft:andesite",
+        "properties": {
+          "hardness": 1.5,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:andesite"
+        },
+        "item": true
+      }
+    },
+    {
+      "name": "asphalt_slab",
+      "why": "CDGBlocks.ASPHALT_SLAB: SlabBlock, SharedProperties::stone, pickaxe, simple item. Speed factor: as asphalt_block",
+      "declaration": {
+        "template": "minecraft:andesite_slab",
+        "properties": {
+          "hardness": 1.5,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:andesite"
+        },
+        "item": true
+      }
+    },
+    {
+      "name": "asphalt_stairs",
+      "why": "CDGBlocks.ASPHALT_STAIRS: StairBlock (base andesite stairs), SharedProperties::stone, pickaxe, simple item. Speed factor: as asphalt_block",
+      "declaration": {
+        "template": "minecraft:andesite_stairs",
+        "properties": {
+          "hardness": 1.5,
+          "explosion_resistance": 6.0,
+          "requires_tool": true,
+          "sounds": "minecraft:andesite"
+        },
+        "item": true
+      }
+    }
+  ],
+  "items": [
+    {
+      "name": "engine_piston",
+      "why": "CDGItems.ENGINE_PISTON: Item, default properties (the engines' crafting part)",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "distillation_controller",
+      "why": "CDGItems.DISTILLATION_CONTROLLER: DistillationControllerItem, default properties; its use on a fluid tank comes with D3",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "oil_scanner",
+      "why": "CDGItems.OIL_SCANNER: OilScannerItem, default properties; its scan and model overrides come with D2",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "lighter",
+      "why": "CDGItems.LIGHTER: LighterItem, stacksTo(1). D6: drawn by LighterItemRenderer (lid state, named skins)",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1
+      },
+      "item_definition": {
+        "model": {
+          "type": "minecraft:special",
+          "base": "createdieselgenerators:item/lighter",
+          "model": {
+            "type": "createdieselgenerators:lighter"
+          }
+        }
+      }
+    },
+    {
+      "name": "chemical_sprayer",
+      "why": "CDGItems.CHEMICAL_SPRAYER: ChemicalSprayerItem, stacksTo(1). D6: drawn by ChemicalSprayerItemRenderer (turning cog), held as a crossbow (getArmPose)",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1,
+        "arm_pose": "crossbow_hold"
+      },
+      "item_definition": {
+        "model": {
+          "type": "minecraft:special",
+          "base": "createdieselgenerators:item/chemical_sprayer",
+          "model": {
+            "type": "createdieselgenerators:chemical_sprayer"
+          }
+        }
+      }
+    },
+    {
+      "name": "chemical_sprayer_lighter",
+      "why": "CDGItems.CHEMICAL_SPRAYER_LIGHTER: ChemicalSprayerItem (lighter), stacksTo(1). D6: drawn by ChemicalSprayerItemRenderer (turning cog), held as a crossbow (getArmPose)",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1,
+        "arm_pose": "crossbow_hold"
+      },
+      "item_definition": {
+        "model": {
+          "type": "minecraft:special",
+          "base": "createdieselgenerators:item/chemical_sprayer_lighter",
+          "model": {
+            "type": "createdieselgenerators:chemical_sprayer_lighter"
+          }
+        }
+      }
+    },
+    {
+      "name": "hammer",
+      "why": "CDGItems.HAMMER: HammerItem (an Item), durability(128); getDefaultAttributeModifiers: attack damage +9, attack speed -1.5, main hand. D6: drawn by HammerItemRenderer (the beat with a piece)",
+      "declaration": {
+        "template": "minecraft:stick",
+        "max_stack_size": 1,
+        "components": {
+          "minecraft:max_damage": 128,
+          "minecraft:attribute_modifiers": [
+            {
+              "type": "minecraft:attack_damage",
+              "amount": 9.0,
+              "id": "minecraft:base_attack_damage",
+              "operation": "add_value",
+              "slot": "mainhand"
+            },
+            {
+              "type": "minecraft:attack_speed",
+              "amount": -1.5,
+              "id": "minecraft:base_attack_speed",
+              "operation": "add_value",
+              "slot": "mainhand"
+            }
+          ]
+        }
+      },
+      "item_definition": {
+        "model": {
+          "type": "minecraft:special",
+          "base": "createdieselgenerators:item/hammer",
+          "model": {
+            "type": "createdieselgenerators:hammer"
+          }
+        }
+      }
+    },
+    {
+      "name": "kelp_handle",
+      "why": "CDGItems.KELP_HANDLE: Item, default properties (the chemical sprayer's crafting part)",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    },
+    {
+      "name": "track_layers_bag",
+      "why": "CDGItems.TRACK_LAYERS_BAG: TrackLayersBagItem, default properties; its placement comes with D7",
+      "declaration": {
+        "template": "minecraft:stick"
+      }
+    }
+  ],
+  "fluids": [
+    {
+      "name": "crude_oil",
+      "why": "CDGFluids.CRUDE_OIL: Registrate fluid, source and flowing_crude_oil, its liquid block and bucket; viscosity 1500, density 100, levelDecreasePerBlock 3, tickRate 25, slopeFindDistance 2",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/crude_oil_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 25,
+          "drop_off": 3,
+          "slope_find_distance": 2,
+          "bucket": true
+        },
+        "density": 100,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "diesel",
+      "why": "CDGFluids.DIESEL: Registrate fluid, source and flowing_diesel, its liquid block and bucket; viscosity 1500, density 500, levelDecreasePerBlock 2, tickRate 25, slopeFindDistance 3",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/diesel_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 25,
+          "drop_off": 2,
+          "slope_find_distance": 3,
+          "bucket": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "gasoline",
+      "why": "CDGFluids.GASOLINE: Registrate fluid, source and flowing_gasoline, its liquid block and bucket; viscosity 1500, density 500, levelDecreasePerBlock 2, tickRate 25, slopeFindDistance 3",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/gasoline_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 25,
+          "drop_off": 2,
+          "slope_find_distance": 3,
+          "bucket": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "plant_oil",
+      "why": "CDGFluids.PLANT_OIL: Registrate fluid, source and flowing_plant_oil, its liquid block and bucket; viscosity 1500, density 500, levelDecreasePerBlock 2, tickRate 25, slopeFindDistance 3",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/fluid/plant_oil_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 25,
+          "drop_off": 2,
+          "slope_find_distance": 3,
+          "bucket": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "white_cement",
+      "why": "CDGFluids.CONCRETE[white]: ConcreteFluid source, flowing_white_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/white_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "orange_cement",
+      "why": "CDGFluids.CONCRETE[orange]: ConcreteFluid source, flowing_orange_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/orange_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "magenta_cement",
+      "why": "CDGFluids.CONCRETE[magenta]: ConcreteFluid source, flowing_magenta_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/magenta_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "light_blue_cement",
+      "why": "CDGFluids.CONCRETE[light_blue]: ConcreteFluid source, flowing_light_blue_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/light_blue_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "yellow_cement",
+      "why": "CDGFluids.CONCRETE[yellow]: ConcreteFluid source, flowing_yellow_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/yellow_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "lime_cement",
+      "why": "CDGFluids.CONCRETE[lime]: ConcreteFluid source, flowing_lime_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/lime_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "pink_cement",
+      "why": "CDGFluids.CONCRETE[pink]: ConcreteFluid source, flowing_pink_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/pink_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "gray_cement",
+      "why": "CDGFluids.CONCRETE[gray]: ConcreteFluid source, flowing_gray_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/gray_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "light_gray_cement",
+      "why": "CDGFluids.CONCRETE[light_gray]: ConcreteFluid source, flowing_light_gray_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/light_gray_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "cyan_cement",
+      "why": "CDGFluids.CONCRETE[cyan]: ConcreteFluid source, flowing_cyan_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/cyan_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "purple_cement",
+      "why": "CDGFluids.CONCRETE[purple]: ConcreteFluid source, flowing_purple_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/purple_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "blue_cement",
+      "why": "CDGFluids.CONCRETE[blue]: ConcreteFluid source, flowing_blue_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/blue_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "brown_cement",
+      "why": "CDGFluids.CONCRETE[brown]: ConcreteFluid source, flowing_brown_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/brown_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "green_cement",
+      "why": "CDGFluids.CONCRETE[green]: ConcreteFluid source, flowing_green_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/green_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "red_cement",
+      "why": "CDGFluids.CONCRETE[red]: ConcreteFluid source, flowing_red_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/red_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    },
+    {
+      "name": "black_cement",
+      "why": "CDGFluids.CONCRETE[black]: ConcreteFluid source, flowing_black_cement, its liquid block and ConcreteBucketItem; viscosity 1500, density 500, levelDecreasePerBlock 8, tickRate 12, slopeFindDistance 1. D6: its source ticks randomly and hardens into <color>_concrete one time in 30 (ConcreteFluid.randomTick)",
+      "declaration": {
+        "sprite": "createdieselgenerators:block/cement/black_still",
+        "tint": 4294967295,
+        "world": {
+          "tick_delay": 12,
+          "drop_off": 8,
+          "slope_find_distance": 1,
+          "bucket": true,
+          "random_ticks": true
+        },
+        "density": 500,
+        "viscosity": 1500
+      }
+    }
+  ],
+  "pending": {
+    "biodiesel": "fluid CDGFluids.BIODIESEL: waits for ethanol (owner's decision 13, backlog)",
+    "ethanol": "fluid CDGFluids.ETHANOL and its fermenting: backlog (decision 13)",
+    "bulk_fermenter": "block BulkFermenterBlock: backlog with ethanol (decision 13)",
+    "basin_lid": "block BasinLidBlock: basin fermenting, backlog with ethanol (decision 13)",
+    "engine_silencer": "item: an engine upgrade, later with the turbocharger (design 1.3)",
+    "engine_turbocharger": "item: an engine upgrade, later (design 1.3)",
+    "mold": "item MoldItem with casting and compression molding: later (design 1.3)",
+    "chemical_turret": "block ChemicalTurretBlock: not ported (owner)",
+    "entity_filter": "item EntityFilterItem: only the turret's (not ported)",
+    "wire_cutters": "item WireCuttersItem and wire cutting: not ported (design 1.4)",
+    "wood_chip": "item and the chip wood blocks: decor, not ported (design 1.4)",
+    "chip_wood_block": "block: decor, not ported (design 1.4)",
+    "chip_wood_beam": "block: decor, not ported (design 1.4)",
+    "chip_wood_slab": "block: decor, not ported (design 1.4)",
+    "chip_wood_stairs": "block: decor, not ported (design 1.4)",
+    "sheet_metal_panel": "block: decor, not ported (design 1.4)",
+    "andesite_girder": "block AndesiteGirderBlock: later (design 1.3)",
+    "andesite_girder_encased_shaft": "block: later with the girder (design 1.3)",
+    "concrete_encased_fluid_pipe": "16 blocks <color>_concrete_encased_fluid_pipe: another pipe, later (design 1.3)",
+    "recipe:basin_fermenting": "recipe type: the basin lid's, backlog with ethanol (decision 13)",
+    "recipe:bulk_fermenting": "recipe type: the bulk fermenter's, backlog with ethanol (decision 13)",
+    "recipe:casting": "recipe type: molds, later (design 1.3)",
+    "recipe:compression_molding": "recipe type: molds, later (design 1.3)",
+    "recipe:wire_cutting": "recipe type: the wire cutters', not ported (design 1.4)",
+    "tags:create": "its additions to Create's own tags (contraption_controlled, copycat_allow, safe_nbt) are left out: Create's jar layers those files and a file of the port's would replace them; the diesel engine joins contraption_controlled with D1"
+  }
+}

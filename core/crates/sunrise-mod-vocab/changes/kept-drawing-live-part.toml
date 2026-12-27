@@ -1,0 +1,6 @@
+ids = [
+    "method:BlockEntityDrawContext::live",
+    "method:BlockEntityDrawContext::kept_drawn",
+]
+why = "A kept block entity drawing with a live part: after draw.live(), what follows is drawn again every frame while what came before stays kept (placed, spun and scrolled each frame without a new submit). The game calls block_entity_submit again each frame with draw.kept_drawn() true, for the live part alone; in that call what is drawn before live() is dropped. A belt carrying items (BeltRenderer) keeps its belt and draws only the items each frame, where it was drawn whole every frame."
+migrate = "Additive: nothing to change. A block entity that is not kept because a small part of it moves every frame keeps the rest: draw it, call draw.live(), draw the moving part, and skip the kept part when draw.kept_drawn() is true."

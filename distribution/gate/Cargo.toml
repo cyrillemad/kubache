@@ -1,0 +1,43 @@
+[package]
+name = "kubache-gate"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "kubache_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kubache-gate"
+path = "src/main.rs"
+
+[dependencies]
+dist-format = { path = "../dist-format" }
+anyhow.workspace = true
+clap.workspace = true
+toml.workspace = true
+serde.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+axum.workspace = true
+# The API connection loop (timeouts, caps) is hyper's, under axum's router.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
+tower.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+async-trait.workspace = true
+rusty-s3.workspace = true
+reqwest.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+http-body-util.workspace = true
+ed25519-dalek.workspace = true

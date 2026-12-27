@@ -1,0 +1,521 @@
+{
+  "blocks": [
+    {
+      "id": "create:depot",
+      "properties": {
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "DepotBlock.createBlockStateDefinition/getStateForPlacement"
+    },
+    {
+      "id": "create:basin",
+      "properties": {
+        "facing": [
+          "down",
+          "north",
+          "south",
+          "west",
+          "east"
+        ]
+      },
+      "source": "BasinBlock.createBlockStateDefinition (FACING_HOPPER)"
+    },
+    {
+      "id": "create:andesite_belt_funnel",
+      "properties": {
+        "facing": [
+          "north",
+          "south",
+          "west",
+          "east"
+        ],
+        "powered": [
+          "false",
+          "true"
+        ],
+        "shape": [
+          "retracted",
+          "extended",
+          "pushing",
+          "pulling"
+        ],
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "BeltFunnelBlock.createBlockStateDefinition/getStateForPlacement"
+    },
+    {
+      "id": "create:brass_belt_funnel",
+      "properties": {
+        "facing": [
+          "north",
+          "south",
+          "west",
+          "east"
+        ],
+        "powered": [
+          "false",
+          "true"
+        ],
+        "shape": [
+          "retracted",
+          "extended",
+          "pushing",
+          "pulling"
+        ],
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "BeltFunnelBlock.createBlockStateDefinition/getStateForPlacement"
+    },
+    {
+      "id": "create:andesite_funnel",
+      "properties": {
+        "extracting": [
+          "false",
+          "true"
+        ],
+        "facing": [
+          "down",
+          "up",
+          "north",
+          "south",
+          "west",
+          "east"
+        ],
+        "powered": [
+          "false",
+          "true"
+        ],
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "FunnelBlock.createBlockStateDefinition/getStateForPlacement"
+    },
+    {
+      "id": "create:brass_funnel",
+      "properties": {
+        "extracting": [
+          "false",
+          "true"
+        ],
+        "facing": [
+          "down",
+          "up",
+          "north",
+          "south",
+          "west",
+          "east"
+        ],
+        "powered": [
+          "false",
+          "true"
+        ],
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "FunnelBlock.createBlockStateDefinition/getStateForPlacement"
+    },
+    {
+      "id": "create:chute",
+      "properties": {
+        "facing": [
+          "down",
+          "north",
+          "south",
+          "west",
+          "east"
+        ],
+        "shape": [
+          "normal",
+          "window",
+          "intersection"
+        ],
+        "waterlogged": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "ChuteBlock.createBlockStateDefinition (no encased chutes)"
+    },
+    {
+      "id": "create:smart_chute",
+      "properties": {
+        "powered": [
+          "false",
+          "true"
+        ]
+      },
+      "source": "SmartChuteBlock.createBlockStateDefinition"
+    }
+  ],
+  "items": [
+    {
+      "id": "minecraft:iron_ingot",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:gold_ingot",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:diamond",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:ender_pearl",
+      "max_stack": 16
+    },
+    {
+      "id": "minecraft:bucket",
+      "max_stack": 16
+    },
+    {
+      "id": "minecraft:water_bucket",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:lava_bucket",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:milk_bucket",
+      "max_stack": 1
+    },
+    {
+      "id": "create:honey_bucket",
+      "max_stack": 1
+    },
+    {
+      "id": "create:chocolate_bucket",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:glass_bottle",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:honey_bottle",
+      "max_stack": 16
+    },
+    {
+      "id": "create:builders_tea",
+      "max_stack": 16
+    },
+    {
+      "id": "minecraft:sweet_berries",
+      "max_stack": 64
+    },
+    {
+      "id": "create:chocolate_glazed_berries",
+      "max_stack": 64
+    },
+    {
+      "id": "create:iron_sheet",
+      "max_stack": 64
+    },
+    {
+      "id": "create:golden_sheet",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:wheat",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:cobblestone",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:gravel",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:andesite",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:bone",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:sugar_cane",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:obsidian",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:coal_ore",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:dirt",
+      "max_stack": 64
+    },
+    {
+      "id": "create:wheat_flour",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:wheat_seeds",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:flint",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:bone_meal",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:white_dye",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:sugar",
+      "max_stack": 64
+    },
+    {
+      "id": "create:powdered_obsidian",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:sand",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:clay_ball",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:coal",
+      "max_stack": 64
+    },
+    {
+      "id": "create:experience_nugget",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:oak_log",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:stripped_oak_log",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:oak_planks",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:iron_nugget",
+      "max_stack": 64
+    },
+    {
+      "id": "create:zinc_nugget",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:copper_ingot",
+      "max_stack": 64
+    },
+    {
+      "id": "create:zinc_ingot",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:diorite",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:cocoa_beans",
+      "max_stack": 64
+    },
+    {
+      "id": "create:bar_of_chocolate",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:honey_block",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:oak_leaves",
+      "max_stack": 64
+    },
+    {
+      "id": "create:shaft",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:snowball",
+      "max_stack": 16
+    },
+    {
+      "id": "minecraft:egg",
+      "max_stack": 16
+    },
+    {
+      "id": "create:cinder_flour",
+      "max_stack": 64
+    },
+    {
+      "id": "create:andesite_alloy",
+      "max_stack": 64
+    },
+    {
+      "id": "create:brass_ingot",
+      "max_stack": 64
+    },
+    {
+      "id": "create:dough",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:mud",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:packed_mud",
+      "max_stack": 64
+    },
+    {
+      "id": "create:cogwheel",
+      "max_stack": 64
+    },
+    {
+      "id": "create:large_cogwheel",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:snow_block",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:ice",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:crafting_table",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:clay",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:coal_block",
+      "max_stack": 64
+    },
+    {
+      "id": "create:zinc_block",
+      "max_stack": 64
+    },
+    {
+      "id": "create:blaze_cake_base",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:polished_andesite",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:hay_block",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:exposed_copper",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:copper_block",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:waxed_copper_block",
+      "max_stack": 64
+    },
+    {
+      "id": "minecraft:honeycomb_block",
+      "max_stack": 64
+    },
+    {
+      "id": "create:andesite_casing",
+      "max_stack": 64
+    },
+    {
+      "id": "create:brass_casing",
+      "max_stack": 64
+    },
+    {
+      "id": "create:copper_casing",
+      "max_stack": 64
+    },
+    {
+      "id": "create:rose_quartz",
+      "max_stack": 64
+    },
+    {
+      "id": "create:polished_rose_quartz",
+      "max_stack": 64
+    },
+    {
+      "id": "create:sand_paper",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:wooden_pickaxe",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:iron_pickaxe",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:wooden_axe",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:iron_axe",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:iron_shovel",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:iron_hoe",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:stick",
+      "max_stack": 64
+    },
+    {
+      "id": "create:wrench",
+      "max_stack": 1
+    },
+    {
+      "id": "minecraft:waxed_exposed_copper",
+      "max_stack": 64
+    },
+    {
+      "id": "create:deployer",
+      "max_stack": 64
+    }
+  ]
+}

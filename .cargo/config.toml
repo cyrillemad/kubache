@@ -1,0 +1,3 @@
+[build]
+# Share compiled dependencies with the Sunrise checkout's own builds.
+target-dir = "core/target"

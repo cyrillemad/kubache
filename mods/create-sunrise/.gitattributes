@@ -1,0 +1,5 @@
+# Generated data and assets (tools/create-data writes LF); tests compare the files byte for byte, so keep LF on every
+# checkout, also on Windows with core.autocrlf=true.
+create/data/**/*.json text eol=lf
+create/assets/**/*.json text eol=lf
+create/assets/**/*.fsh text eol=lf

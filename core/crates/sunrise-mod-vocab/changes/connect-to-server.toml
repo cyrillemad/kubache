@@ -1,0 +1,3 @@
+ids = ["method:prelude::ServicesClientHost::connect_to_server"]
+why = "Adds connect_to_server: a client mod on the title screen joins a multiplayer server by address (ConnectScreen.startConnecting), started after the calling hook. True means the request was recorded, not that the join succeeds; false with a world or connection open or loading, a join already requested, while quitting, without a client window, or for a blank address."
+migrate = "Nothing to migrate."

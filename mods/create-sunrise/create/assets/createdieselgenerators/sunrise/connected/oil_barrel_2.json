@@ -1,0 +1,24 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "createdieselgenerators:oil_barrel",
+      "state": {
+        "axis": [
+          "z"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "createdieselgenerators:block/oil_barrel/top"
+  ],
+  "faces": [
+    "north",
+    "south"
+  ],
+  "connect": "block",
+  "sheet": "createdieselgenerators:block/oil_barrel/top_connected",
+  "table": "create:rectangle",
+  "connect_group": true
+}

@@ -1,0 +1,18 @@
+{
+  "method": "table",
+  "blocks": [
+    "createdieselgenerators:distillation_tank"
+  ],
+  "sprites": [
+    "createdieselgenerators:block/distillation_tower/distillation_tank"
+  ],
+  "faces": [
+    "south",
+    "west",
+    "east"
+  ],
+  "connect": "block",
+  "sheet": "createdieselgenerators:block/distillation_tower/distillation_tank_connected",
+  "table": "create:rectangle",
+  "connect_group": true
+}

@@ -1,0 +1,2 @@
+ids = ["method:BlockEntityDrawContext::watch_neighbors"]
+why = "Client mods deriving geometry from adjacent block states can opt a kept drawing into local invalidation when those states change."

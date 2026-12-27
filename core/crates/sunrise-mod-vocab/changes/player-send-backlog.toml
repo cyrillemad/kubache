@@ -1,0 +1,5 @@
+ids = [
+    "handle:PlayerRef::send_backlog",
+]
+why = "A mod could not tell a slow client from a fast one: its sends were refused with Backpressure only once the connection's queue reached its 96 MiB cap, by which time a client on a slow link was minutes behind. send_backlog reads the bytes waiting for the player's connection (the network threads' outbox), so a mod that sends whole states can hold them back while a client is behind and send only the latest once it catches up (Create's belts, depots and presses)."
+migrate = "Additive: nothing to change."

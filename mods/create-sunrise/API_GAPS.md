@@ -1,0 +1,251 @@
+# API gaps
+
+What the port still needs from Sunrise's mod API: when this list is empty, the port runs fully on the mod API with no
+mixins and can be published to the mod registry. Keep it current: add an item when something is left out for want of
+API, and remove it once the API has it and the port uses it.
+
+## Levels
+
+- **A portal exit lookup, and a write to another level, in a level's tick**: `find_or_create_portal_exit` is refused
+  inside a transaction (`InTransaction`), which a level's tick is, and `LevelRef::set_block` gives no route to a level
+  other than the ticking one (a write from the server tick's end answered `Unavailable`; `portal_destination` only reads
+  and builds nothing). `AllPortalTracks.fromPortal` finds the exit and lays the far track in one call. The port finds
+  the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is forced meanwhile,
+  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
+
+## Entities and movement
+
+- **Kubache hydration** (`glue/drinks`, built-in only). The `living_heal` hook has no cause
+  identifying natural regeneration. It cannot distinguish food-based healing from a potion.
+  Dehydration and hangovers therefore leave healing alone. A server-side indication that a player is still
+  breaking a block would also let hydration charge the actual mining duration. Currently it
+  estimates at most one second from the initial click and the block's destroy progress.
+
+- **Resetting a server player's floating counters** (`ServerGamePacketListenerImpl.aboveGroundTickCount`,
+  `aboveGroundVehicleTickCount`), and **reading the server's `allow-flight`**: a player hanging from a chain conveyor
+  floats, and a dedicated server kicks a player who can't fly a few seconds into it ("kicked for floating too
+  long"). `EntityRef::set_on_ground(true)` each server tick doesn't stop it (tried on Dev `814d486`). Singleplayer and
+  LAN games don't kick. Create zeroes both counters with each riding packet
+  ([`ServerboundChainConveyorRidingPacket.java:40-41`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainConveyor/ServerboundChainConveyorRidingPacket.java#L40-L41)).
+  Meanwhile a dedicated server refuses the ride to a player who can't fly, with a message, even where `allow-flight`
+  is on, since the port can't read it. At Dev `814d486` nothing else stops the kick: `player_kicked` is told after it,
+  `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
+  Not filed.
+- **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
+  policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
+  exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
+
+- **`entity_inside` for the local player's own block sweep**: the local belt carry finds the player's belt from its
+  feet cell, an exact support clip or, on a slope, its box's footprint; a flat belt only under the box's edge, or one
+  entered during the tick's move, doesn't carry the local player.
+  Create uses: overrides vanilla `Block.entityInside` ([`BeltBlock.java:184`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltBlock.java#L184)). sunrise-org/sunrise#5076
+- **Editing a body's motion at each downward block contact before restitution** (`restituteMovementAfterCollisions`):
+  seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
+  vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
+  `getOnPosLegacy` ([`EntityMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/EntityMixin.java#L33)). sunrise-org/sunrise#5076
+- **Each passenger at its own point on its vehicle** (`positionRider`): a `rider_position` part must return the
+  passenger's absolute position, so it cannot leave the subtraction of the passenger's own vehicle attachment point
+  (`Entity.getVehicleAttachmentPoint`) to vanilla. The API gives a vehicle's passenger point at registration
+  (`passenger_attachment`, which the seat uses), but nothing reads the point on the rider, so a part for a vehicle with
+  more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
+  placement subtracts it. Create uses: overrides
+  vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
+- **`entity_size` for a general entity row** (a Sunrise bug against its documented hook): `Hooks::entity_size`
+  (version 3) says every entity asks, of every kind, on both sides, the first time from its constructor and on the
+  server before and after its tick. On Dev `814d486` a listener hears mobs from world load, but never a
+  `create:package` row: no call carried the id of a package loaded from disk, placed, dropped or thrown, on the
+  server or the client thread, and none came with the package's kind or an unresolved one (checked in game with a
+  DEBUG log keyed on the ids `spawn` returned). So the level holds every package at the type's declared 1×1 box,
+  whatever its style. `move_by` collides that box: a 10-wide package placed against the upper block of a two-high
+  wall overlaps the wall by 3/16, lands on the lower block's top and hangs there a block up, where Create's falls to
+  the floor (with the blocks under that overlap removed, it falls). The passenger point is the type's too, a block
+  and 2/16 up whatever the style. The port's own checks (in-wall, standing on and pushing packages, the blocks it is
+  in, placing) use the style's box.
+  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
+- **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
+  `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
+  but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
+  blocks don't act on it: a fire block doesn't set it burning, a magma block doesn't hurt it, a cobweb doesn't slow
+  it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
+  uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
+- **What another entity's `isPushable` says** (`Entity.isPushable`), **what kind of vehicle it is, and a general entity
+  type's own pushable flag**: a package pushes and is pushed by living entities and other packages, and plays
+  vanilla's minecarts and boats from both sides, boarding them as their own ticks would. It knows a vanilla boat by
+  `minecraft:boat` and a vanilla chest boat or the chest raft by type name, and counts one seat for those and two for
+  the rest. Carts it knows through `ServerHost::minecart`, but `MinecartRef::kind` names only vanilla's seven, so it
+  boards only a vanilla `Minecart`. At Dev `814d486` no `EntityRef` read says whether an entity is an `AbstractBoat`
+  or an `AbstractChestBoat`, what its `getMaxPassengers` is, whether a cart `isRideable`, or what its `isPushable`
+  answers. So a modded boat or other pushable entity is skipped safely: the package neither pushes it nor boards it,
+  and a modded cart is pushed but never takes it in. `declare_general_entity` takes pickable, fire immunity and piston
+  reaction but no pushable flag. Create uses: vanilla
+  `LivingEntity.pushEntities`
+  ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
+- **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
+  shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
+  it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
+  longer finds it (`LevelRef::visit_all_entities` still lists it), and other shots can't hit it; with `teleport_to` it
+  stays findable (Dev `814d486`). A package moves by `move_by` and `set_pos`, so at the end of a tick that leaves
+  it in another section it is set back where the tick found it and teleported to where it is (a teleport to the same
+  spot doesn't file it). The shots' hits aren't
+  vanilla's `hitTargetOrDeflectSelf`: nothing deflects them, other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
+  signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
+  Not filed.
+- **A general entity's render distance** (`Entity.shouldRenderAtSqrDistance`): `declare_general_entity` takes no
+  render distance, so clients draw a shot only within vanilla's plain-entity cutoff (box size times 64 times the view scale, about
+  20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
+  `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
+  ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
+- **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
+  takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
+  block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
+  once the portal's wait is over, so the player still gets the portal's overlay and wait (checked in game on Dev
+  `814d486`). Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
+  `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). Not filed.
+
+## Contraptions
+
+- **The step moment of a body walking on collider boxes** (`Entity.move`'s `moveDist` passing `nextStep`): walking on
+  a moving structure plays no step sound of its blocks. No read gives a body's walked distance or its next step, and
+  no hook fires at the step check: `entity_move` gives a move's delta before collision, and the `Collider` docs say a
+  box applies no step sound (sunrise-org/sunrise#1909). Sprint particles are ported: a client kicks up the structure
+  block's particles under each body it sees sprinting on one (`contacts::kick_up`). Create uses: a mixin into vanilla
+  `Entity.move` at its step check ([`EntityContraptionInteractionMixin.java:98`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L98)). sunrise-org/sunrise#1909
+- **`Block.UPDATE_IMMEDIATE` on a block write**: `BlockUpdateFlags` has 1, 2, 4, 16, 32, 64, 128, 256 and 512, no 8,
+  and the client's `set_section_dirty` and `set_blocks_dirty` queue a remesh as `LevelExtractor.setSectionDirty` does,
+  not an immediate one. A structure's blocks leave the world with every other flag of Create's write but this one.
+  Create uses: vanilla `Level.setBlock` with `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE |
+  UPDATE_CLIENTS | UPDATE_IMMEDIATE` in `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
+- **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
+  neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
+  `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
+  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. The block-update area has
+  `send_block_updated`, `block_event`, `update_neighbors` and `neighbor_changed`; a write without `KNOWN_SHAPE` updates
+  the shapes, but the cell is already air and an unchanged write is refused. The only other fit,
+  `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
+  cleared cell facing away from it pulsed on every assembly. Create uses: vanilla `markAndNotifyBlock` with
+  `UPDATE_MOVE_BY_PISTON | UPDATE_ALL` (no `UPDATE_KNOWN_SHAPE`), then `BlockState.updateIndirectNeighbourShapes`, in
+  `removeBlocksFromWorld` ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). Not filed.
+
+## Rendering
+
+- **An enchantment glint over a block drawn by a layer** (`ItemRenderer.getFoilBuffer` round the block's quads):
+  `BlockEntityDrawContext::block` and `model` take no foil. An enchanted backtank glints on its armour sheets, but the
+  tank on the wearer's back does not. Create uses: `BacktankArmorLayer.render` with the stack's `hasFoil`
+  ([`BacktankArmorLayer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/armor/BacktankArmorLayer.java)). Not filed.
+- **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
+  sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
+  `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
+  ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
+- **Whether a state skips its face against a neighbour** (`skipRendering(state, neighbour, dir)` for an arbitrary
+  pair of vanilla or modded states): the 814d486 surface has no read of a state's `skip_rendering` or
+  `hides_neighbor_face`, only the data rules a mod declares for its own blocks. So copycats aren't culled by their
+  material. Create uses: `hidesNeighborFace` asking the material's `skipRendering`
+  ([`CopycatPanelBlock.java:182-187`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L182-L187), [`CopycatStepBlock.java:169-175`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L169-L175)). Not filed.
+  The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
+- **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
+  against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
+  loader as not a `u16`; a `connect` entry's `same` compares a neighbour's property with the block's own, so none
+  asks for a value): a straight brass tunnel's top keeps its plain sprite, as a straight tunnel with distribution
+  (one connected to its row) would take the sheet where a lone one keeps its plain top, and a rule can't tell them
+  apart by position (the T and cross tunnels, whose open sides' flaps give them distribution, join their row); casings join only
+  their own block, as `CasingConnectivity` joins an encased neighbour only on the faces its state makes valid (a
+  plain casing testing its neighbour's `axis`). Redrawing such a face from mod code doesn't fit either:
+  `add_section_geometry` quads are shaded only by the colour and light the mod gives them, and
+  `set_block_extra_models` adds models beside the block's own. Create uses: Create's own `ConnectedTextureBehaviour`, calling
+  `BlockState.getAppearance`
+  ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)),
+  `BrassTunnelCTBehaviour.getDataType`.
+  sunrise-org/sunrise#1106
+- **A connected-texture join that tests a neighbour's sound type**: a copper roof joins a neighbour level with it
+  only when the neighbour sounds as copper, so the rules name the vanilla and Create blocks that do
+  (`tools/create-data/src/copper_sounds.json`), and another mod's copper-sound block doesn't join. Checked: `connect`'s
+  `height` `of` takes block ids; it takes `#tag` too, but a mod's tag is refused at load (`unknown block tag
+  create:metal_scaffolding`), `#minecraft:mineable/pickaxe` likewise, and `#minecraft:stone_bricks` loads yet doesn't
+  join a stone-brick neighbour; a connection group is published per position by the glue, which would have to find
+  and keep every copper-sound block of every loaded chunk; an appearance is presented by the neighbour's own part,
+  which another mod's block hasn't. Create uses: `RoofBlockCTBehaviour.connects` reading `other.getSoundType() !=
+  SoundType.COPPER`
+  ([`RoofBlockCTBehaviour.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/RoofBlockCTBehaviour.java#L114)).
+  Not filed (drafted).
+- **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
+  face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
+  to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back
+  (`facing.getOpposite()`), and to another panel by their facings and offset; a step only to another step. Any side
+  a mask can name also joins the drawn block's other faces there, such as the front of a wall the panel sits 13 px
+  behind. Create uses: `CopycatBlock.getAppearance` asking `isIgnoredConnectivitySide`
+  ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
+  [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
+  read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
+- **Whether a block's face is culled (`Block.shouldRenderFace`: a neighbour's face occlusion shape, `skipRendering`
+  and `hidesNeighborFace`)**: a table cloth's corners can't be culled by their neighbours as Create culls them. Each
+  corner is drawn unless its side or the next one clockwise is culled, so it needs that answer for two faces. At Dev
+  `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
+  tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
+  cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
+  cloth or a carpet, or a full sturdy face by `block_face_sturdy`; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
+  data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
+  Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
+  to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
+  cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
+  ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
+- **A fluid's still sprite and tint, by fluid** (`IClientFluidTypeExtensions.getStillTexture`, `getTintColor`): pipes,
+  spouts and drains pour and drip no particles for a fluid the port doesn't name (another mod's), since an
+  `ItemParticleOption` needs the sprite's name. `FluidModel` (`register_fluid_models`) only sets sprites,
+  `fluid_box` draws a stack without naming its sprite, `fluid_name` gives only the name, and
+  `FluidTypeProperties` has no sprite or tint. Create uses: its fluid particle reads the stack's still texture and
+  tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
+  [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). Not filed.
+- ~~**A UV scroll that a kept drawing keeps running**~~ — closed by RENDER-01 (2026-12-15):
+  `TerrainModelOptions::with_uv_scroll(TerrainUvScroll)` (core, a future Sunrise PR) moves the shifted faces'
+  UVs by `fract(per_tick * t + phase) * span` of `animation_time`, and a kept drawing keeps doing it. Every
+  belt segment draws its own halves again and keeps them while it turns; only a controller carrying items is
+  submitted each frame. Create uses: `BeltRenderer` shifts the belt sprite each frame (`SpriteShiftEntry`,
+  `SuperByteBuffer.shiftUVScrolling`)
+  ([`BeltRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltRenderer.java)).
+  Rope, hose and elevator pulley coils still stand where Create scrolls them as the rope runs: they can use it next.
+- **A slide that a kept drawing keeps running** (a periodic translation, as `spin` is a periodic turn): a press's
+  head and a mixer's pole and head move only by a fresh drawing each frame, so a working press or mixer is
+  submitted again every frame while it works. Low priority: they move only while they process, and their cycle
+  waits on the server at its lowest point. Create uses: `MechanicalPressRenderer` and `MechanicalMixerRenderer`
+  translate the head by the cycle each frame
+  ([`MechanicalPressRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/press/MechanicalPressRenderer.java),
+  [`MechanicalMixerRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/mixer/MechanicalMixerRenderer.java)). Not filed.
+- **Redrawing a kept drawing on request, or when the camera comes near** (`keep`'s missing way out): a kept
+  drawing is submitted again only when its block state, block entity, light, resource packs or glyph cache change,
+  or after 100 ticks undrawn, never because the mod or the camera asks. So a block entity can't be drawn simply far
+  away and in full near the player: one kept in its simple far look keeps it as the player walks up to it. Belts
+  would scroll near the player only (the rest kept still, saving most of the ~7 µs per turning segment that the
+  scroll costs), but a belt the player approaches would stay frozen in front of them; the port doesn't do it. A
+  `BlockEntityDrawContext::keep_within(blocks)` (kept while the camera is farther than `blocks`, submitted again when
+  it comes within), or a client host call that drops one block entity's kept drawing, would let it. Create has no
+  such split (`BeltRenderer` scrolls every belt in range). Not filed.
+
+## Blocks and world
+
+- **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
+  cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
+  `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading
+  `AbstractMinecart.getMaxSpeedWithRail` ([`ControllerRailBlock.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/rail/ControllerRailBlock.java#L144)). sunrise-org/sunrise#5075
+- **A map decoration's name label** (`MapDecoration` from `map_decorations` is a sprite, a position, a rotation and
+  `shown_on_frame`, with no text; a registered `MapDecorationType` has none either): a station marker
+  shows its icon but not the station's name under it. Create passes `Optional.of(marker.getName())` to its
+  `MapDecoration` ([`MapItemSavedDataMixin.java:103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L103)). Not filed.
+- **A map's count of tracked decorations** (`MapItemSavedData.isTrackedCountOverLimit`): `MapState` from
+  `visit_map_data` says "The markers (players, banners, frames) are not part of it", so only the port's own station
+  markers can be counted against the 256 limit, and a mod decoration type never counts toward `trackCount`
+  (`map_decoration_types` notes); a map could hold more than 256 tracked decorations in total. Create's
+  mixin counts every decoration whose type tracks, banners included
+  ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). Not filed.
+
+## Client
+
+- **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API
+  names the GPU, renderer or backend version, reads vanilla's graphics mode, the process's used and total memory, or
+  the CPU model and frequency (`ClientGraphicsOptions` has no graphics mode, `render_capabilities` gives only device
+  features and limits), so `/create debuginfo` has no Graphics section and its System Information has no
+  `Memory`, `Total Memory` or `CPU` lines. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend,
+  the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
+  ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),
+  [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). Not filed.
+
+More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.

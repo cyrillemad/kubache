@@ -1,0 +1,26 @@
+[package]
+name = "e2e"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Test-only crate: the whole alpha pipeline in one process (see tests/full.rs and MANUAL.md).
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+dist-format = { path = "../dist-format" }
+kubache-publish = { path = "../publish" }
+kubache-gate = { path = "../gate" }
+kubache-launcher = { path = "../launcher" }
+kubache-report = { path = "../report" }
+# The game's own sending (tests/bug_report.rs): the report as the pause menu's form sends it.
+sunrise-bug-report = { path = "../../core/crates/sunrise-bug-report", features = ["send"] }
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+rand.workspace = true
+ed25519-dalek.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs"] }

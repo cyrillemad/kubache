@@ -1,0 +1,13 @@
+name: Source
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_source.py
+      - run: cargo test --locked --manifest-path mods/create-sunrise/create/src/engine/Cargo.toml

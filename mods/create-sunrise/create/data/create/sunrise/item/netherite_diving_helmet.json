@@ -1,0 +1,13 @@
+{
+  "template": "minecraft:netherite_helmet",
+  "components": {
+    "minecraft:equippable": {
+      "slot": "head",
+      "equip_sound": "minecraft:item.armor.equip_netherite",
+      "asset_id": "create:netherite_diving"
+    },
+    "minecraft:enchantments": {
+      "minecraft:aqua_affinity": 1
+    }
+  }
+}

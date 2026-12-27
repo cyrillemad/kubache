@@ -1,0 +1,21 @@
+{
+  "values": [
+    "createdieselgenerators:burner",
+    "createdieselgenerators:diesel_engine",
+    "createdieselgenerators:large_diesel_engine",
+    "createdieselgenerators:huge_diesel_engine",
+    "createdieselgenerators:powered_engine_shaft",
+    "createdieselgenerators:pumpjack_bearing",
+    "createdieselgenerators:pumpjack_head",
+    "createdieselgenerators:pumpjack_bearing_b",
+    "createdieselgenerators:pumpjack_hole",
+    "createdieselgenerators:pumpjack_crank",
+    "createdieselgenerators:canister",
+    "createdieselgenerators:distillation_tank",
+    "createdieselgenerators:oil_barrel",
+    "createdieselgenerators:asphalt_block",
+    "createdieselgenerators:asphalt_slab",
+    "createdieselgenerators:asphalt_stairs",
+    "createoreexcavation:drilling_machine"
+  ]
+}

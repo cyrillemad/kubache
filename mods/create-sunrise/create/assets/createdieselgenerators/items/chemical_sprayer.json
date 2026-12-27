@@ -1,0 +1,9 @@
+{
+  "model": {
+    "type": "minecraft:special",
+    "base": "createdieselgenerators:item/chemical_sprayer",
+    "model": {
+      "type": "createdieselgenerators:chemical_sprayer"
+    }
+  }
+}

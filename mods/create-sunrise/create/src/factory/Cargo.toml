@@ -1,0 +1,11 @@
+[package]
+name = "factory"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The new factory core: dense belt line storage, change journal, no engine or game types"
+
+[dependencies]
+# Same exact version as core/Cargo.lock and the mod's own Cargo.lock. No other dependencies.
+rustc-hash = "=2.1.3"

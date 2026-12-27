@@ -1,0 +1,46 @@
+[package]
+name = "kubache-launcher"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kubache-launcher"
+path = "src/main.rs"
+
+[features]
+# Honor KUBACHE_GATE_OVERRIDE in release builds (dev only).
+dev-override = []
+
+[dependencies]
+dist-format = { path = "../dist-format" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+dirs.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+fs4 = "1.1.1"
+semver.workspace = true
+zip.workspace = true
+self-replace.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+eframe.workspace = true
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+axum.workspace = true
+rcgen.workspace = true
+ed25519-dalek.workspace = true

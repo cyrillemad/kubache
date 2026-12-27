@@ -1,0 +1,1740 @@
+//! Create's placement rules for its directional blocks (`getStateForPlacement` of
+//! `DirectionalKineticBlock`, `HorizontalKineticBlock` and the blocks that change them), and
+//! vanilla's `Direction.orderedByNearest` they read the player's look with.
+
+use crate::Block;
+use crate::kinetics::{Axis, Dir};
+use crate::parts::StateInfo;
+
+/// Placement reads kinetic connections from the neighbouring block states on either side.
+pub struct Neighbours<'a>(pub &'a dyn Fn([i32; 3]) -> Option<(Block, StateInfo)>);
+
+impl Neighbours<'_> {
+    pub fn at(&self, pos: [i32; 3]) -> Option<(Block, StateInfo)> {
+        (self.0)(pos)
+    }
+
+    pub fn has_shaft_towards(&self, pos: [i32; 3], face: Dir) -> bool {
+        let Some((block, info)) = self.at(pos) else {
+            return false;
+        };
+        crate::parts::has_shaft_towards(block, &info, face)
+    }
+
+    /// ShaftBlock.pickCorrectShaftType, including CDG's ShaftBlockMixin at HEAD.
+    /// Both engines reach two blocks across the shaft. Check each position once,
+    /// keeping a steam match only if no huge diesel engine faces this shaft.
+    pub fn shaft_for_placement(&self, pos: [i32; 3], axis: Axis) -> Block {
+        let mut shaft = Block::Shaft;
+        for side in Dir::ALL.into_iter().filter(|d| d.axis() != axis) {
+            let Some((block, info)) = self.at(crate::steam::shaft_pos(pos, side)) else {
+                continue;
+            };
+            let toward = side.opposite();
+            if block == Block::CreatedieselgeneratorsHugeDieselEngine && info.facing == Some(toward)
+            {
+                return Block::CreatedieselgeneratorsPoweredEngineShaft;
+            }
+            if block == Block::SteamEngine
+                && let (Some(face), Some(facing)) = (info.face, info.facing)
+                && crate::steam::connected_direction(face, facing) == toward
+            {
+                shaft = Block::PoweredShaft;
+            }
+        }
+        shaft
+    }
+
+    pub fn cog_at(&self, pos: [i32; 3]) -> Option<(bool, Axis)> {
+        let (block, info) = self.at(pos)?;
+        crate::parts::cog(block, &info)
+    }
+
+    /// Resolve a shaft (None) or cog (Some(large)) against the local block
+    /// snapshot using the same two helpers as the authoritative click.
+    pub fn kinetic_preview(
+        &self,
+        pos: [i32; 3],
+        point: [f64; 3],
+        gear: Option<bool>,
+        range: usize,
+        free: impl Fn([i32; 3]) -> bool,
+    ) -> Option<([i32; 3], Axis)> {
+        let (block, info) = self.at(pos)?;
+        let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
+        if let Some(large) = gear
+            && let Some((other, axis)) = crate::parts::cog(block, &info)
+        {
+            return cog_helper(
+                large,
+                pos,
+                ClickedCog { large: other, axis },
+                local,
+                |p, l, a| self.valid_cog_position(p, l, a),
+                free,
+            );
+        }
+        if !matches!(block, Block::Shaft | Block::PoweredShaft) {
+            return None;
+        }
+        let axis = info.axis?;
+        let at = pole_helper(
+            pos,
+            axis,
+            local.map(|v| v - 0.5),
+            range,
+            |p| {
+                self.at(p)
+                    .is_some_and(|(b, i)| simple_shaft(b) && i.axis == Some(axis))
+            },
+            free,
+        )?;
+        Some((at, axis))
+    }
+
+    /// `CogWheelBlock.isValidCogwheelPosition`: neither cog may be large if they are
+    /// adjacent in the plane of both cogs.
+    pub fn valid_cog_position(&self, pos: [i32; 3], large: bool, axis: Axis) -> bool {
+        Dir::ALL.into_iter().filter(|d| d.axis() != axis).all(|d| {
+            let o = d.offset();
+            let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            self.at(at).is_none_or(|(block, info)| {
+                info.axis == Some(d.axis())
+                    || crate::parts::cog(block, &info)
+                        .is_none_or(|(other_large, _)| !other_large && !large)
+            })
+        })
+    }
+}
+
+/// What a placement knows of the player: their view and whether they sneak, and the face of the
+/// block they clicked (`BlockPlaceContext`).
+#[derive(Clone, Copy, Debug)]
+pub struct Context {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sneaking: bool,
+    pub clicked_face: Dir,
+    /// `AssemblyOperatorUseContext`: an operator item placed two above what it works on.
+    pub operator: bool,
+}
+
+/// `Direction.orderedByNearest`: the six directions, nearest to the player's view first.
+pub fn ordered_by_nearest(yaw: f32, pitch: f32) -> [Dir; 6] {
+    let f = pitch * (std::f32::consts::PI / 180.0);
+    let g = -yaw * (std::f32::consts::PI / 180.0);
+    let (h, i, j, k) = (mth_sin(f), mth_cos(f), mth_sin(g), mth_cos(g));
+    let (east, up, south) = (j > 0.0, h < 0.0, k > 0.0);
+    let l = if east { j } else { -j };
+    let m = if up { -h } else { h };
+    let n = if south { k } else { -k };
+    let (o, p) = (l * i, n * i);
+    let a = if east { Dir::East } else { Dir::West };
+    let b = if up { Dir::Up } else { Dir::Down };
+    let c = if south { Dir::South } else { Dir::North };
+    let make = |x: Dir, y: Dir, z: Dir| [x, y, z, z.opposite(), y.opposite(), x.opposite()];
+    if l > n {
+        if m > o {
+            make(b, a, c)
+        } else if p > m {
+            make(a, c, b)
+        } else {
+            make(a, b, c)
+        }
+    } else if m > p {
+        make(b, c, a)
+    } else if o > m {
+        make(c, a, b)
+    } else {
+        make(c, b, a)
+    }
+}
+
+/// `Mth.sin` and `Mth.cos` of 26.3: a 65,536-step table indexed from a double, so exact angles
+/// tie as in vanilla (cos 90° is a little above 0).
+const SCALE: f64 = 10430.378350470453;
+pub fn mth_sin(x: f32) -> f32 {
+    table((f64::from(x) * SCALE) as i64)
+}
+pub(crate) fn mth_cos(x: f32) -> f32 {
+    table((f64::from(x) * SCALE + 16384.0) as i64)
+}
+fn table(i: i64) -> f32 {
+    ((i & 65535) as f64 / SCALE).sin() as f32
+}
+
+/// `BlockPlaceContext.getNearestLookingDirections`: `ordered_by_nearest`, but for a placement
+/// against a block (`replace_clicked` false) the clicked face's opposite comes first.
+pub fn nearest_looking_directions(ctx: Context, replace_clicked: bool) -> [Dir; 6] {
+    let mut d = ordered_by_nearest(ctx.yaw, ctx.pitch);
+    if replace_clicked {
+        return d;
+    }
+    let toward = ctx.clicked_face.opposite();
+    if let Some(i) = d.iter().position(|x| *x == toward) {
+        d[..=i].rotate_right(1);
+    }
+    d
+}
+
+/// `Entity.getDirection` (`Direction.fromYRot`): the horizontal direction the player faces.
+pub fn horizontal_direction(yaw: f32) -> Dir {
+    match ((yaw / 90.0 + 0.5).floor() as i32) & 3 {
+        0 => Dir::South,
+        1 => Dir::West,
+        2 => Dir::North,
+        _ => Dir::East,
+    }
+}
+
+/// `getPreferredFacing` (all six sides) and `getPreferredHorizontalFacing`: the side whose
+/// neighbour has a shaft toward the block, none when neighbours on two axes have one.
+/// `shaft(side)` says whether the neighbour at `side` has a shaft facing back.
+pub fn preferred(horizontal: bool, shaft: impl Fn(Dir) -> bool) -> Option<Dir> {
+    let mut preferred: Option<Dir> = None;
+    for side in Dir::ALL {
+        if horizontal && side.axis() == crate::kinetics::Axis::Y {
+            continue;
+        }
+        if shaft(side) {
+            if preferred.is_some_and(|p| p.axis() != side.axis()) {
+                return None;
+            }
+            preferred = Some(side);
+        }
+    }
+    preferred
+}
+
+/// The facing Create gives `block` placed in `ctx` next to shafts `shaft` would find, or None
+/// when its placement isn't Create's own.
+pub fn facing(block: Block, ctx: Context, shaft: impl Fn(Dir) -> bool) -> Option<Dir> {
+    let nearest = ordered_by_nearest(ctx.yaw, ctx.pitch)[0];
+    // DirectionalKineticBlock.getStateForPlacement.
+    let directional = |preferred: Option<Dir>| match preferred {
+        Some(p) if !ctx.sneaking => p.opposite(),
+        _ if ctx.sneaking => nearest,
+        _ => nearest.opposite(),
+    };
+    Some(match block {
+        Block::WindmillBearing
+        | Block::WaterWheel
+        | Block::MechanicalBearing
+        | Block::ClockworkBearing
+        | Block::MechanicalDrill => directional(preferred(false, shaft)),
+        // DeployerBlock.getFacingForPlacement: down onto what it works on.
+        Block::Deployer if ctx.operator => Dir::Down,
+        // DirectionalAxisKineticBlock.getFacingForPlacement (deployer, saw, the pistons): away
+        // from the player's view; sneaking, toward it.
+        Block::Deployer
+        | Block::MechanicalSaw
+        | Block::MechanicalPiston
+        | Block::StickyMechanicalPiston
+            if ctx.sneaking =>
+        {
+            nearest
+        }
+        Block::Deployer
+        | Block::MechanicalSaw
+        | Block::MechanicalPiston
+        | Block::StickyMechanicalPiston => nearest.opposite(),
+        // GantryShaftBlock: DirectionalKineticBlock's, before it lines up with the gantry shaft
+        // it continues (`gantry_shaft`).
+        Block::GantryShaft => directional(preferred(false, shaft)),
+        // PistonExtensionPoleBlock.getStateForPlacement: against the clicked face.
+        Block::PistonExtensionPole => ctx.clicked_face.opposite(),
+        // CrateBlock (WrenchableDirectionalBlock.getStateForPlacement): the way the player looks.
+        Block::CreativeCrate => nearest,
+        // PackagerBlock (and the repackager), with no container beside it: away from the
+        // player's view; sneaking, toward it.
+        Block::Packager | Block::Repackager if ctx.sneaking => nearest,
+        Block::Packager | Block::Repackager => nearest.opposite(),
+        // HorizontalKineticBlock (the mechanical crafter, when not placed against another):
+        // facing the player.
+        Block::MechanicalCrafter => horizontal_direction(ctx.yaw).opposite(),
+        // BasinBlock has no placement of its own: its default state, outputting down.
+        Block::Basin => Dir::Down,
+        // HorizontalKineticBlock (the elevator pulley): facing the player.
+        Block::ElevatorPulley => horizontal_direction(ctx.yaw).opposite(),
+        // WrenchableDirectionalBlock (the elevator contact): toward the player's view.
+        Block::ElevatorContact => nearest,
+        // CreativeMotorBlock: toward the shaft it found, not away.
+        Block::CreativeMotor => match preferred(false, shaft) {
+            Some(p) if !ctx.sneaking => p,
+            p => directional(p),
+        },
+        // EncasedFanBlock: away from the shaft or the player; sneaking, toward them.
+        Block::EncasedFan => {
+            let p = preferred(false, shaft).unwrap_or(nearest);
+            if ctx.sneaking { p } else { p.opposite() }
+        }
+        // HandCrankBlock (and ValveHandleBlock): on the clicked face, or away from the shaft it
+        // found.
+        b if b == Block::HandCrank || crate::dye::is_valve_handle(b) => {
+            match preferred(false, shaft) {
+                Some(p) if !ctx.sneaking => p.opposite(),
+                _ => ctx.clicked_face,
+            }
+        }
+        // ToolboxBlock and PostboxBlock: facing the player
+        // (`getHorizontalDirection().getOpposite()`).
+        b if crate::dye::is_toolbox(b) || crate::dye::is_postbox(b) => {
+            horizontal_direction(ctx.yaw).opposite()
+        }
+        // MechanicalPressBlock: along a shaft beside it, else facing the player.
+        Block::MechanicalPress => {
+            preferred(true, shaft).unwrap_or_else(|| horizontal_direction(ctx.yaw).opposite())
+        }
+        // CuckooClockBlock.getStateForPlacement: its back to a shaft beside it, else facing
+        // the player.
+        Block::CuckooClock | Block::MysteriousCuckooClock => preferred(true, shaft)
+            .map_or_else(|| horizontal_direction(ctx.yaw).opposite(), Dir::opposite),
+        // StockTickerBlock: facing the player; sneaking, away.
+        Block::StockTicker if ctx.sneaking => horizontal_direction(ctx.yaw),
+        Block::StockTicker => horizontal_direction(ctx.yaw).opposite(),
+        // BacktankBlock (HorizontalKineticBlock): facing the player.
+        Block::CopperBacktank | Block::NetheriteBacktank => {
+            horizontal_direction(ctx.yaw).opposite()
+        }
+        // RedstoneLinkBlock: on the clicked face.
+        Block::RedstoneLink => ctx.clicked_face,
+        // Create Ore Excavation's drilling machine (`MultiblockController.getStateForPlacement`):
+        // the player's horizontal direction.
+        Block::CreateoreexcavationDrillingMachine => horizontal_direction(ctx.yaw),
+        // SailBlock (WrenchableDirectionalBlock): away from the player's view.
+        b if is_sail(b) => nearest.opposite(),
+        // StickerBlock: away from the player's view; sneaking, toward it.
+        Block::Sticker if ctx.sneaking => nearest,
+        Block::Sticker => nearest.opposite(),
+        // RollerBlock.getStateForPlacement: facing the player.
+        Block::MechanicalRoller => horizontal_direction(ctx.yaw).opposite(),
+        // ControlsBlock (the train controls, and the contraption controls that extend it):
+        // facing the player; sneaking, away.
+        Block::Controls | Block::ContraptionControls if ctx.sneaking => {
+            horizontal_direction(ctx.yaw)
+        }
+        Block::Controls | Block::ContraptionControls => horizontal_direction(ctx.yaw).opposite(),
+        // PortableStorageInterfaceBlock: against the player's view; sneaking, along it.
+        Block::PortableStorageInterface | Block::PortableFluidInterface if ctx.sneaking => nearest,
+        Block::PortableStorageInterface | Block::PortableFluidInterface => nearest.opposite(),
+        // AttachedActorBlock (harvester, plough): on a wall's clicked face, else facing the
+        // player.
+        Block::MechanicalHarvester | Block::MechanicalPlough => {
+            if ctx.clicked_face.axis() == crate::kinetics::Axis::Y {
+                horizontal_direction(ctx.yaw).opposite()
+            } else {
+                ctx.clicked_face
+            }
+        }
+        // Create: Diesel Generators. DieselEngineBlock (DirectionalKineticBlock) and
+        // HugeDieselEngineBlock (its own copy of it): away from a shaft beside it, else away from
+        // the player's view; sneaking, toward it.
+        Block::CreatedieselgeneratorsDieselEngine
+        | Block::CreatedieselgeneratorsHugeDieselEngine => directional(preferred(false, shaft)),
+        // ModularDieselEngineBlock: facing the player, shafts or not; sneaking, away.
+        Block::CreatedieselgeneratorsLargeDieselEngine if ctx.sneaking => {
+            horizontal_direction(ctx.yaw)
+        }
+        Block::CreatedieselgeneratorsLargeDieselEngine => horizontal_direction(ctx.yaw).opposite(),
+        // PumpjackBearingBlock: the player's horizontal direction; sneaking, facing them.
+        Block::CreatedieselgeneratorsPumpjackBearing if ctx.sneaking => {
+            horizontal_direction(ctx.yaw).opposite()
+        }
+        Block::CreatedieselgeneratorsPumpjackBearing => horizontal_direction(ctx.yaw),
+        // PumpjackHeadBlock: facing the player; sneaking, away.
+        Block::CreatedieselgeneratorsPumpjackHead if ctx.sneaking => horizontal_direction(ctx.yaw),
+        Block::CreatedieselgeneratorsPumpjackHead => horizontal_direction(ctx.yaw).opposite(),
+        // PumpjackCrankBlock (HorizontalKineticBlock): away from a shaft beside it, else facing
+        // the player; sneaking, away from them.
+        Block::CreatedieselgeneratorsPumpjackCrank => match preferred(true, shaft) {
+            Some(p) if !ctx.sneaking => p.opposite(),
+            _ if ctx.sneaking => horizontal_direction(ctx.yaw),
+            _ => horizontal_direction(ctx.yaw).opposite(),
+        },
+        // CanisterBlock: on the clicked face.
+        Block::CreatedieselgeneratorsCanister => ctx.clicked_face,
+        _ => return None,
+    })
+}
+
+/// `GantryShaftBlock.getStateForPlacement` after `DirectionalKineticBlock`'s `facing`: the
+/// facing of a gantry shaft it continues, the one behind its facing, else the one behind the
+/// clicked face (`gantry(side)`: the facing of the gantry shaft at that side, if one is there),
+/// when it lies on the same axis; sneaking, the other way.
+pub fn gantry_shaft(facing: Dir, ctx: Context, gantry: impl Fn(Dir) -> Option<Dir>) -> Dir {
+    let behind = gantry(facing.opposite()).or_else(|| gantry(ctx.clicked_face.opposite()));
+    match behind {
+        Some(f) if f.axis() == facing.axis() && ctx.sneaking => f.opposite(),
+        Some(f) if f.axis() == facing.axis() => f,
+        _ => facing,
+    }
+}
+
+/// `PackagerBlock.getStateForPlacement`: facing away from the first container among the
+/// nearest looking directions (`container(side)`: a block entity there with an item handler,
+/// not another packager), else `facing`'s answer.
+pub fn packager(fallback: Dir, looking: [Dir; 6], container: impl Fn(Dir) -> bool) -> Dir {
+    looking
+        .into_iter()
+        .find(|&d| container(d))
+        .map_or(fallback, Dir::opposite)
+}
+
+/// What a placement sees around the block besides shafts: the axis of a large cog right above
+/// it, of a small cog it was placed against (behind the clicked face), and of a rotation speed
+/// controller right below it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nearby {
+    pub large_cog_above: Option<Axis>,
+    pub small_cog_clicked: Option<Axis>,
+    pub controller_below: Option<Axis>,
+}
+
+/// `DirectionalAxisKineticBlock.getStateForPlacement`'s `AXIS_ALONG_FIRST_COORDINATE` for a block
+/// facing `facing`: sideways, its shaft across the facing on the ground (along x when facing
+/// along z), turned up when a shaft is above or below; facing up or down, across the player's
+/// facing, or along the shafts beside it on one axis.
+pub fn along_first(facing: Dir, ctx: Context, shaft: impl Fn(Dir) -> bool) -> bool {
+    let axis = facing.axis();
+    if axis != Axis::Y {
+        if shaft(Dir::Up) || shaft(Dir::Down) {
+            return axis == Axis::X;
+        }
+        return axis == Axis::Z;
+    }
+    match preferred(true, shaft) {
+        Some(side) => side.axis() == Axis::X,
+        None => horizontal_direction(ctx.yaw).axis() == Axis::X,
+    }
+}
+
+/// `SawBlock.getStateForPlacement`'s `FLIPPED`: facing up or down, placed by a player facing a
+/// positive direction (east or south).
+pub fn saw_flipped(facing: Dir, ctx: Context) -> bool {
+    facing.axis() == Axis::Y && horizontal_direction(ctx.yaw).positive()
+}
+
+/// `MechanicalCrafterBlock.getStateForPlacement`: against another crafter (not sneaking) its
+/// facing, else facing the player; and its pointing toward the face clicked
+/// (`pointingFromFacing`), or up when the clicked face is its own facing. `against`: the facing
+/// of the crafter clicked on.
+pub fn crafter(ctx: Context, against: Option<Dir>) -> (Dir, &'static str) {
+    let face = ctx.clicked_face;
+    let pointing = |facing: Dir| {
+        let positive = facing.positive();
+        match face {
+            Dir::Down => "up",
+            Dir::East | Dir::North if positive => "left",
+            Dir::East | Dir::North => "right",
+            Dir::West | Dir::South if positive => "right",
+            Dir::West | Dir::South => "left",
+            Dir::Up => "down",
+        }
+    };
+    match against {
+        Some(facing) if !ctx.sneaking => (facing, pointing(facing)),
+        _ => {
+            let facing = horizontal_direction(ctx.yaw).opposite();
+            (
+                facing,
+                if facing == face {
+                    "up"
+                } else {
+                    pointing(facing)
+                },
+            )
+        }
+    }
+}
+
+/// The axis Create gives `block` placed in `ctx`, and whether it stands `vertical` (a block with
+/// a horizontal axis), or None when its placement isn't Create's own. `shaft` as for `facing`.
+pub fn axis(
+    block: Block,
+    ctx: Context,
+    shaft: impl Fn(Dir) -> bool,
+    near: Nearby,
+) -> Option<(Axis, bool)> {
+    let across = |a: Axis| if a == Axis::X { Axis::Z } else { Axis::X };
+    let facing = horizontal_direction(ctx.yaw).axis();
+    let cog_above = near.large_cog_above;
+    let nearest = ordered_by_nearest(ctx.yaw, ctx.pitch)[0].axis();
+    // RotatedPillarKineticBlock.getStateForPlacement: the axis of the shafts around it unless
+    // sneaking; sneaking beside one, the clicked face's; else the view's.
+    let pillar = || match preferred(false, &shaft) {
+        Some(p) if !ctx.sneaking => p.axis(),
+        Some(_) => ctx.clicked_face.axis(),
+        None => nearest,
+    };
+    match block {
+        // ShaftBlock, FlywheelBlock, CrushingWheelBlock, LargeWaterWheelBlock (whose room the
+        // glue checks after).
+        Block::Shaft | Block::Flywheel | Block::CrushingWheel | Block::LargeWaterWheel => {
+            Some((pillar(), false))
+        }
+        // AbstractEncasedShaftBlock (encased shafts, clutch, gearshift): sneaking, the pillar's
+        // rule; else the shafts' axis or the view's.
+        Block::AndesiteEncasedShaft
+        | Block::BrassEncasedShaft
+        | Block::Clutch
+        | Block::Gearshift => Some((
+            if ctx.sneaking {
+                pillar()
+            } else {
+                preferred(false, &shaft).map_or(nearest, |d| d.axis())
+            },
+            false,
+        )),
+        // GearboxBlock: always upright; the vertical gearbox is its own item.
+        Block::Gearbox => Some((Axis::Y, false)),
+        // EncasedCogwheelBlock: the pillar's rule, or the axis of a small cog it was placed on.
+        Block::AndesiteEncasedCogwheel
+        | Block::BrassEncasedCogwheel
+        | Block::AndesiteEncasedLargeCogwheel
+        | Block::BrassEncasedLargeCogwheel => {
+            Some((near.small_cog_clicked.unwrap_or_else(pillar), false))
+        }
+        // CogWheelBlock.getAxisForPlacement: sneaking, the clicked face's; a large cog on a
+        // speed controller, across it; on a small cog, its axis; else the shafts' or the clicked
+        // face's.
+        Block::Cogwheel | Block::LargeCogwheel => {
+            let axis = if ctx.sneaking {
+                ctx.clicked_face.axis()
+            } else if let (Some(a), true) = (near.controller_below, block == Block::LargeCogwheel) {
+                across(a)
+            } else if let Some(a) = near.small_cog_clicked {
+                a
+            } else {
+                preferred(false, &shaft).map_or(ctx.clicked_face.axis(), |d| d.axis())
+            };
+            Some((axis, false))
+        }
+        // SpeedControllerBlock: across the large cog above it; else
+        // HorizontalAxisKineticBlock's: the axis of the shafts beside it, else across the
+        // player's facing (`getClockWise`).
+        Block::RotationSpeedController => {
+            let axis = match cog_above {
+                Some(a) if a != Axis::Y => across(a),
+                _ => preferred(true, &shaft).map_or(across(facing), |d| d.axis()),
+            };
+            Some((axis, false))
+        }
+        // HorizontalAxisKineticBlock (the rope pulley, CDG's burner): the axis of the shafts
+        // beside it, else across the player's facing.
+        Block::RopePulley | Block::CreatedieselgeneratorsBurner => Some((
+            preferred(true, &shaft).map_or(across(facing), |d| d.axis()),
+            false,
+        )),
+        // ChainDriveBlock: the view's axis when sneaking, else the axis of the shafts around it
+        // (`getPreferredAxis`), else the view's.
+        Block::EncasedChainDrive | Block::AdjustableChainGearshift => {
+            let axis = match preferred(false, &shaft) {
+                Some(p) if !ctx.sneaking => p.axis(),
+                _ => nearest,
+            };
+            Some((axis, false))
+        }
+        // SequencedGearshiftBlock: the axis of the shafts around it unless sneaking
+        // (`getPreferredAxis`), else the view's; standing on y, its horizontal axis is the
+        // player's facing (`withAxis`).
+        Block::SequencedGearshift => {
+            let axis = match preferred(false, &shaft) {
+                Some(p) if !ctx.sneaking => p.axis(),
+                _ => nearest,
+            };
+            Some(if axis == Axis::Y {
+                (facing, true)
+            } else {
+                (axis, false)
+            })
+        }
+        // RedstoneRequesterBlock: the axis of the player's horizontal facing.
+        Block::RedstoneRequester => Some((facing, false)),
+        _ => None,
+    }
+}
+
+/// `RedstoneContactBlock.getStateForPlacement`: away from the player's view, or onto the
+/// clicked face when sneaking or when a contact there faces back; powered when the contact it
+/// faces faces back (`valid`: `hasValidContact` toward a side).
+pub fn redstone_contact(ctx: Context, valid: impl Fn(Dir) -> bool) -> (Dir, bool) {
+    let mut facing = ordered_by_nearest(ctx.yaw, ctx.pitch)[0].opposite();
+    let place = ctx.clicked_face.opposite();
+    if ctx.sneaking || valid(place) {
+        facing = place;
+    }
+    (facing, valid(facing))
+}
+
+/// `DoubleFaceAttachedBlock.DoubleAttachFace`: where a nixie tube hangs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoubleFace {
+    Floor,
+    Wall,
+    WallReversed,
+    Ceiling,
+}
+
+impl DoubleFace {
+    pub fn name(self) -> &'static str {
+        match self {
+            DoubleFace::Floor => "floor",
+            DoubleFace::Wall => "wall",
+            DoubleFace::WallReversed => "wall_reversed",
+            DoubleFace::Ceiling => "ceiling",
+        }
+    }
+}
+
+/// `Direction.getClockWise` of a horizontal direction.
+pub fn clockwise(d: Dir) -> Dir {
+    match d {
+        Dir::North => Dir::East,
+        Dir::East => Dir::South,
+        Dir::South => Dir::West,
+        Dir::West => Dir::North,
+        other => other,
+    }
+}
+
+/// `Entity.calculateViewVector`: the player's look as a vector (`getLookAngle`).
+pub fn look_angle(yaw: f32, pitch: f32) -> [f64; 3] {
+    let f = pitch * (std::f32::consts::PI / 180.0);
+    let g = -yaw * (std::f32::consts::PI / 180.0);
+    let (h, i, j, k) = (mth_cos(g), mth_sin(g), mth_cos(f), mth_sin(f));
+    [f64::from(i * j), f64::from(-k), f64::from(h * j)]
+}
+
+/// `NixieTubeBlock.getStateForPlacement` over `DoubleFaceAttachedBlock`'s: the first of the
+/// nearest looking directions (`BlockPlaceContext.getNearestLookingDirections` puts the clicked
+/// face's opposite first; a nixie tube survives anywhere) gives its face. Up or down: on the
+/// ceiling or the floor, facing the player's horizontal direction turned clockwise; else on the
+/// wall it was clicked on, reversed when the look points against the wall's clockwise side.
+pub fn nixie(ctx: Context) -> (DoubleFace, Dir) {
+    let direction = ctx.clicked_face.opposite();
+    match direction {
+        Dir::Up | Dir::Down => {
+            let face = if direction == Dir::Up {
+                DoubleFace::Ceiling
+            } else {
+                DoubleFace::Floor
+            };
+            (face, clockwise(horizontal_direction(ctx.yaw)))
+        }
+        d => {
+            let n = clockwise(d).offset();
+            let look = look_angle(ctx.yaw, ctx.pitch);
+            let dot =
+                look[0] * f64::from(n[0]) + look[1] * f64::from(n[1]) + look[2] * f64::from(n[2]);
+            let face = if dot < 0.0 {
+                DoubleFace::WallReversed
+            } else {
+                DoubleFace::Wall
+            };
+            (face, d.opposite())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Placement helpers: a shaft or cog item clicked on a shaft or cog places next to it
+
+/// `IPlacementHelper.orderedByDistance`: the directions `keep` lets through, the one whose
+/// face lies nearest the hit first (`hit` relative to the block's centre); ties keep
+/// `Direction` order.
+pub fn ordered_by_distance(hit: [f64; 3], keep: impl Fn(Dir) -> bool) -> Vec<Dir> {
+    let mut dirs: Vec<(Dir, f64)> = Dir::ALL
+        .into_iter()
+        .filter(|d| keep(*d))
+        .map(|d| {
+            let o = d.offset();
+            let dist = (0..3)
+                .map(|i| (f64::from(o[i]) - hit[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            (d, dist)
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    dirs.into_iter().map(|d| d.0).collect()
+}
+
+fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
+    let o = d.offset();
+    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+}
+
+/// `AllConfigs.server().equipment.placementAssistRange`: how far a shaft line is extended.
+pub const PLACEMENT_ASSIST_RANGE: usize = 12;
+
+/// `PoleHelper.getOffset`'s range: `placementAssistRange`, 4 more while the reach carries
+/// `ExtendoGripItem.singleRangeAttributeModifier`, which a grip in exactly one hand gives
+/// (two grips give the double modifier instead).
+pub fn assist_range(main_grip: bool, off_grip: bool) -> usize {
+    if main_grip != off_grip {
+        PLACEMENT_ASSIST_RANGE + 4
+    } else {
+        PLACEMENT_ASSIST_RANGE
+    }
+}
+
+/// The shaft helper's poles (`AbstractSimpleShaftBlock` or `PoweredShaftBlock`): a shaft line
+/// runs on through the cogs on its axis.
+pub fn simple_shaft(block: Block) -> bool {
+    matches!(
+        block,
+        Block::Shaft | Block::PoweredShaft | Block::Cogwheel | Block::LargeCogwheel
+    )
+}
+
+/// `ShaftBlock.PlacementHelper` (a `PoleHelper`): a shaft or cog item on a shaft along `axis`
+/// at `pos` goes at the free end of the poles in line with it, the end nearest the hit first,
+/// with the same axis, unless `range` poles or more lie that way. `pole(p)` says whether `p`
+/// holds a pole along `axis`, `free(p)` whether it can be replaced.
+pub fn pole_helper(
+    pos: [i32; 3],
+    axis: Axis,
+    hit: [f64; 3],
+    range: usize,
+    pole: impl Fn([i32; 3]) -> bool,
+    free: impl Fn([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
+    for dir in ordered_by_distance(hit, |d| d.axis() == axis) {
+        let mut at = add(pos, dir);
+        let mut poles = 0;
+        while poles < range && pole(at) {
+            poles += 1;
+            at = add(at, dir);
+        }
+        if poles >= range {
+            continue;
+        }
+        if free(at) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The drill's, saw's and deployer's helpers (`orderedByDistanceExceptAxis(pos, hit, facing
+/// axis, replaceable)`, its first): the free side of the block at `pos` nearest the hit
+/// (`hit` from its centre), across `axis`.
+pub fn beside_helper(
+    pos: [i32; 3],
+    axis: Axis,
+    hit: [f64; 3],
+    free: impl Fn([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
+    ordered_by_distance(hit, |d| d.axis() != axis && free(add(pos, d)))
+        .first()
+        .map(|d| add(pos, *d))
+}
+
+/// CDG's `HugeDieselEngineBlock.PlacementHelper.getOffset`: a shaft item on the huge engine at
+/// `pos` facing `facing` goes two blocks that way (its shaft's place), as the engine shaft, on
+/// the axis of the first of the directions nearest the player's view (`looking`) off the
+/// engine's own axis; nothing when that place can't be replaced.
+pub fn huge_engine_shaft_helper(
+    pos: [i32; 3],
+    facing: Dir,
+    looking: [Dir; 6],
+    free: impl Fn([i32; 3]) -> bool,
+) -> Option<([i32; 3], Axis)> {
+    let at = add(add(pos, facing), facing);
+    // The loop sets the axis before it checks: with no other axis it keeps the last one's.
+    let axis = looking
+        .iter()
+        .map(|d| d.axis())
+        .find(|a| *a != facing.axis())
+        .unwrap_or(looking[5].axis());
+    free(at).then_some((at, axis))
+}
+
+/// CDG's `PumpjackCrankBlock.PlacementHelper.getOffset`: a pumpjack bearing on the crank at
+/// `pos` goes 3 above it (4 above a large crank) as the second bearing, when that place is air
+/// (`air(p)`).
+pub fn crank_bearing_helper(
+    pos: [i32; 3],
+    large: bool,
+    air: impl Fn([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
+    let at = [pos[0], pos[1] + if large { 4 } else { 3 }, pos[2]];
+    air(at).then_some(at)
+}
+
+/// `SteamEngineBlock.PlacementHelper.getOffset`: a shaft item on the engine at `pos` pointing
+/// `connected` goes two blocks that way (`getShaftPos`), on the axis of the first of the
+/// directions nearest the player's view (`looking`) the engine can drive (`isShaftValid`).
+pub fn steam_shaft_helper(
+    pos: [i32; 3],
+    connected: Dir,
+    looking: [Dir; 6],
+    free: impl Fn([i32; 3]) -> bool,
+) -> Option<([i32; 3], Axis)> {
+    let at = crate::steam::shaft_pos(pos, connected);
+    let axis = looking
+        .into_iter()
+        .map(Dir::axis)
+        .find(|a| crate::steam::is_shaft_valid(connected, *a))?;
+    free(at).then_some((at, axis))
+}
+
+/// `SpeedControllerBlock.PlacementHelper.getOffset`: a large cog item on the controller at `pos`
+/// on horizontal `axis` goes right above it, across that axis, where a large cog may turn
+/// (`valid(p, axis)`: `isValidCogwheelPosition(true, ..)`).
+pub fn speed_controller_helper(
+    pos: [i32; 3],
+    axis: Axis,
+    free: impl Fn([i32; 3]) -> bool,
+    valid: impl Fn([i32; 3], Axis) -> bool,
+) -> Option<([i32; 3], Axis)> {
+    let at = add(pos, Dir::Up);
+    let cog = if axis == Axis::X { Axis::Z } else { Axis::X };
+    (free(at) && valid(at, cog)).then_some((at, cog))
+}
+
+/// `DiagonalCogHelper.hitOnShaft`: the hit (relative to the block's corner) lies in the
+/// six-voxel pole along `axis`.
+fn hit_on_shaft(local: [f64; 3], axis: Axis) -> bool {
+    (0..3).all(|i| {
+        let along = [Axis::X, Axis::Y, Axis::Z][i] == axis;
+        let (lo, hi) = if along {
+            (0.0, 1.0)
+        } else {
+            (5.0 / 16.0, 11.0 / 16.0)
+        };
+        local[i] >= lo - 0.001 && local[i] <= hi + 0.001
+    })
+}
+
+/// The cog a cog helper clicked: whether it is large, and its axis.
+#[derive(Clone, Copy, Debug)]
+pub struct ClickedCog {
+    pub large: bool,
+    pub axis: Axis,
+}
+
+/// `CogwheelBlockItem.onItemUseFirst` with `SmallCogHelper` / `LargeCogHelper`: a cog item
+/// (`large` or small) clicked, not sneaking, on the cog `cog` at `pos`, the hit `local` to its
+/// corner. Where the new cog goes and its axis, or None to place as usual. `valid(p, large,
+/// axis)` is `isValidCogwheelPosition`, `free(p)` whether `p` can be replaced.
+pub fn cog_helper(
+    large: bool,
+    pos: [i32; 3],
+    cog: ClickedCog,
+    local: [f64; 3],
+    valid: impl Fn([i32; 3], bool, Axis) -> bool,
+    free: impl Fn([i32; 3]) -> bool,
+) -> Option<([i32; 3], Axis)> {
+    if hit_on_shaft(local, cog.axis) {
+        return None;
+    }
+    let hit = local.map(|v| v - 0.5);
+    let axis = cog.axis;
+    let except = |d: Dir| d.axis() != axis;
+    match (large, cog.large) {
+        // SmallCogHelper on a small cog: beside it in its plane, the side nearest the hit.
+        (false, false) => ordered_by_distance(hit, except).into_iter().find_map(|d| {
+            let at = add(pos, d);
+            (valid(at, false, axis) && free(at)).then_some((at, axis))
+        }),
+        // LargeCogHelper on a large cog: diagonally off its side nearest the hit, at right
+        // angles to it.
+        (true, true) => {
+            let side = ordered_by_distance(hit, |d| d.axis() == axis)[0];
+            ordered_by_distance(hit, except).into_iter().find_map(|d| {
+                let at = add(add(pos, d), side);
+                (valid(at, true, d.axis()) && free(at)).then_some((at, d.axis()))
+            })
+        }
+        // DiagonalCogHelper: a cog of the other size diagonally in the same plane.
+        _ => {
+            let closest = ordered_by_distance(hit, except)[0];
+            ordered_by_distance(hit, |d| except(d) && d.axis() != closest.axis())
+                .into_iter()
+                .find_map(|d| {
+                    let at = add(add(pos, d), closest);
+                    (free(at) && valid(at, cog.large, axis)).then_some((at, axis))
+                })
+        }
+    }
+}
+
+fn is_sail(block: Block) -> bool {
+    block == Block::SailFrame || block.name().ends_with("_sail")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(yaw: f32, pitch: f32, sneaking: bool) -> Context {
+        Context {
+            yaw,
+            pitch,
+            sneaking,
+            clicked_face: Dir::Up,
+            operator: false,
+        }
+    }
+
+    #[test]
+    fn shaft_placement_requires_a_facing_engine_two_blocks_across_the_axis() {
+        let huge = Block::CreatedieselgeneratorsHugeDieselEngine;
+        let powered = Block::CreatedieselgeneratorsPoweredEngineShaft;
+        let at = [-16, 70, 15];
+        for d in Dir::ALL {
+            let engine = crate::diesel::engine::shaft_of(at, d);
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                for facing in [d, d.opposite()] {
+                    let info = StateInfo {
+                        facing: Some(facing),
+                        ..StateInfo::default()
+                    };
+                    let read = |p| (p == engine).then_some((huge, info));
+                    let nearby = Neighbours(&read);
+                    let expected = if axis != d.axis() && facing == d.opposite() {
+                        powered
+                    } else {
+                        Block::Shaft
+                    };
+                    assert_eq!(nearby.shaft_for_placement(at, axis), expected);
+                    assert_eq!(nearby.shaft_for_placement(add(at, d), axis), Block::Shaft);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diesel_takes_priority_over_steam_without_changing_steam_only_shafts() {
+        let steam = StateInfo::read([("face", "floor"), ("facing", "east")].into_iter());
+        let huge = StateInfo::read([("facing", "north")].into_iter());
+        let read = |p: [i32; 3]| match p {
+            [0, -2, 0] => Some((Block::SteamEngine, steam)),
+            [0, 0, 2] => Some((Block::CreatedieselgeneratorsHugeDieselEngine, huge)),
+            _ => None,
+        };
+        let nearby = Neighbours(&read);
+        assert_eq!(
+            nearby.shaft_for_placement([0; 3], Axis::X),
+            Block::CreatedieselgeneratorsPoweredEngineShaft
+        );
+        assert_eq!(
+            nearby.shaft_for_placement([0; 3], Axis::Z),
+            Block::PoweredShaft
+        );
+    }
+
+    #[test]
+    fn placement_reads_shafts_and_cogs_from_neighbour_states() {
+        let read = |p: [i32; 3]| match p {
+            [0, -1, 0] => Some((
+                Block::BrassEncasedLargeCogwheel,
+                StateInfo::read([("axis", "y"), ("top_shaft", "true")].into_iter()),
+            )),
+            [1, 0, 0] => Some((
+                Block::Belt,
+                StateInfo::read(
+                    [
+                        ("facing", "north"),
+                        ("part", "start"),
+                        ("slope", "horizontal"),
+                    ]
+                    .into_iter(),
+                ),
+            )),
+            _ => None,
+        };
+        let nearby = Neighbours(&read);
+        assert!(nearby.has_shaft_towards([0, -1, 0], Dir::Up));
+        assert!(!nearby.has_shaft_towards([0, -1, 0], Dir::Down));
+        assert!(nearby.has_shaft_towards([1, 0, 0], Dir::West));
+        assert!(!nearby.has_shaft_towards([1, 0, 0], Dir::North));
+        assert_eq!(nearby.cog_at([0, -1, 0]), Some((true, Axis::Y)));
+        assert_eq!(nearby.cog_at([1, 0, 0]), None);
+        assert!(nearby.valid_cog_position([0, 0, 0], false, Axis::X));
+        assert!(!nearby.valid_cog_position([0, -1, 1], false, Axis::X));
+    }
+
+    /// Blocks that kept their default facing however they were placed: the pistons
+    /// (`DirectionalAxisKineticBlock`), the pole, the creative crate, the gantry shaft and the
+    /// packagers, each looking the four ways.
+    #[test]
+    fn directional_blocks_turn_with_the_player() {
+        for (yaw, looking) in [
+            (0.0, Dir::South),
+            (90.0, Dir::West),
+            (180.0, Dir::North),
+            (270.0, Dir::East),
+        ] {
+            let c = ctx(yaw, 0.0, false);
+            let s = ctx(yaw, 0.0, true);
+            for block in [
+                Block::MechanicalPiston,
+                Block::StickyMechanicalPiston,
+                Block::GantryShaft,
+                Block::Packager,
+                Block::Repackager,
+            ] {
+                assert_eq!(
+                    facing(block, c, |_| false),
+                    Some(looking.opposite()),
+                    "{block:?}"
+                );
+                assert_eq!(
+                    facing(block, s, |_| false),
+                    Some(looking),
+                    "{block:?} sneaking"
+                );
+            }
+            assert_eq!(facing(Block::CreativeCrate, c, |_| false), Some(looking));
+            let on = Context {
+                clicked_face: looking.opposite(),
+                ..c
+            };
+            assert_eq!(
+                facing(Block::PistonExtensionPole, on, |_| false),
+                Some(looking)
+            );
+        }
+    }
+
+    #[test]
+    fn a_gantry_shaft_continues_the_one_it_is_placed_against() {
+        let c = Context {
+            clicked_face: Dir::Up,
+            ..ctx(0.0, 0.0, false)
+        };
+        // Facing north (looking south), with a gantry shaft facing south behind it: it takes
+        // that facing; sneaking, the other way.
+        let behind = |d: Dir| (d == Dir::South).then_some(Dir::South);
+        assert_eq!(gantry_shaft(Dir::North, c, behind), Dir::South);
+        let s = Context {
+            sneaking: true,
+            ..c
+        };
+        assert_eq!(gantry_shaft(Dir::North, s, behind), Dir::North);
+        // One across its axis is not followed.
+        assert_eq!(
+            gantry_shaft(Dir::North, c, |d| (d == Dir::South).then_some(Dir::East)),
+            Dir::North
+        );
+        // Nothing behind its facing: the one behind the clicked face.
+        let under = |d: Dir| (d == Dir::Down).then_some(Dir::Up);
+        assert_eq!(gantry_shaft(Dir::Down, c, under), Dir::Up);
+    }
+
+    #[test]
+    fn a_packager_faces_away_from_the_container_beside_it() {
+        let looking = [
+            Dir::South,
+            Dir::Down,
+            Dir::East,
+            Dir::West,
+            Dir::Up,
+            Dir::North,
+        ];
+        assert_eq!(packager(Dir::North, looking, |d| d == Dir::East), Dir::West);
+        assert_eq!(packager(Dir::North, looking, |_| false), Dir::North);
+    }
+
+    /// `ControlsBlock.getStateForPlacement`: the train controls face the player looking each
+    /// of the four ways (`getHorizontalDirection().getOpposite()`), and away when sneaking, as
+    /// the contraption controls do.
+    #[test]
+    fn train_controls_face_the_player_every_way() {
+        for (yaw, looking) in [
+            (0.0, Dir::South),
+            (90.0, Dir::West),
+            (180.0, Dir::North),
+            (270.0, Dir::East),
+        ] {
+            for block in [Block::Controls, Block::ContraptionControls] {
+                assert_eq!(
+                    facing(block, ctx(yaw, 30.0, false), |_| false),
+                    Some(looking.opposite()),
+                    "{block:?} looking {looking:?}"
+                );
+                assert_eq!(
+                    facing(block, ctx(yaw, 30.0, true), |_| false),
+                    Some(looking),
+                    "{block:?} looking {looking:?}, sneaking"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deployers_saws_and_crafters_turn_as_create_places_them() {
+        // Looking north and a little down: a deployer faces back south, its shaft along x.
+        let c = ctx(180.0, 30.0, false);
+        assert_eq!(facing(Block::Deployer, c, |_| false), Some(Dir::South));
+        assert!(along_first(Dir::South, c, |_| false));
+        // A shaft below turns it up.
+        assert!(!along_first(Dir::South, c, |d| d == Dir::Down));
+        // Facing up, across the player's facing; a saw placed facing south is flipped.
+        assert!(!along_first(Dir::Up, c, |_| false));
+        assert!(saw_flipped(Dir::Up, ctx(0.0, 90.0, false)));
+        // A crafter on the floor faces the player and points into the floor; one placed on the
+        // east face of another takes its facing and points left.
+        assert_eq!(crafter(c, None), (Dir::South, "down"));
+        let east = Context {
+            clicked_face: Dir::East,
+            ..c
+        };
+        assert_eq!(crafter(east, Some(Dir::South)), (Dir::South, "left"));
+        assert_eq!(facing(Block::Basin, c, |_| false), Some(Dir::Down));
+    }
+
+    #[test]
+    fn a_clicked_face_comes_first_when_looking() {
+        // Looking steeply down and east at a block's west face: east (into the clicked block)
+        // comes first, the rest keep their order.
+        let c = Context {
+            yaw: -90.0,
+            pitch: 60.0,
+            sneaking: false,
+            clicked_face: Dir::West,
+            operator: false,
+        };
+        assert_eq!(
+            nearest_looking_directions(c, false),
+            [
+                Dir::East,
+                Dir::Down,
+                Dir::South,
+                Dir::North,
+                Dir::West,
+                Dir::Up
+            ]
+        );
+        assert_eq!(nearest_looking_directions(c, true)[0], Dir::Down);
+    }
+
+    #[test]
+    fn the_view_orders_directions() {
+        // Yaw 0 looks south, 90 west, 180 north; pitch 90 looks down.
+        assert_eq!(ordered_by_nearest(0.0, 0.0)[0], Dir::South);
+        assert_eq!(ordered_by_nearest(90.0, 10.0)[0], Dir::West);
+        assert_eq!(ordered_by_nearest(180.0, -80.0)[0], Dir::Up);
+        assert_eq!(
+            ordered_by_nearest(-90.0, 60.0),
+            [
+                Dir::Down,
+                Dir::East,
+                Dir::South,
+                Dir::North,
+                Dir::West,
+                Dir::Up
+            ]
+        );
+        assert_eq!(horizontal_direction(0.0), Dir::South);
+        assert_eq!(horizontal_direction(-100.0), Dir::East);
+    }
+
+    #[test]
+    fn blocks_face_as_create_places_them() {
+        let none = |_: Dir| false;
+        // A player looking north places a fan blowing at them (south); sneaking, away (north).
+        assert_eq!(
+            facing(Block::EncasedFan, ctx(180.0, 0.0, false), none),
+            Some(Dir::South)
+        );
+        assert_eq!(
+            facing(Block::EncasedFan, ctx(180.0, 0.0, true), none),
+            Some(Dir::North)
+        );
+        // A shaft to the west: the fan's back joins it, the motor points at it.
+        let west = |d: Dir| d == Dir::West;
+        assert_eq!(
+            facing(Block::EncasedFan, ctx(0.0, 0.0, false), west),
+            Some(Dir::East)
+        );
+        assert_eq!(
+            facing(Block::CreativeMotor, ctx(0.0, 0.0, false), west),
+            Some(Dir::West)
+        );
+        assert_eq!(
+            facing(Block::WindmillBearing, ctx(0.0, 0.0, false), west),
+            Some(Dir::East)
+        );
+        // Shafts on two axes: no preference, the view decides.
+        let two = |d: Dir| d == Dir::West || d == Dir::Up;
+        assert_eq!(
+            facing(Block::WindmillBearing, ctx(0.0, 0.0, false), two),
+            Some(Dir::North)
+        );
+        // A press faces the player unless a shaft beside it sets its axis.
+        assert_eq!(
+            facing(Block::MechanicalPress, ctx(90.0, 0.0, false), none),
+            Some(Dir::East)
+        );
+        assert_eq!(
+            facing(Block::MechanicalPress, ctx(90.0, 0.0, false), |d| d
+                == Dir::North),
+            Some(Dir::North)
+        );
+        // A crank and a link go on the clicked face; a sail faces away from the view.
+        assert_eq!(
+            facing(Block::HandCrank, ctx(0.0, 0.0, false), none),
+            Some(Dir::Up)
+        );
+        assert_eq!(
+            facing(Block::RedstoneLink, ctx(0.0, 0.0, true), |_| true),
+            Some(Dir::Up)
+        );
+        assert_eq!(
+            facing(Block::WhiteSail, ctx(0.0, 0.0, false), none),
+            Some(Dir::North)
+        );
+        assert_eq!(facing(Block::Shaft, ctx(0.0, 0.0, false), none), None);
+        // A valve handle as a crank; toolboxes and postboxes face the player.
+        assert_eq!(
+            facing(Block::CopperValveHandle, ctx(0.0, 0.0, false), none),
+            Some(Dir::Up)
+        );
+        assert_eq!(
+            facing(Block::RedValveHandle, ctx(0.0, 0.0, false), west),
+            Some(Dir::East)
+        );
+        assert_eq!(
+            facing(Block::BlackToolbox, ctx(90.0, 0.0, false), none),
+            Some(Dir::East)
+        );
+        assert_eq!(
+            facing(Block::WhitePostbox, ctx(0.0, 30.0, false), none),
+            Some(Dir::North)
+        );
+    }
+
+    #[test]
+    fn nixie_tubes_hang_as_create_places_them() {
+        let on = |face: Dir, yaw: f32, pitch: f32| {
+            nixie(Context {
+                yaw,
+                pitch,
+                sneaking: false,
+                clicked_face: face,
+                operator: false,
+            })
+        };
+        // On a floor, looking south: south turned clockwise, west.
+        assert_eq!(on(Dir::Up, 0.0, 45.0), (DoubleFace::Floor, Dir::West));
+        // Under a ceiling, looking east (yaw -90): east turned clockwise, south.
+        assert_eq!(
+            on(Dir::Down, -90.0, -45.0),
+            (DoubleFace::Ceiling, Dir::South)
+        );
+        // On the south face of a block, looking north: facing south. The wall's clockwise
+        // side is east (north's clockwise): a look a little east of north (yaw -170) points
+        // along it, a little west (yaw 170) against it.
+        assert_eq!(on(Dir::South, -170.0, 0.0), (DoubleFace::Wall, Dir::South));
+        assert_eq!(
+            on(Dir::South, 170.0, 0.0),
+            (DoubleFace::WallReversed, Dir::South)
+        );
+        // The look itself: yaw 0, pitch 0 is south.
+        let l = look_angle(0.0, 0.0);
+        assert!(l[0].abs() < 1e-6 && l[1].abs() < 1e-6 && (l[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn axis_blocks_lie_as_create_places_them() {
+        let none = |_: Dir| false;
+        let b = Block::RotationSpeedController;
+        // Looking south: across the view, on x; a large cog above on x: on z.
+        assert_eq!(
+            axis(b, ctx(0.0, 0.0, false), none, Nearby::default()),
+            Some((Axis::X, false))
+        );
+        assert_eq!(
+            axis(
+                b,
+                ctx(0.0, 0.0, false),
+                none,
+                Nearby {
+                    large_cog_above: Some(Axis::X),
+                    ..Nearby::default()
+                }
+            ),
+            Some((Axis::Z, false))
+        );
+        // A shaft to the north: along it.
+        assert_eq!(
+            axis(
+                b,
+                ctx(0.0, 0.0, false),
+                |d| d == Dir::North,
+                Nearby::default()
+            ),
+            Some((Axis::Z, false))
+        );
+        let s = Block::SequencedGearshift;
+        // Looking down while facing west: vertical, its horizontal axis x.
+        assert_eq!(
+            axis(s, ctx(90.0, 80.0, false), none, Nearby::default()),
+            Some((Axis::X, true))
+        );
+        // A shaft below: vertical; sneaking, the view's axis.
+        let below = |d: Dir| d == Dir::Down;
+        assert_eq!(
+            axis(s, ctx(0.0, 0.0, false), below, Nearby::default()),
+            Some((Axis::Z, true))
+        );
+        assert_eq!(
+            axis(s, ctx(0.0, 0.0, true), below, Nearby::default()),
+            Some((Axis::Z, false))
+        );
+        assert_eq!(
+            axis(Block::Belt, ctx(0.0, 0.0, false), none, Nearby::default()),
+            None
+        );
+        // Requesters along the player's facing; tickers facing the player.
+        assert_eq!(
+            axis(
+                Block::RedstoneRequester,
+                ctx(90.0, 0.0, false),
+                none,
+                Nearby::default()
+            ),
+            Some((Axis::X, false))
+        );
+        assert_eq!(
+            facing(Block::StockTicker, ctx(0.0, 0.0, false), none),
+            Some(Dir::North)
+        );
+        assert_eq!(
+            facing(Block::StockTicker, ctx(0.0, 0.0, true), none),
+            Some(Dir::South)
+        );
+    }
+
+    #[test]
+    fn client_ghost_tracks_the_hit_and_rechecks_blocked_positions() {
+        let pos = [-8, 24, 2];
+        let x = StateInfo::read([("axis", "x")].into_iter());
+        let read = |p| (p == pos).then_some((Block::Shaft, x));
+        let n = Neighbours(&read);
+        let west = [-9, 24, 2];
+        let east = [-7, 24, 2];
+        let at = |side: f64, blocked: &[[i32; 3]]| {
+            n.kinetic_preview(pos, [-7.5 + side, 24.5, 2.5], None, 12, |p| {
+                !blocked.contains(&p)
+            })
+        };
+        assert_eq!(at(-0.3, &[]), Some((west, Axis::X)));
+        assert_eq!(at(0.3, &[]), Some((east, Axis::X)));
+        assert_eq!(at(0.3, &[east]), Some((west, Axis::X)));
+        assert_eq!(at(0.3, &[east, west]), None);
+        let read = |p| (p == pos).then_some((Block::Cogwheel, x));
+        let n = Neighbours(&read);
+        assert_eq!(
+            n.kinetic_preview(pos, [-7.5, 24.9, 2.5], Some(false), 12, |_| true),
+            Some(([-8, 25, 2], Axis::X))
+        );
+        assert_eq!(
+            n.kinetic_preview(pos, [-7.5, 24.5, 2.5], Some(true), 12, |_| true),
+            None
+        );
+    }
+
+    /// `ShaftBlock.PlacementHelper` counts every `AbstractSimpleShaftBlock` on the axis as a
+    /// pole: a shaft line goes on past a cog and a large cog turning with it, but a cog on
+    /// another axis ends it.
+    #[test]
+    fn a_shaft_line_runs_on_through_cogs_on_its_axis() {
+        let x = StateInfo::read([("axis", "x")].into_iter());
+        let y = StateInfo::read([("axis", "y")].into_iter());
+        let line = |p: [i32; 3]| match p {
+            [0, 0, 0] | [3, 0, 0] => Some((Block::Shaft, x)),
+            [1, 0, 0] => Some((Block::Cogwheel, x)),
+            [2, 0, 0] => Some((Block::LargeCogwheel, x)),
+            [-1, 0, 0] => Some((Block::Cogwheel, y)),
+            _ => None,
+        };
+        let n = Neighbours(&line);
+        let free = |p: [i32; 3]| line(p).is_none();
+        let east = [0.9, 0.5, 0.5];
+        assert_eq!(
+            n.kinetic_preview([0, 0, 0], east, None, 12, free),
+            Some(([4, 0, 0], Axis::X))
+        );
+        // Toward the cog across the line (west), then the other way.
+        let west = [0.1, 0.5, 0.5];
+        assert_eq!(
+            n.kinetic_preview([0, 0, 0], west, None, 12, free),
+            Some(([4, 0, 0], Axis::X))
+        );
+        // A cog item on the shaft takes the same place.
+        assert_eq!(
+            n.kinetic_preview([0, 0, 0], east, Some(true), 12, free),
+            Some(([4, 0, 0], Axis::X))
+        );
+    }
+
+    /// `PoleHelper.getOffset`: 4 more poles with the single range modifier of one extendo grip.
+    #[test]
+    fn one_extendo_grip_lengthens_the_assist_range() {
+        assert_eq!(assist_range(false, false), PLACEMENT_ASSIST_RANGE);
+        assert_eq!(assist_range(true, false), PLACEMENT_ASSIST_RANGE + 4);
+        assert_eq!(assist_range(false, true), PLACEMENT_ASSIST_RANGE + 4);
+        assert_eq!(assist_range(true, true), PLACEMENT_ASSIST_RANGE);
+        // Shafts at x 1..=14 on x: 14 poles east of the clicked one.
+        let pole = |p: [i32; 3]| p[1] == 0 && p[2] == 0 && (1..=14).contains(&p[0]);
+        let east = [0.4, 0.0, 0.0];
+        let reach = |range| pole_helper([0, 0, 0], Axis::X, east, range, pole, |p| !pole(p));
+        assert_eq!(reach(assist_range(false, false)), Some([-1, 0, 0]));
+        assert_eq!(reach(assist_range(true, false)), Some([15, 0, 0]));
+    }
+
+    /// The drill's, saw's and deployer's helpers: the free side nearest the hit, never along
+    /// the facing; none when every side across it is taken.
+    #[test]
+    fn beside_helpers_take_the_nearest_free_side_across_the_facing() {
+        let east = [0.45, 0.1, 0.0];
+        assert_eq!(
+            beside_helper([0; 3], Axis::Y, east, |_| true),
+            Some([1, 0, 0])
+        );
+        // Facing along x: the hit's east side is out, the top next.
+        assert_eq!(
+            beside_helper([0; 3], Axis::X, east, |_| true),
+            Some([0, 1, 0])
+        );
+        assert_eq!(
+            beside_helper([0; 3], Axis::Y, east, |p| p != [1, 0, 0]),
+            Some([0, 0, -1])
+        );
+        assert_eq!(beside_helper([0; 3], Axis::Y, east, |p| p[1] != 0), None);
+    }
+
+    /// A shaft on a steam engine goes to its shaft place, across the engine, on the axis of the
+    /// view's nearest direction it can take; nothing where the place is taken.
+    #[test]
+    fn a_shaft_on_a_steam_engine_goes_where_the_engine_drives_it() {
+        // An engine on the floor points up: its shaft two above.
+        let looking = ordered_by_nearest(0.0, 0.0);
+        assert_eq!(looking[0], Dir::South);
+        assert_eq!(
+            steam_shaft_helper([0; 3], Dir::Up, looking, |_| true),
+            Some(([0, 2, 0], Axis::Z))
+        );
+        // On a wall pointing south, looking south: z is the engine's own axis, so the next.
+        let at = steam_shaft_helper([0; 3], Dir::South, looking, |_| true);
+        assert_eq!(at.map(|t| t.0), Some([0, 0, 2]));
+        assert_ne!(at.map(|t| t.1), Some(Axis::Z));
+        assert_eq!(
+            steam_shaft_helper([0; 3], Dir::Up, looking, |_| false),
+            None
+        );
+    }
+
+    /// A large cog on a speed controller: above it, across its axis, where a large cog fits.
+    #[test]
+    fn a_large_cog_sits_on_a_speed_controller_across_its_axis() {
+        let ok = |_: [i32; 3], _: Axis| true;
+        assert_eq!(
+            speed_controller_helper([0; 3], Axis::X, |_| true, ok),
+            Some(([0, 1, 0], Axis::Z))
+        );
+        assert_eq!(
+            speed_controller_helper([0; 3], Axis::Z, |_| true, ok),
+            Some(([0, 1, 0], Axis::X))
+        );
+        assert_eq!(
+            speed_controller_helper([0; 3], Axis::X, |_| false, ok),
+            None
+        );
+        assert_eq!(
+            speed_controller_helper([0; 3], Axis::X, |_| true, |_, _| false),
+            None
+        );
+    }
+
+    #[test]
+    fn scanning_a_long_shaft_stops_at_the_assist_limit() {
+        let count = std::cell::Cell::new(0);
+        let pole = |_| {
+            count.set(count.get() + 1);
+            assert!(count.get() <= 2 * PLACEMENT_ASSIST_RANGE);
+            true
+        };
+        assert_eq!(
+            pole_helper(
+                [0; 3],
+                Axis::X,
+                [0.3, 0.0, 0.0],
+                PLACEMENT_ASSIST_RANGE,
+                pole,
+                |_| true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn helpers_extend_shafts_and_mesh_cogs() {
+        // Shafts at x 0..=2 on x; clicked at x 0 near its west end: the line grows west first.
+        let pole = |p: [i32; 3]| p[1] == 0 && p[2] == 0 && (0..=2).contains(&p[0]);
+        let at = pole_helper([0, 0, 0], Axis::X, [-0.4, 0.0, 0.0], 12, pole, |_| true);
+        assert_eq!(at, Some([-1, 0, 0]));
+        // Near its east end: past the line's end.
+        let at = pole_helper([0, 0, 0], Axis::X, [0.4, 0.0, 0.0], 12, pole, |_| true);
+        assert_eq!(at, Some([3, 0, 0]));
+        let valid = |_: [i32; 3], _: bool, _: Axis| true;
+        let small = ClickedCog {
+            large: false,
+            axis: Axis::Y,
+        };
+        // A small cog on a small cog's east rim: beside it to the east, same axis.
+        let at = cog_helper(false, [0, 0, 0], small, [0.95, 0.5, 0.5], valid, |_| true);
+        assert_eq!(at, Some(([1, 0, 0], Axis::Y)));
+        // Clicked on its shaft: as usual.
+        let at = cog_helper(false, [0, 0, 0], small, [0.5, 1.0, 0.5], valid, |_| true);
+        assert_eq!(at, None);
+        // A large cog on a small cog's east rim, a little north: diagonal, same axis.
+        let at = cog_helper(true, [0, 0, 0], small, [0.95, 0.5, 0.3], valid, |_| true);
+        assert_eq!(at, Some(([1, 0, -1], Axis::Y)));
+        // A large cog on a large cog's top, near its east rim: off the top, turned to x.
+        let large = ClickedCog {
+            large: true,
+            axis: Axis::Y,
+        };
+        let at = cog_helper(true, [0, 0, 0], large, [0.95, 0.6, 0.5], valid, |_| true);
+        assert_eq!(at, Some(([1, 1, 0], Axis::X)));
+        // A north-facing mechanical crafter carries a small Z-axis cog: off-centre on its front
+        // face places a cog beside it, dead centre passes to the crafter.
+        let crafter = crate::parts::cog(
+            Block::MechanicalCrafter,
+            &StateInfo {
+                facing: Some(Dir::North),
+                ..Default::default()
+            },
+        )
+        .expect("crafter cog");
+        let crafter = ClickedCog {
+            large: crafter.0,
+            axis: crafter.1,
+        };
+        assert_eq!(
+            cog_helper(false, [0, 0, 0], crafter, [0.95, 0.5, 0.0], valid, |_| true),
+            Some(([1, 0, 0], Axis::Z))
+        );
+        assert_eq!(
+            cog_helper(false, [0, 0, 0], crafter, [0.5, 0.5, 0.0], valid, |_| true),
+            None
+        );
+    }
+
+    #[test]
+    fn shafts_and_cogs_lie_as_create_places_them() {
+        let none = |_: Dir| false;
+        let near = Nearby::default();
+        let on = |face: Dir, sneaking: bool| Context {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking,
+            clicked_face: face,
+            operator: false,
+        };
+        // A shaft on the floor, looking south: along the view, not the clicked face.
+        assert_eq!(
+            axis(Block::Shaft, on(Dir::Up, false), none, near),
+            Some((Axis::Z, false))
+        );
+        // Beside a shaft to the west: along it; sneaking, the clicked face's.
+        let west = |d: Dir| d == Dir::West;
+        assert_eq!(
+            axis(Block::Shaft, on(Dir::Up, false), west, near),
+            Some((Axis::X, false))
+        );
+        assert_eq!(
+            axis(Block::Shaft, on(Dir::Up, true), west, near),
+            Some((Axis::Y, false))
+        );
+        // A cog on the floor: the clicked face's; on a small cog, its axis.
+        assert_eq!(
+            axis(Block::Cogwheel, on(Dir::Up, false), none, near),
+            Some((Axis::Y, false))
+        );
+        let on_cog = Nearby {
+            small_cog_clicked: Some(Axis::X),
+            ..near
+        };
+        assert_eq!(
+            axis(Block::LargeCogwheel, on(Dir::Up, false), none, on_cog),
+            Some((Axis::X, false))
+        );
+        // A large cog on a speed controller along x: across it.
+        let on_controller = Nearby {
+            controller_below: Some(Axis::X),
+            ..near
+        };
+        assert_eq!(
+            axis(
+                Block::LargeCogwheel,
+                on(Dir::Up, false),
+                none,
+                on_controller
+            ),
+            Some((Axis::Z, false))
+        );
+        // Gearboxes stand upright; encased shafts take the view's axis.
+        assert_eq!(
+            axis(Block::Gearbox, on(Dir::North, false), none, near),
+            Some((Axis::Y, false))
+        );
+        assert_eq!(
+            axis(Block::Clutch, on(Dir::Up, false), none, near),
+            Some((Axis::Z, false))
+        );
+    }
+
+    /// The six ways a player looks, as (yaw, pitch) and the direction that is.
+    const LOOKS: [(f32, f32, Dir); 6] = [
+        (180.0, 0.0, Dir::North),
+        (0.0, 0.0, Dir::South),
+        (-90.0, 0.0, Dir::East),
+        (90.0, 0.0, Dir::West),
+        (180.0, -90.0, Dir::Up),
+        (180.0, 90.0, Dir::Down),
+    ];
+
+    #[test]
+    fn diesel_engines_face_the_way_java_places_them() {
+        use Block::{
+            CreatedieselgeneratorsDieselEngine as Normal,
+            CreatedieselgeneratorsHugeDieselEngine as Huge,
+            CreatedieselgeneratorsLargeDieselEngine as Modular,
+        };
+        let none = |_: Dir| false;
+        for (yaw, pitch, look) in LOOKS {
+            // DirectionalKineticBlock (and the huge engine's copy): toward the player; sneaking,
+            // away from them; any of the six.
+            for block in [Normal, Huge] {
+                assert_eq!(
+                    facing(block, ctx(yaw, pitch, false), none),
+                    Some(look.opposite())
+                );
+                assert_eq!(facing(block, ctx(yaw, pitch, true), none), Some(look));
+            }
+            // The modular engine: horizontal only, toward the player; sneaking, away.
+            let flat = horizontal_direction(yaw);
+            assert_eq!(
+                facing(Modular, ctx(yaw, pitch, false), none),
+                Some(flat.opposite())
+            );
+            assert_eq!(facing(Modular, ctx(yaw, pitch, true), none), Some(flat));
+        }
+        // A shaft beside it: the normal and huge engines turn away from it, sneaking ignores
+        // it; the modular engine never looks.
+        let east = |side: Dir| side == Dir::East;
+        for block in [Normal, Huge] {
+            assert_eq!(facing(block, ctx(180.0, 0.0, false), east), Some(Dir::West));
+            assert_eq!(facing(block, ctx(180.0, 0.0, true), east), Some(Dir::North));
+        }
+        assert_eq!(
+            facing(Modular, ctx(180.0, 0.0, false), east),
+            Some(Dir::South)
+        );
+    }
+
+    #[test]
+    fn the_other_diesel_blocks_turn_as_java_places_them() {
+        let none = |_: Dir| false;
+        let near = Nearby {
+            large_cog_above: None,
+            small_cog_clicked: None,
+            controller_below: None,
+        };
+        for (yaw, pitch, _) in LOOKS {
+            let flat = horizontal_direction(yaw);
+            let (on, off) = (ctx(yaw, pitch, false), ctx(yaw, pitch, true));
+            use Block::*;
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackBearing, on, none),
+                Some(flat)
+            );
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackBearing, off, none),
+                Some(flat.opposite())
+            );
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackHead, on, none),
+                Some(flat.opposite())
+            );
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackHead, off, none),
+                Some(flat)
+            );
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackCrank, on, none),
+                Some(flat.opposite())
+            );
+            assert_eq!(
+                facing(CreatedieselgeneratorsPumpjackCrank, off, none),
+                Some(flat)
+            );
+            let across = if flat.axis() == Axis::X {
+                Axis::Z
+            } else {
+                Axis::X
+            };
+            assert_eq!(
+                axis(CreatedieselgeneratorsBurner, on, none, near),
+                Some((across, false))
+            );
+            for face in Dir::ALL {
+                let c = Context {
+                    clicked_face: face,
+                    ..on
+                };
+                assert_eq!(facing(CreatedieselgeneratorsCanister, c, none), Some(face));
+            }
+        }
+        // The crank turns away from a shaft beside it; the burner lies along one.
+        let east = |side: Dir| side == Dir::East;
+        let on = ctx(180.0, 0.0, false);
+        assert_eq!(
+            facing(Block::CreatedieselgeneratorsPumpjackCrank, on, east),
+            Some(Dir::West)
+        );
+        assert_eq!(
+            axis(Block::CreatedieselgeneratorsBurner, on, east, near),
+            Some((Axis::X, false))
+        );
+    }
+
+    #[test]
+    fn cdg_helpers_put_the_engine_shaft_and_the_second_bearing_where_java_does() {
+        let free = |_: [i32; 3]| true;
+        // A huge engine facing east: its shaft two east, across x, on the first axis of the
+        // view that isn't x.
+        let looking = ordered_by_nearest(-90.0, 10.0);
+        assert_eq!(looking[0], Dir::East);
+        let (at, axis) = huge_engine_shaft_helper([0, 64, 0], Dir::East, looking, free).unwrap();
+        assert_eq!(at, [2, 64, 0]);
+        assert_ne!(axis, Axis::X);
+        assert_eq!(axis, looking[1].axis());
+        // Facing up, looking north: the shaft two above, along z.
+        let (at, axis) =
+            huge_engine_shaft_helper([0, 64, 0], Dir::Up, ordered_by_nearest(180.0, 0.0), free)
+                .unwrap();
+        assert_eq!((at, axis), ([0, 66, 0], Axis::Z));
+        // Taken: nothing.
+        assert_eq!(
+            huge_engine_shaft_helper([0, 64, 0], Dir::East, looking, |_| false),
+            None
+        );
+        // The crank's second bearing: 3 above, 4 above a large crank, only into air.
+        assert_eq!(
+            crank_bearing_helper([5, 64, 5], false, |_| true),
+            Some([5, 67, 5])
+        );
+        assert_eq!(
+            crank_bearing_helper([5, 64, 5], true, |_| true),
+            Some([5, 68, 5])
+        );
+        assert_eq!(crank_bearing_helper([5, 64, 5], false, |_| false), None);
+    }
+}

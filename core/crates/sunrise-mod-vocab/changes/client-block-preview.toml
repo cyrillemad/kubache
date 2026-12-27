@@ -1,0 +1,2 @@
+ids = ["hook:client_block_preview"]
+why = "Let client mods show connected terrain during a predicted block edit without editing the level or simulating server inventories."

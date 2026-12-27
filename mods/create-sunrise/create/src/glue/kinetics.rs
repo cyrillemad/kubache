@@ -1,0 +1,2220 @@
+//! Rotational power: Create's blocks with state of their own are one block entity type, so the
+//! game tells the mod when each comes into a level and draws its turning parts; the engine's
+//! network solves once per level tick, and each part's speed reaches clients in its block
+//! entity's data (`Speeds`), from which its renderer turns the part on the animation clock.
+
+use super::finite_f32;
+use super::persist;
+use super::server::ServerLevel;
+use super::states;
+use super::subsystem::Subsystem;
+use super::world::{level_index, with_world};
+use crate::platform::HostBlockStates;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
+    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
+    RegistrationContext, Tag,
+};
+use create_engine::Block;
+use create_engine::client::{self, Draw, Model};
+use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
+use create_engine::pos::checked_add;
+use create_engine::world::keeps_state;
+use std::sync::OnceLock;
+
+/// The type's id: every Create block the world keeps state for.
+pub const TYPE: &str = "create:kinetic";
+
+/// The key in a block entity's data under which its parts' speeds are, `[slot 0, slot 1]`.
+pub const SPEEDS: &str = "Speeds";
+/// The keys of its first part's theoretical speed (`getTheoreticalSpeed`, what the goggles
+/// show) and of whether its network is overstressed (`isOverStressed`).
+pub const THEORY: &str = "Theory";
+pub const OVER: &str = "Over";
+/// Whether a speed controller shows its bracket (`SpeedControllerBlockEntity.hasBracket`).
+pub(crate) const BRACKET: &str = "Bracket";
+/// A belt segment's chain (`BeltBlockEntity.write`'s `Controller`, `Index` and `Length`).
+pub(crate) const BELT_STATE: &str = "BeltState";
+/// `ScrollValueBehaviour`'s saved value.
+pub(crate) const SCROLL_VALUE: &str = "ScrollValue";
+/// A speed setting a moving structure carries (`Subsystem::carry_out`).
+const CARRIED_SPEED: &str = "Speed";
+/// Server-only KineticBlockEntity.write data, one compound per engine port.
+const SAVED_KINETICS: &str = "KineticState";
+/// `WaterWheelBlockEntity.write`'s `FlowScore`, saved with the wheel's block entity.
+const WHEEL: &str = "Wheel";
+/// `PoweredShaftBlockEntity.write`'s `Direction` and `EnginePower` (its `EngineType` is always
+/// a steam engine here).
+const ENGINE: &str = "Engine";
+pub(crate) const SOURCE_FACE: &str = "create:source_face";
+/// A count a freeze or thaw writes into each turning block entity, so its clients get a new
+/// update tag and draw it again (with [`client_speeds`] reading the new tick rate).
+const FREEZES: &str = "Freezes";
+
+thread_local! {
+    /// Whether the client's world is frozen (`/tick freeze`), read at its tick. Freezing is
+    /// server-wide, so every level's parts stand still together.
+    static CLIENT_FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The freeze each level's turning parts were last drawn for (`/tick freeze`), by level.
+    static FROZEN_SHOWN: std::cell::RefCell<Vec<bool>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// How many freezes and thaws were shown ([`FREEZES`]).
+    static FREEZE_COUNT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// Speed controllers to look at again: one, or the large cog over one, came or went.
+    static BRACKETS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Writes of the mod's own that the engine takes as they are made ([`write_now`]), by level
+    /// and cell: the state each replaced, and whether the engine has the change yet.
+    static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The synced keys each kinetic block entity's update tags have carried with a value, by
+    /// position (levels together: one position's keys of two levels only send an extra
+    /// `absent`), as bits in [`synced_key_names`]' order ([`compact_update_tag`]). It only grows,
+    /// for as long as the server runs: a client's copy holds no key that is not in it.
+    static SENT_HELD: std::cell::RefCell<std::collections::HashMap<[i32; 3], u128>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// By level and cell, a write's replaced state and whether the engine has the change.
+type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, bool)>;
+
+/// A write that Create makes inside another block's `setBlock` or tick, where what follows reads
+/// it at once (`BeltBlock.onRemove`'s cascade, `initBelt`'s `destroyBlock`). The host tells the
+/// mod of its own writes after the block-entity walk, so the engine takes this one as it is
+/// made, and the host's notice of it, whenever it comes, is not applied again. False when the
+/// host refused the write.
+pub(crate) fn write_now(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    write: impl FnOnce(&mut ServerLevel<'_>) -> bool,
+) -> bool {
+    let dim = lv.dim;
+    let old = lv.block_state(pos).map_or(0, states::id_or_none);
+    WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
+    let written = write(lv);
+    let pending = WRITTEN_NOW.with_borrow_mut(|m| {
+        let pending = m.get(&(dim, pos)).is_some_and(|(_, taken)| !taken);
+        if pending && !written {
+            m.remove(&(dim, pos));
+        }
+        pending
+    });
+    if written && pending {
+        let new = lv.block_state(pos).map_or(0, states::id_or_none);
+        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, true)));
+        with_world(|w| w.apply_block_change(dim, pos, old, new, false));
+    }
+    written
+}
+
+/// Forgets the writes [`write_now`] gave the engine whose notice never came (the host sends it
+/// within the tick).
+pub(crate) fn forget_written_now(dim: usize) {
+    WRITTEN_NOW.with_borrow_mut(|m| m.retain(|(d, _), _| *d != dim));
+}
+
+static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+
+/// The block entity type of Create's kept blocks.
+pub fn kind() -> Option<BlockEntityTypeKey> {
+    KIND.get().copied()
+}
+
+/// The blocks of [`TYPE`] that a Part's `block_entity_client_tick` does anything for (fluids,
+/// gauges, redstone, handles, station flag). Every other kept block (shafts, cogwheels, ...)
+/// skips the client tick: with one block entity type for all of them, each Part would
+/// otherwise be asked about every block each tick.
+pub(crate) const CLIENT_TICKING: &[Block] = &[
+    Block::MechanicalMixer,
+    Block::Millstone,
+    // glue::fluids::client
+    Block::SteamEngine,
+    Block::SteamWhistle,
+    Block::FluidValve,
+    Block::FluidPipe,
+    Block::EncasedFluidPipe,
+    Block::GlassFluidPipe,
+    Block::SmartFluidPipe,
+    Block::MechanicalPump,
+    // glue::gauges
+    Block::Speedometer,
+    Block::Stressometer,
+    Block::Flywheel,
+    // glue::redstone::client
+    Block::CuckooClock,
+    Block::MysteriousCuckooClock,
+    Block::AnalogLever,
+    // glue::sources::handles
+    Block::HandCrank,
+    // glue::trains::station_draw
+    Block::TrackStation,
+];
+
+/// `ticker_when` of [`TYPE`]: the server ticks as before (no Part ticks there), the client only
+/// [`CLIENT_TICKING`].
+fn ticks_on_client(
+    metadata: &dyn crate::platform::BlockMetadata,
+    state: crate::platform::BlockState,
+    side: crate::platform::LogicalSide,
+) -> bool {
+    if side != crate::platform::LogicalSide::Client {
+        return true;
+    }
+    let Ok(name) = metadata.name(state.block()) else {
+        return true;
+    };
+    CLIENT_TICKING.iter().any(|b| b.id() == name)
+}
+
+pub struct Kinetics;
+
+impl Subsystem for Kinetics {
+    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        let names: Vec<&str> = Block::ALL
+            .iter()
+            .filter(|&&b| keeps_state(b))
+            .map(|b| b.id())
+            .collect();
+        let kind = r
+            .block_entity_type(TYPE)
+            .blocks(&names)
+            .ticker_when(ticks_on_client)
+            .build();
+        let _ = KIND.set(kind);
+        super::entity_data::attach(r, &kind);
+        if let Err(e) = r.block_entity_part(&kind, KineticEntity) {
+            crate::create_log!("[create] the kinetic block entity's part was refused: {e:?}");
+        }
+        super::transmission::register(r);
+        super::sequencer::register(r);
+    }
+
+    fn client_message(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        player: crate::platform::PlayerRef,
+        channel: &str,
+        data: &[u8],
+    ) -> bool {
+        super::sequencer::client_message(host, player, channel, data)
+    }
+
+    fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+        super::sequencer::server_message(host, channel, data)
+    }
+
+    fn client_tick(&self, host: &mut dyn ClientHost) {
+        super::sequencer::client_tick(host);
+    }
+
+    fn client_reset(&self) {
+        super::sequencer::client_reset();
+        super::kinetic_models::reset();
+    }
+
+    /// The turning parts drawn as GPU-instanced standalone models (`kinetic_models`).
+    fn standalone_models(&self, models: &mut Vec<String>) {
+        models.extend(super::kinetic_models::models());
+    }
+
+    fn models_baked(&self, host: &mut dyn ClientHost) {
+        super::kinetic_models::models_baked(&*host);
+    }
+
+    fn screen_render_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
+    ) {
+        super::sequencer::screen_render_post(host, event);
+    }
+
+    fn screen_mouse_pressed(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> crate::platform::Flow {
+        super::sequencer::screen_mouse_pressed(host, event)
+    }
+
+    fn screen_mouse_scrolled(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
+    ) -> crate::platform::Flow {
+        super::sequencer::screen_mouse_scrolled(host, event)
+    }
+
+    fn screen_closing(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
+        super::sequencer::screen_closing(host, event);
+    }
+
+    fn wrench_used(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        _player: crate::platform::PlayerRef,
+        pos: [i32; 3],
+        block: Block,
+        clicked: Dir,
+        _point: [f64; 3],
+        sneaking: bool,
+    ) -> bool {
+        super::transmission::wrench_used(lv, pos, block, clicked, sneaking)
+    }
+
+    /// The `motors` an older version kept in the column.
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        let saved = settings_from_nbt(data);
+        let dim = lv.dim;
+        with_world(|w| {
+            w.column_loaded(dim, chunk[0], chunk[1]);
+            w.load_settings(dim, saved.into_iter());
+        });
+    }
+
+    /// `ScrollValueBehaviour.write` of a creative motor's or speed controller's speed.
+    fn save_entities(
+        &self,
+        lv: &ServerLevel<'_>,
+        chunk: [i32; 2],
+        out: &mut super::entity_data::Entities,
+    ) {
+        let settings =
+            with_world(|w| w.column_settings(lv.dim, chunk[0], chunk[1])).unwrap_or_default();
+        for (pos, rpm) in settings {
+            out.entry(pos)
+                .or_default()
+                .insert(SCROLL_VALUE.into(), Tag::Int(rpm));
+        }
+    }
+
+    /// `ScrollValueBehaviour.read`.
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        if !has_speed_setting(block) {
+            return;
+        }
+        if let Some(Tag::Int(rpm)) = tag.get(&SCROLL_VALUE.into()) {
+            let dim = lv.dim;
+            // A creative motor or speed controller already placed turns to it at once.
+            with_world(|w| w.read_motor_setting(dim, pos, *rpm));
+        }
+    }
+
+    fn saved_keys(&self, block: Block) -> &'static [&'static str] {
+        if has_speed_setting(block) {
+            &[SCROLL_VALUE]
+        } else {
+            &[]
+        }
+    }
+
+    fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
+        with_world(|w| w.column_unloaded(dim, chunk[0], chunk[1]));
+    }
+
+    /// A creative motor's or speed controller's speed (`ScrollValue`) rides with it.
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _b: Block, out: &mut Compound) {
+        if let Some(rpm) = with_world(|w| w.take_motor_setting(lv.dim, pos)).flatten() {
+            out.insert(CARRIED_SPEED.into(), Tag::Int(rpm));
+        }
+    }
+
+    fn carry_in(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        _b: Block,
+        data: &Compound,
+        _turn: create_engine::contraption::Transform,
+    ) {
+        if let Some(Tag::Int(rpm)) = data.get(&CARRIED_SPEED.into()) {
+            let dim = lv.dim;
+            with_world(|w| w.read_motor_setting(dim, pos, *rpm));
+        }
+    }
+
+    fn block_changed(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        old: u32,
+        new: u32,
+        flags: crate::platform::BlockUpdateFlags,
+    ) {
+        let taken = WRITTEN_NOW.with_borrow_mut(|m| match m.get(&(dim, pos)) {
+            Some(&(from, taken)) if from == old => {
+                m.remove(&(dim, pos));
+                taken
+            }
+            _ => false,
+        });
+        let watched = with_world(|w| {
+            if !taken {
+                w.apply_block_change(
+                    dim,
+                    pos,
+                    old,
+                    new,
+                    flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE),
+                );
+            }
+            [old, new].iter().any(|&s| {
+                matches!(
+                    w.table.get(s).map(|(b, _)| b),
+                    Some(Block::LargeCogwheel | Block::RotationSpeedController)
+                )
+            })
+        });
+        if watched == Some(true) {
+            BRACKETS.with_borrow_mut(|b| {
+                b.push((dim, pos));
+                if let Some(below) = checked_add(pos, [0, -1, 0]) {
+                    b.push((dim, below));
+                }
+            });
+        }
+    }
+
+    fn neighbor_changed(&self, dim: usize, pos: [i32; 3], state: u32) {
+        with_world(|w| w.neighbor_changed(dim, pos, state));
+    }
+
+    /// Before the rest of the level tick: cranks and valves
+    /// turning down, water wheels, split shafts following redstone, chain drives and sequenced
+    /// gearshifts. The solve is `Solve`'s, later.
+    fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        tick_inputs(lv);
+    }
+}
+
+/// `BlockEntity.loadWithComponents` of the Create block entity of `state` at `pos` from its
+/// saved `data` (its kinetic snapshot `saved`), into the engine: the Create block there.
+pub(crate) fn read_entity(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    state: u32,
+    data: &Compound,
+    saved: Option<Compound>,
+    legacy: bool,
+) -> Option<Block> {
+    w.block_loaded(dim, pos, state);
+    // `DieselEngineBlockEntity.read` and its kin (D1): an engine's output is its part's before
+    // its first tick, which may come before the subsystems' `load_entity`.
+    if let Some((block, _)) = w.table.get(state) {
+        super::diesel::engines::read(w, dim, pos, block, data);
+    }
+    // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
+    // the entity's before its first tick, so its part turns as it did when saved.
+    if let Some(Tag::Compound(wheel)) = data.get(&WHEEL.into())
+        && let Some(Tag::Int(flow)) = wheel.get(&"FlowScore".into())
+    {
+        w.restore_wheel_flow(dim, pos, *flow);
+    }
+    if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
+        w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
+    }
+    let signal = match data.get(&"Signal".into()) {
+        Some(Tag::Int(signal)) => *signal,
+        _ => 0,
+    };
+    w.restore_chain_signal(dim, pos, signal);
+    // BeltBlockEntity.read restores Controller/Index/Length before initialize.
+    // Register the saved kinetic part before asking restore_state to read it.
+    if let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
+        && let Some(segment) = belt_segment_from_nbt(belt)
+    {
+        w.restore_belt_segment(dim, pos, segment);
+    }
+    if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
+        w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
+    }
+    if let Some(Tag::Compound(handle)) = data.get(&"HandleState".into()) {
+        w.restore_handle(dim, pos, handle_from_nbt(handle));
+    }
+    if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
+        w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
+    }
+    match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
+        Some(SavedKinetics::State(saved)) => {
+            w.restore_kinetic_state(dim, pos, saved);
+        }
+        Some(SavedKinetics::TwoParts) => {
+            crate::create_log!(
+                "[create] {pos:?} was saved as two kinetic parts, which Create's one \
+                     kinetic block entity cannot hold: its rotation is rebuilt from its \
+                     network instead"
+            );
+            w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
+        }
+        Some(SavedKinetics::Empty) => {}
+        None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        None => {}
+    }
+    w.block_at(dim, pos)
+}
+
+/// The kinetic solve, after every tick that may change what turns: `w.tick` and its events.
+pub struct Solve;
+
+impl Subsystem for Solve {
+    /// The save hook: the kinetic fields and a handle's state as the engine holds them now, which
+    /// the solve and the handles' journal may have changed since publication.
+    fn live_fields(
+        &self,
+        dim: usize,
+        _now: i64,
+        pos: [i32; 3],
+        _block: Block,
+        fields: &mut Compound,
+    ) {
+        for (key, value) in saved_fields(dim, pos) {
+            fields.insert(key.into(), value);
+        }
+        if let Some(saved) = with_world(|w| w.saved_handle(dim, pos)).flatten() {
+            fields.insert("HandleState".into(), Tag::Compound(handle_to_nbt(saved)));
+        }
+    }
+
+    fn write_entities(&self, lv: &mut ServerLevel<'_>) {
+        publish_saved(lv);
+        let positions = with_world(|w| w.sequencer_positions(lv.dim)).unwrap_or_default();
+        for pos in positions {
+            super::sequencer::save_run(lv, pos);
+        }
+    }
+
+    fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        tick_solve(lv);
+    }
+}
+
+fn has_speed_setting(block: Block) -> bool {
+    matches!(block, Block::CreativeMotor | Block::RotationSpeedController)
+}
+
+/// The settings an older version saved with a column: `motors` holds x, y, z and speed for each
+/// creative motor.
+/// An array that is not whole entries is damaged: none of it is read, since its entries would
+/// be misaligned.
+fn settings_from_nbt(data: &Compound) -> Vec<([i32; 3], i32)> {
+    let Some(Tag::IntArray(v)) = data.get(&"motors".into()) else {
+        return Vec::new();
+    };
+    let Some(entries) = crate::glue::records::<4, _>(v) else {
+        crate::create_log!(
+            "[create] a column's `motors` ends in a partial entry: its speeds were not read"
+        );
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .map(|&[x, y, z, rpm]| ([x, y, z], rpm))
+        .collect()
+}
+
+/// Identifies this port's old persisted format, never a newly placed empty entity.
+fn loading_legacy_save(data: &Compound) -> bool {
+    !data.contains_key(&SAVED_KINETICS.into())
+        && (data.contains_key(&SPEEDS.into()) || data.contains_key(&THEORY.into()))
+}
+
+/// FluidValveBlockEntity.write/read delegates Pointer to LerpedFloat's three float fields.
+fn valve_pointer_to_nbt(pointer: create_engine::fluids::Pointer) -> Compound {
+    Compound::from([
+        ("Value".into(), Tag::Float(pointer.value.to_bits())),
+        ("Target".into(), Tag::Float(pointer.target.to_bits())),
+        ("Speed".into(), Tag::Float(pointer.speed.to_bits())),
+    ])
+}
+fn valve_pointer_from_nbt(data: &Compound) -> create_engine::fluids::Pointer {
+    let float = |key: &str| match data.get(&key.into()) {
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
+        _ => 0.0,
+    };
+    create_engine::fluids::Pointer {
+        value: float("Value"),
+        target: float("Target"),
+        speed: float("Speed"),
+    }
+}
+
+/// Java hand crank / valve use data, independent of the kinetic ports.
+fn handle_to_nbt(h: create_engine::valve::SavedHandle) -> Compound {
+    Compound::from([
+        ("InUse".into(), Tag::Int(i32::from(h.in_use))),
+        ("Backwards".into(), Tag::Byte(i8::from(h.backwards))),
+        ("ScrollValue".into(), Tag::Int(h.angle)),
+        (
+            "TotalUseTicks".into(),
+            Tag::Int(i32::from(h.total_use_ticks)),
+        ),
+        ("StartAngle".into(), Tag::Int(h.start_angle)),
+        ("TargetAngle".into(), Tag::Int(h.target_angle)),
+    ])
+}
+fn handle_from_nbt(data: &Compound) -> create_engine::valve::SavedHandle {
+    let int = |key: &str| match data.get(&key.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    create_engine::valve::SavedHandle {
+        in_use: int("InUse").clamp(0, 255) as u8,
+        backwards: matches!(data.get(&"Backwards".into()), Some(Tag::Byte(v)) if *v != 0),
+        angle: int("ScrollValue"),
+        total_use_ticks: int("TotalUseTicks").clamp(0, 255) as u8,
+        start_angle: int("StartAngle"),
+        target_angle: int("TargetAngle"),
+    }
+}
+
+/// `PoweredShaftBlockEntity.read`: a direction that is not an `i8` is damaged and reads as the
+/// constructor's.
+fn engine_from_nbt(data: &Compound) -> create_engine::steam::Output {
+    let direction = match data.get(&"Direction".into()) {
+        Some(Tag::Int(v)) => i8::try_from(*v).unwrap_or(1),
+        _ => 1,
+    };
+    let efficiency = match data.get(&"EnginePower".into()) {
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
+        _ => 0.0,
+    };
+    create_engine::steam::Output {
+        direction,
+        efficiency,
+    }
+}
+
+/// `BeltBlockEntity.read`'s `Controller`, `Index` and `Length`; none unless the three are there
+/// and the index is inside the length.
+fn belt_segment_from_nbt(data: &Compound) -> Option<create_engine::belt::SavedSegment> {
+    let (Some(Tag::IntArray(c)), Some(Tag::Int(index)), Some(Tag::Int(length))) = (
+        data.get(&"Controller".into()),
+        data.get(&"Index".into()),
+        data.get(&"Length".into()),
+    ) else {
+        return None;
+    };
+    let &[x, y, z] = c.as_slice() else {
+        return None;
+    };
+    if !(0..*length).contains(index) {
+        return None;
+    }
+    Some(create_engine::belt::SavedSegment {
+        controller: [x, y, z],
+        index: *index,
+        length: *length,
+    })
+}
+
+/// The face a source turns the block from, in an update tag; none for a value that is no face.
+fn source_face(nbt: &Compound) -> Option<Dir> {
+    let Some(Tag::Int(n)) = nbt.get(&SOURCE_FACE.into()) else {
+        return None;
+    };
+    Dir::from_index(*n)
+}
+
+/// KineticBlockEntity.write's server fields.
+fn saved_to_nbt(saved: SavedKineticState) -> Compound {
+    let mut out = Compound::from([
+        ("Speed".into(), Tag::Float(saved.speed.to_bits())),
+        (
+            "NeedsSpeedUpdate".into(),
+            Tag::Byte(i8::from(saved.needs_speed_update)),
+        ),
+    ]);
+    if let Some(source) = saved.source {
+        out.insert("Source".into(), Tag::IntArray(source.to_vec()));
+    }
+    if let Some(n) = saved.network {
+        out.insert(
+            "Network".into(),
+            Tag::Compound(Compound::from([
+                ("Id".into(), Tag::Long(n.id)),
+                ("Stress".into(), Tag::Float(n.stress.to_bits())),
+                ("Capacity".into(), Tag::Float(n.capacity.to_bits())),
+                ("Size".into(), Tag::Int(n.size as i32)),
+                ("AddedStress".into(), Tag::Float(n.added_stress.to_bits())),
+                (
+                    "AddedCapacity".into(),
+                    Tag::Float(n.added_capacity.to_bits()),
+                ),
+            ])),
+        );
+    }
+    if let Some((context, relative)) = saved.sequence {
+        out.insert(
+            "Sequence".into(),
+            Tag::Compound(Compound::from([
+                ("Distance".into(), Tag::Byte(i8::from(context.distance))),
+                ("Value".into(), Tag::Float(context.value.to_bits())),
+                ("Run".into(), Tag::Long(i64::from(context.run))),
+                ("RelativeValue".into(), Tag::Float(relative.to_bits())),
+            ])),
+        );
+    }
+    out
+}
+/// KineticBlockEntity.read; no saved data means a freshly placed entity or an older save.
+fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
+    fn float(c: &Compound, k: &str) -> f32 {
+        match c.get(&k.into()) {
+            Some(Tag::Float(v)) => finite_f32(f32::from_bits(*v)),
+            _ => 0.0,
+        }
+    }
+    fn int(c: &Compound, k: &str) -> i32 {
+        match c.get(&k.into()) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        }
+    }
+    let Some(Tag::Float(speed)) = data.get(&"Speed".into()) else {
+        return None;
+    };
+    let source = match data.get(&"Source".into()) {
+        Some(Tag::IntArray(p)) if p.len() == 3 => Some([p[0], p[1], p[2]]),
+        _ => None,
+    };
+    let network = match data.get(&"Network".into()) {
+        Some(Tag::Compound(n)) => match n.get(&"Id".into()) {
+            Some(Tag::Long(id)) => Some(SavedNetwork {
+                id: *id,
+                stress: float(n, "Stress"),
+                capacity: float(n, "Capacity"),
+                size: int(n, "Size").max(0) as u32,
+                added_stress: float(n, "AddedStress"),
+                added_capacity: float(n, "AddedCapacity"),
+            }),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A run count a `u32` cannot hold is damaged: the sequence is not restored.
+    let sequence = match data.get(&"Sequence".into()) {
+        Some(Tag::Compound(c)) => {
+            let run = match c.get(&"Run".into()) {
+                Some(Tag::Long(v)) => u32::try_from(*v).ok(),
+                _ => Some(0),
+            };
+            run.map(|run| {
+                let context = Context {
+                    distance: matches!(c.get(&"Distance".into()), Some(Tag::Byte(1))),
+                    value: float(c, "Value"),
+                    run,
+                };
+                (context, float(c, "RelativeValue"))
+            })
+        }
+        _ => None,
+    };
+    Some(SavedKineticState {
+        speed: finite_f32(f32::from_bits(*speed)),
+        source,
+        network,
+        sequence,
+        needs_speed_update: matches!(data.get(&"NeedsSpeedUpdate".into()), Some(Tag::Byte(1))),
+    })
+}
+
+/// `KineticState` keeps the entity's fields under `"0"`, the key every build since the
+/// compound was introduced reads.
+const SAVED_ENTITY: &str = "0";
+
+/// The block entity's `KineticState` compound.
+fn saved_kinetics_to_nbt(saved: SavedKineticState) -> Compound {
+    Compound::from([(SAVED_ENTITY.into(), Tag::Compound(saved_to_nbt(saved)))])
+}
+
+/// What a block entity's `KineticState` restores.
+#[derive(Debug, PartialEq)]
+enum SavedKinetics {
+    State(SavedKineticState),
+    /// Saved by a build that split a shaft into two parts at one position: a second part
+    /// (`"1"`), or a part sourced from its own position's other half. The one entity Create has
+    /// there cannot take either half's figures, so the part loads as a save without kinetic
+    /// state and its network rebuilds it.
+    TwoParts,
+    Empty,
+}
+
+/// `KineticState` as any build wrote it. `SourcePort`, the half of the source position that
+/// those builds also wrote, is not read: a source is its position's one entity.
+fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
+    if data.contains_key(&"1".into()) {
+        return SavedKinetics::TwoParts;
+    }
+    match data.get(&SAVED_ENTITY.into()) {
+        Some(Tag::Compound(entity)) => match saved_from_nbt(entity) {
+            Some(saved) if saved.source == Some(pos) => SavedKinetics::TwoParts,
+            Some(saved) => SavedKinetics::State(saved),
+            None => SavedKinetics::Empty,
+        },
+        _ => SavedKinetics::Empty,
+    }
+}
+
+/// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
+/// the engine detaches and takes the new state, which is written here as Java's `setBlock` does.
+pub(crate) fn transmission_neighbor_changed(
+    level: &mut dyn crate::platform::LevelWriteHost,
+    dim: usize,
+    pos: [i32; 3],
+    state: u32,
+) {
+    if with_world(|w| w.is_transmission(state)) != Some(true) {
+        return;
+    }
+    let Some(signal) = level.has_neighbor_signal(pos) else {
+        return;
+    };
+    let Some(write) = with_world(|w| w.transmission_neighbor_changed(dim, pos, signal)).flatten()
+    else {
+        return;
+    };
+    let value = if signal { "true" } else { "false" };
+    let flags = if write.known_shape {
+        super::server::UPDATE_CLIENTS | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
+    } else {
+        super::server::UPDATE_CLIENTS
+    };
+    level.set_block_property(pos, "powered", value, flags);
+}
+
+/// The level's block-tick phase, before its own block ticks: the transmissions' scheduled
+/// re-attach (`GearshiftBlock.tick`, `EXTREMELY_HIGH`), so it runs before any base tick, and
+/// the effects of what was detached since the last tick.
+pub(crate) fn block_ticks(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    refresh_sequencer_signals(lv);
+    let mut scheduled = Vec::new();
+    with_world(|w| w.reattach_scheduled_transmissions(dim, &mut scheduled));
+    apply_events(lv, scheduled);
+    with_world(|w| w.flush_kinetic_callbacks(dim));
+    apply_sequencer_writes(lv);
+}
+
+/// What feeds a level's solve: blocks following redstone, cranks and valves turning down,
+/// water wheels' flow, chain drives' places and sequenced gearshifts.
+fn tick_inputs(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    refresh_sequencer_signals(lv);
+    for pos in with_world(|w| w.take_redstone(dim)).unwrap_or_default() {
+        let state = lv.block(pos);
+        let Some(was) = with_world(|w| w.powered(state)).flatten() else {
+            continue;
+        };
+        let reads_signal = with_world(|w| w.reads_signal(state)) == Some(true);
+        let now = lv.has_neighbor_signal(pos);
+        if now != was {
+            let value = if now { "true" } else { "false" };
+            // The block now has the other value, so a write that changes nothing was refused.
+            let written = if reads_signal {
+                lv.block_state(pos)
+                    .and_then(|s| s.with(&lv.host.block_states(), "powered", value).ok())
+                    .is_some_and(|next| {
+                        lv.set_state(
+                            pos,
+                            next,
+                            super::server::UPDATE_CLIENTS
+                                | crate::platform::BlockUpdateFlags::KNOWN_SHAPE,
+                        )
+                    })
+            } else {
+                lv.set_property(pos, "powered", value, super::server::UPDATE_CLIENTS)
+            };
+            if !written {
+                crate::create_log!("[create] the powered state of {pos:?} was not written");
+            }
+        }
+        // `ChainGearshiftBlockEntity.neighbourChanged`: the signal's strength sets its chain.
+        if reads_signal {
+            let signal = lv.best_neighbor_signal(pos);
+            with_world(|w| w.set_chain_signal(dim, pos, signal));
+        }
+    }
+    with_world(|w| w.flush_kinetic_callbacks(dim));
+    apply_sequencer_writes(lv);
+    with_world(|w| w.tick_cranks(dim));
+    // Water wheels whose block tick came: placed, or their surroundings changed.
+    for (pos, axis, large) in with_world(|w| w.take_wheel_checks(dim)).unwrap_or_default() {
+        super::sources::waterwheels::determine_flow(lv, pos, axis, large);
+    }
+    // Encased chain drives placed or beside a change take their place in their chain
+    // (`ChainDriveBlock.updateShape`).
+    apply_chain_shapes(lv);
+    tick_sequencers(lv);
+    tick_brackets(lv);
+}
+
+/// ChainDriveBlock.updateShape runs as part of the block change, including kinetic breaks.
+fn apply_chain_shapes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    for (pos, drive) in with_world(|w| w.take_chain_shapes(dim)).unwrap_or_default() {
+        let along = if drive.along_first { "true" } else { "false" };
+        // Each write stands alone and a drive already in its shape writes nothing, so a false
+        // result is no failure that a later step depends on.
+        lv.set_property(pos, "axis_along_first", along, super::server::update_all());
+        lv.set_property(pos, "part", drive.part.name(), super::server::update_all());
+    }
+}
+
+/// `SpeedControllerBlockEntity.updateBracket`: a controller under a large cog on a horizontal
+/// axis (`isCogwheelPresent`) shows its bracket; its block entity's data tells its clients.
+fn tick_brackets(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let due: Vec<[i32; 3]> = BRACKETS.with_borrow_mut(|b| {
+        let (now, later): (Vec<_>, Vec<_>) = b.drain(..).partition(|(d, _)| *d == dim);
+        *b = later;
+        now.into_iter().map(|(_, p)| p).collect()
+    });
+    for pos in due {
+        let Some(above) = checked_add(pos, [0, 1, 0]) else {
+            continue;
+        };
+        let Some(bracket) = with_world(|w| {
+            (w.block_at(dim, pos) == Some(Block::RotationSpeedController)).then(|| {
+                w.state_at(dim, above)
+                    .and_then(|s| w.table.get(s))
+                    .is_some_and(|(b, i)| {
+                        b == Block::LargeCogwheel && i.axis.is_some_and(|a| a != Axis::Y)
+                    })
+            })
+        })
+        .flatten() else {
+            continue;
+        };
+        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+            continue;
+        };
+        let shown = entity
+            .data(&*lv.host)
+            .is_some_and(|d| matches!(d.get(&BRACKET.into()), Some(Tag::Byte(1))));
+        if shown != bracket {
+            let data = Compound::from([(BRACKET.into(), Tag::Byte(i8::from(bracket)))]);
+            let _ = entity.merge_data(&mut *lv.host, data);
+        }
+    }
+}
+
+/// Apply synchronous propagation effects before any interaction or tick publication.
+pub(crate) fn drain_effects(lv: &mut ServerLevel<'_>) {
+    apply_events(lv, Vec::new());
+    apply_sequencer_writes(lv);
+}
+
+/// What the sequenced gearshifts' `run` and `onRedstoneUpdate` read of the level
+/// (`hasNeighborSignal`), given to the engine before it may run them.
+pub(super) fn refresh_sequencer_signals(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    for pos in with_world(|w| w.sequencer_positions(dim)).unwrap_or_default() {
+        let signal = lv.has_neighbor_signal(pos);
+        with_world(|w| w.set_sequencer_signal(dim, pos, signal));
+    }
+}
+
+/// A level's solve: the network solved, the blocks Create breaks broken, and every changed
+/// part's speed put in its block entity's data for its clients.
+fn tick_solve(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    refresh_sequencer_signals(lv);
+    let mut events = Vec::new();
+    let Some((writes, removed, unsaved)) = with_world(|w| {
+        let (_, writes) = w.tick(dim, &mut events);
+        (
+            writes,
+            w.dims[dim].kinetics.take_removed(),
+            w.take_unsaved(dim),
+        )
+    }) else {
+        return;
+    };
+    show_sequencer_states(lv, writes);
+    for (cx, cz) in unsaved {
+        persist::mark_unsaved(dim, [cx, cz]);
+    }
+    for pos in removed {
+        set_speeds(lv, pos, None, Some((0.0, false)));
+    }
+    apply_events(lv, events);
+}
+
+/// The breaks of a turn in the level's walk, destroyed before the next entity's turn.
+pub(crate) fn apply_breaks(lv: &mut ServerLevel<'_>, events: Vec<Event>) {
+    apply_events(lv, events);
+}
+
+/// World callbacks can enqueue more breaks; finish their chain shapes before returning.
+fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
+    loop {
+        for e in events {
+            match e {
+                // Create's `world.destroyBlock(pos, true)`: the block breaks with its drops.
+                Event::Break { pos } => {
+                    // A block that was not broken changed no neighbouring drive's shape; any
+                    // shape the engine queued is applied by the next `tick_inputs`.
+                    if lv.destroy_block(pos, true) {
+                        apply_chain_shapes(lv);
+                    }
+                }
+                Event::Speed {
+                    pos,
+                    speed,
+                    overstressed,
+                    theoretical,
+                } => {
+                    let mut speeds = current_speeds(lv, pos);
+                    speeds[0] = speed;
+                    // `SequencedGearshiftBlockEntity.getRotationSpeedModifier`: its output face
+                    // turns at the running instruction's modifier times its speed.
+                    if let Some(modifier) =
+                        with_world(|w| w.sequencer_modifier(lv.dim, pos)).flatten()
+                    {
+                        speeds[1] = speed * modifier;
+                    }
+                    set_speeds(lv, pos, Some(speeds), Some((theoretical, overstressed)));
+                    for s in super::SUBSYSTEMS {
+                        s.speed_changed(lv, pos, speed);
+                    }
+                }
+            }
+        }
+        events = with_world(|w| w.dims[lv.dim].kinetics.take_pending_events()).unwrap_or_default();
+        if events.is_empty() {
+            break;
+        }
+    }
+}
+
+/// Publish the engine saved-change journals without advancing simulation.
+fn publish_saved(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    with_world(|w| w.flush_kinetic_callbacks(dim));
+    let handles = with_world(|w| w.take_handle_changes(dim)).unwrap_or_default();
+    for pos in handles {
+        if let Some(saved) = with_world(|w| w.saved_handle(dim, pos)).flatten() {
+            lv.write_entity_field(pos, "HandleState", handle_to_nbt(saved));
+        }
+    }
+    let changed = with_world(|w| w.dims[dim].kinetics.take_saved_changes()).unwrap_or_default();
+    for pos in changed {
+        for (key, value) in saved_fields(dim, pos) {
+            match value {
+                Tag::Compound(value) => {
+                    lv.write_entity_field(pos, key, value);
+                }
+                value => {
+                    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+                        let data = Compound::from([(key.into(), value)]);
+                        let _ = entity.merge_data(&mut *lv.host, data);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `KineticBlockEntity.write` and its subclasses' of the block at `pos` of level `dim`, from the
+/// engine's live state: the valve's `Pointer`, the ports' `KineticState` (a `Source` or
+/// `Network` the entity no longer has is gone), a water wheel's `FlowScore`, a powered shaft's
+/// engine and a chain drive's `Signal`. Nothing past `Pointer` while the block still waits for
+/// its legacy load, which must not be overwritten with an invented empty state. Shared by
+/// publication and the save hook.
+fn saved_fields(dim: usize, pos: [i32; 3]) -> Vec<(&'static str, Tag)> {
+    let mut fields = Vec::new();
+    // One look at the world for every field.
+    let Some((pointer, state, flow, steam, signal)) = with_world(|w| {
+        let pointer = w.saved_valve_pointer(dim, pos);
+        if w.dims[dim].kinetics.awaiting_legacy_load(pos) {
+            return (pointer, None, None, None, None);
+        }
+        let block = w.block_at(dim, pos);
+        let flow = matches!(block, Some(Block::WaterWheel | Block::LargeWaterWheel))
+            .then(|| w.wheel_flow(dim, pos))
+            .flatten();
+        let steam = (block == Some(Block::PoweredShaft)).then(|| w.shaft_steam(dim, pos));
+        (
+            pointer,
+            w.dims[dim].kinetics.saved_state(pos),
+            flow,
+            steam,
+            w.saved_chain_signal(dim, pos),
+        )
+    }) else {
+        return fields;
+    };
+    if let Some(pointer) = pointer {
+        fields.push(("Pointer", Tag::Compound(valve_pointer_to_nbt(pointer))));
+    }
+    if let Some(state) = state {
+        fields.push((SAVED_KINETICS, Tag::Compound(saved_kinetics_to_nbt(state))));
+    }
+    // `WaterWheelBlockEntity.write`: the flow score its first tick after a load reads back.
+    if let Some(flow) = flow {
+        let flow = Compound::from([("FlowScore".into(), Tag::Int(i32::from(flow)))]);
+        fields.push((WHEEL, Tag::Compound(flow)));
+    }
+    // `PoweredShaftBlockEntity.write`: the engine it is powered by.
+    if let Some(out) = steam {
+        let engine = Compound::from([
+            ("Direction".into(), Tag::Int(i32::from(out.direction))),
+            ("EnginePower".into(), Tag::Float(out.efficiency.to_bits())),
+        ]);
+        fields.push((ENGINE, Tag::Compound(engine)));
+    }
+    if let Some(signal) = signal {
+        fields.push(("Signal", Tag::Int(signal)));
+    }
+    fields
+}
+
+/// Sequenced gearshifts: those whose neighbour changed look at their power
+/// (`SequencedGearshiftBlock.tick`). Instruction ticks run after the base kinetic tick in
+/// `CreateWorld::tick`.
+fn tick_sequencers(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    for (pos, running) in with_world(|w| w.take_sequencer_checks(dim)).unwrap_or_default() {
+        let powered = lv.has_neighbor_signal(pos);
+        with_world(|w| w.sequencer_redstone(dim, pos, powered, running));
+    }
+    apply_sequencer_writes(lv);
+}
+
+/// Show the states the engine's sequenced gearshifts set so far.
+pub(super) fn apply_sequencer_writes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let writes = with_world(|w| w.take_sequencer_writes(dim)).unwrap_or_default();
+    show_sequencer_states(lv, writes);
+}
+
+/// The block-state writes of `SequencedGearshiftBlockEntity.run` and `onRedstoneUpdate`
+/// (`UPDATE_ALL`), whose kinetic effect the engine already made: the level shows them and
+/// tells the neighbours.
+fn show_sequencer_states(lv: &mut ServerLevel<'_>, writes: Vec<([i32; 3], u8)>) {
+    const STATES: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
+    for (pos, state) in writes {
+        super::sequencer::save_run(lv, pos);
+        lv.set_property(
+            pos,
+            "state",
+            STATES[usize::from(state.min(5))],
+            super::server::update_all(),
+        );
+    }
+}
+
+/// The speeds a block entity shows now.
+fn current_speeds(lv: &ServerLevel<'_>, pos: [i32; 3]) -> [f32; 2] {
+    lv.host
+        .block_entity(lv.level, pos)
+        .and_then(|e| e.data(&*lv.host))
+        .map_or([0.0; 2], |d| speeds_of(&d))
+}
+
+/// The speeds in a block entity's data, as a client draws them: 0 while the client's tick rate
+/// is frozen (`KineticBlockEntity.getSpeed`), so the parts stand at their resting angle.
+pub fn speeds_of(data: &Compound) -> [f32; 2] {
+    displayed_speeds(data, CLIENT_FROZEN.get())
+}
+
+/// [`speeds_of`] with the freeze given (`KineticBlockEntity.getSpeed`: 0 while frozen).
+pub fn displayed_speeds(data: &Compound, frozen: bool) -> [f32; 2] {
+    if frozen {
+        return [0.0; 2];
+    }
+    match data.get(&SPEEDS.into()) {
+        Some(Tag::List(l)) => {
+            let at = |i: usize| match l.get(i) {
+                Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
+                _ => 0.0,
+            };
+            [at(0), at(1)]
+        }
+        _ => [0.0; 2],
+    }
+}
+
+/// The speeds a client draws with, reading this frame's tick rate (`ClientLevel`'s, as the
+/// server last sent it).
+pub fn client_speeds(host: &dyn ClientHost, data: &Compound) -> [f32; 2] {
+    displayed_speeds(
+        data,
+        host.tick_rate().is_some_and(|t| t.frozen) || CLIENT_FROZEN.get(),
+    )
+}
+
+/// The client tick's tick rate, for the draws that are not handed a host (`animated`, a block
+/// entity's client tick's helpers).
+pub fn set_client_frozen(frozen: bool) {
+    CLIENT_FROZEN.set(frozen);
+}
+
+/// Puts `speeds` (none: stopped, it left the network) in the block entity at `pos`, which
+/// sends them to the clients that see it.
+fn set_speeds(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    speeds: Option<[f32; 2]>,
+    first: Option<(f32, bool)>,
+) {
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let [a, b] = speeds.unwrap_or_default();
+    let mut data = Compound::from([(
+        SPEEDS.into(),
+        Tag::List(vec![Tag::Float(a.to_bits()), Tag::Float(b.to_bits())]),
+    )]);
+    if let Some((theory, over)) = first {
+        data.insert(THEORY.into(), Tag::Float(theory.to_bits()));
+        data.insert(OVER.into(), Tag::Byte(i8::from(over)));
+    }
+    let source = with_world(|w| w.dims[lv.dim].kinetics.source_facing(pos)).flatten();
+    data.insert(SOURCE_FACE.into(), Tag::Int(source.map_or(-1, Dir::index)));
+    super::probe::count("kinetics.set_speeds", 1);
+    let _ = entity.merge_data(&mut *lv.host, data);
+}
+
+/// `/tick freeze` and its end in level `lv`: every block entity with a turning part gets a new
+/// update tag, so its clients draw its parts again and read the tick fence's new state
+/// ([`client_speeds`]). Freezing is server-wide, but each level's parts need their own redraw.
+/// Runs each level tick, frozen or not; nothing happens without a change.
+pub fn show_freeze(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    // KineticBlockEntity.getSpeed consults isFrozen even during /tick step.
+    let frozen = lv.host.tick_rate_is_frozen().unwrap_or(false);
+    let changed = FROZEN_SHOWN.with_borrow_mut(|f| {
+        if f.len() <= dim {
+            f.resize(dim + 1, false);
+        }
+        std::mem::replace(&mut f[dim], frozen) != frozen
+    });
+    if !changed {
+        return;
+    }
+    let mut turning: Vec<[i32; 3]> = with_world(|w| {
+        w.dims[dim]
+            .kinetics
+            .parts()
+            .filter(|&(_, speed, _)| speed != 0.0)
+            .map(|(pos, ..)| pos)
+            .collect()
+    })
+    .unwrap_or_default();
+    turning.sort_unstable();
+    let count = FREEZE_COUNT.get().wrapping_add(1);
+    FREEZE_COUNT.set(count);
+    for pos in turning {
+        if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+            let data = Compound::from([(FREEZES.into(), Tag::Int(count))]);
+            let _ = entity.merge_data(&mut *lv.host, data);
+        }
+    }
+}
+
+/// The world closed: the next one starts unfrozen.
+pub fn forget_freeze() {
+    CLIENT_FROZEN.set(false);
+    FROZEN_SHOWN.with_borrow_mut(Vec::clear);
+    BRACKETS.with_borrow_mut(Vec::clear);
+}
+
+/// The theoretical speed of the first part of the block entity at `pos` of `level`, and whether
+/// its network is overstressed, as its clients last heard.
+pub fn shown_theory(
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+) -> (f32, bool) {
+    let Some(d) = host.block_entity(level, pos).and_then(|e| e.data(host)) else {
+        return (0.0, false);
+    };
+    let theory = match d.get(&THEORY.into()) {
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
+        _ => speeds_of(&d)[0],
+    };
+    let over = matches!(d.get(&OVER.into()), Some(Tag::Byte(b)) if *b != 0);
+    (theory, over)
+}
+
+/// The speeds the block entity at `pos` of `level` shows on a client (what its update tag
+/// brought, at rest while the tick rate is frozen).
+pub fn shown_speeds(
+    host: &dyn ClientHost,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+) -> [f32; 2] {
+    host.block_entity(level, pos)
+        .and_then(|e| e.data(&*host))
+        .map_or([0.0; 2], |d| client_speeds(&*host, &d))
+}
+
+/// The kinetic block entity: found by the world when it loads, drawn by its parts.
+struct KineticEntity;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for KineticEntity {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for KineticEntity {
+    fn can_place_item(&self, event: &mut crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
+        super::processing::can_place_item(event)
+    }
+
+    fn pre_remove_side_effects(
+        &self,
+        level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
+    ) {
+        super::processing::spill_removed(level, event);
+    }
+
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
+            return;
+        };
+        let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
+            return;
+        };
+        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+            return;
+        };
+        let Some(dim) = level_index(&dimension) else {
+            return;
+        };
+        let Some(state) = level.block_state(&*host, pos).and_then(states::id) else {
+            return;
+        };
+        super::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
+        let data = entity.data(&*host).unwrap_or_default();
+        let saved = match data.get(&SAVED_KINETICS.into()) {
+            Some(Tag::Compound(c)) => Some(c.clone()),
+            _ => None,
+        };
+        // Previous builds persisted drawing state but no kinetic snapshot. A brand-new
+        // player's block entity has neither: it must retain Create's placement lifecycle.
+        let legacy = loading_legacy_save(&data);
+        let block = with_world(|w| read_entity(w, dim, pos, state, &data, saved, legacy)).flatten();
+        if block == Some(Block::SequencedGearshift) {
+            super::sequencer::loaded(&*host, dim, pos, entity);
+        }
+    }
+
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        // The speeds, and what other subsystems keep in the same block entity for its clients:
+        // the synced keys it holds, and `absent()` for one it held before (`synced`).
+        let pos = event.pos;
+        let mut shown = SENT_HELD.with_borrow_mut(|sent| {
+            let before = sent.get(&pos).copied().unwrap_or(0);
+            let (shown, now) = compact_update_tag(event.entity.nbt(), before);
+            if now != before {
+                sent.insert(pos, now);
+            }
+            shown
+        });
+        // `/tick freeze`: a new tag makes clients draw the parts again, at rest or turning.
+        // How often a player looked at its value box: a new number makes clients draw it again
+        // (`interaction::value_text`).
+        if let Some(n) = super::interaction::values::looks(event.pos) {
+            shown.insert(super::interaction::values::LOOKS.into(), Tag::Int(n));
+        }
+        count_update_tag(&shown);
+        (!shown.is_empty()).then_some(shown)
+    }
+
+    fn block_entity_submit(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
+    ) {
+        let event = &mut crate::glue::Submit::of(event);
+        let state = event.state;
+        submit_log::timed(
+            "kinetics",
+            || super::client_state(host, state).map(|(b, _)| b),
+            || submit(host, event),
+        );
+    }
+}
+
+/// Every key a kinetic block entity's update tag can carry: the speeds, and what other
+/// subsystems keep in the same block entity for its clients (`Subsystem::synced_keys`).
+fn synced_key_names() -> impl Iterator<Item = &'static str> {
+    [
+        SPEEDS,
+        THEORY,
+        OVER,
+        BRACKET,
+        SAVED_KINETICS,
+        SOURCE_FACE,
+        FREEZES,
+    ]
+    .into_iter()
+    .chain(
+        super::SUBSYSTEMS
+            .iter()
+            .flat_map(|s| s.synced_keys().iter().copied()),
+    )
+}
+
+/// A kinetic update tag from block entity data `nbt`, for clients whose copies hold at most the
+/// keys of `before` (bits in [`synced_key_names`]' order): each synced key `nbt` holds, and
+/// [`absent`] for one of `before` it doesn't, so a client's merged copy loses it. A key no tag
+/// carried before is left out: no copy holds it. Keys past the 128th always go, held or `absent`.
+/// Also the keys sent with a value from now on.
+fn compact_update_tag(nbt: &Compound, before: u128) -> (Compound, u128) {
+    let mut now = before;
+    let mut shown = Compound::new();
+    for (i, k) in synced_key_names().enumerate() {
+        let bit = u32::try_from(i)
+            .ok()
+            .and_then(|i| 1u128.checked_shl(i))
+            .unwrap_or(0);
+        match nbt.get(&k.into()) {
+            Some(v) if !matches!(v, Tag::LongArray(a) if a.is_empty()) => {
+                shown.insert(k.into(), v.clone());
+                now |= bit;
+            }
+            _ if bit == 0 || before & bit != 0 => {
+                shown.insert(k.into(), absent());
+            }
+            _ => {}
+        }
+    }
+    (shown, now)
+}
+
+/// The probe's count of a kinetic update tag (`block_entity_update_tag`, for a chunk or an
+/// update packet): how many, their encoded bytes, and how many of their keys hold a value rather
+/// than [`absent`].
+fn count_update_tag(shown: &Compound) {
+    if !super::probe::on() {
+        return;
+    }
+    let bytes = Tag::Compound(shown.clone())
+        .to_network_bytes()
+        .map_or(0, |b| b.len());
+    let held = shown
+        .values()
+        .filter(|t| !matches!(t, Tag::LongArray(v) if v.is_empty()))
+        .count();
+    super::probe::count("kinetics.update_tag.msgs", 1);
+    super::probe::count("kinetics.update_tag.bytes", bytes as u64);
+    super::probe::count("kinetics.update_tag.keys", shown.len() as u64);
+    super::probe::count("kinetics.update_tag.held", held as u64);
+}
+
+/// A kinetic block entity's drawing: its turning parts, the speed controller's bracket and the
+/// value box, kept unless a subsystem animates the block this frame.
+fn submit(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    if event.draw.kept_drawn() {
+        // A kept drawing's live part (a belt's items): the turning parts are placed from what
+        // was kept, and what the other subsystems draw now is not kept.
+        super::kinetic_models::drawing(event.pos, false);
+        return;
+    }
+    let Some((block, info)) = super::client_state(host, event.state) else {
+        return;
+    };
+    let speeds = client_speeds(host, event.entity.nbt());
+    let text = host.block_state_string(event.state).unwrap_or_default();
+    let (_, own) = states::split(&text);
+    // Parts another subsystem draws itself (a gauge's dials, a flywheel's wheel) are left
+    // to it; a block another subsystem animates this frame is drawn again next frame, the
+    // rest kept turning on the animation clock until the block entity changes.
+    let systems = super::SUBSYSTEMS;
+    // Decided before anything is drawn: parts at rest go into a kept drawing as block-state
+    // geometry rather than as instances (`kinetic_models::instances`), here and in the parts
+    // the other subsystems draw after this one.
+    let kept = !systems
+        .iter()
+        .any(|s| s.animated(block, event.pos, event.entity));
+    super::kinetic_models::drawing(event.pos, kept);
+    let source = source_face(event.entity.nbt());
+    let flash = super::sources::stress::flash_color(event.pos);
+    for d in client::draws_from_source(block, &info, event.pos, speeds, source) {
+        if systems.iter().any(|s| s.draws_itself(block, &d)) {
+            continue;
+        }
+        match flash {
+            Some(color) => {
+                draw_turning_colored(host, event.draw, block, &own, &d, event.pos, color);
+            }
+            None => draw_turning(event.draw, block, &own, &d, event.pos),
+        }
+    }
+    // SpeedControllerRenderer: the bracket a block up, turned across the controller's axis.
+    if block == Block::RotationSpeedController
+        && matches!(event.entity.nbt().get(&BRACKET.into()), Some(Tag::Byte(1)))
+        && let Some(part) = states::partial("part_speed_controller_bracket")
+    {
+        let draw = &mut *event.draw;
+        draw.push();
+        draw.translate([0.0, 1.0, 0.0]);
+        if info.axis != Some(Axis::X) {
+            draw.rotate_about([0.0, 1.0, 0.0], 90.0, [0.5; 3]);
+        }
+        crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
+        draw.pop();
+    }
+    super::interaction::value_text::draw(host, event.pos, event.draw);
+    // A value box drawn just now (`value_text::animated`) is drawn again next frame.
+    let keep = kept && !super::interaction::value_text::animated(event.pos);
+    if keep {
+        event.draw.keep();
+    }
+    submit_log::submitted(keep);
+}
+
+/// `KUBACHE_SUBMIT_LOG=1` (with `CREATE_DEBUG_LOG`): every 5 seconds, how many kinetic block
+/// entities were submitted (`block_entity_submit`) and how many of them kept their drawing, per
+/// second. A drawing that stays kept is not submitted again, so a steady scene submits about as
+/// many as it draws every frame; a jump means kept drawings are being dropped (the frame's entity
+/// quad batch filled, or block-entity data changing). With it, the time each draw part spends
+/// in `block_entity_submit` by block ([`timed`]) and the items drawn ([`item_drawn`]), per second.
+pub(crate) mod submit_log {
+    use create_engine::Block;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    thread_local! {
+        /// Submits and keeps since `SINCE`.
+        static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// Calls and nanoseconds in `block_entity_submit` since `SINCE`, by draw part and block.
+        static TIMES: RefCell<HashMap<Timed, (u64, u128)>> = RefCell::new(HashMap::new());
+        /// Items drawn since `SINCE`: prepared, and through `draw.item`.
+        static ITEMS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    /// What [`timed`] adds time to: a draw part (or a span within one) and the block drawn.
+    type Timed = (&'static str, Option<Block>);
+
+    /// `f`, the draw part `part`'s `block_entity_submit`, timed against `block` (asked after it).
+    /// A span inside a part is timed with `block` giving `None`: its time is also its part's.
+    pub(crate) fn timed<R>(
+        part: &'static str,
+        block: impl FnOnce() -> Option<Block>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        if !on() {
+            return f();
+        }
+        let start = Instant::now();
+        let r = f();
+        let nanos = start.elapsed().as_nanos();
+        let key = (part, block());
+        TIMES.with_borrow_mut(|t| {
+            let e = t.entry(key).or_insert((0, 0));
+            e.0 += 1;
+            e.1 += nanos;
+        });
+        r
+    }
+
+    /// One item drawn on a belt, depot or ejector: `prepared` or through `draw.item`.
+    pub(crate) fn item_drawn(prepared: bool) {
+        if on() {
+            let (p, d) = ITEMS.get();
+            ITEMS.set(if prepared { (p + 1, d) } else { (p, d + 1) });
+        }
+    }
+
+    /// The timed parts' report: per second, the most costly first.
+    fn report(secs: f64) {
+        let mut rows: Vec<_> = TIMES.with_borrow_mut(|t| t.drain().collect());
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1.1));
+        let total: u128 = rows.iter().filter(|r| r.0.1.is_some()).map(|r| r.1.1).sum();
+        let (prepared, drawn) = ITEMS.get();
+        ITEMS.set((0, 0));
+        let mut line = format!(
+            "[create] submit time {:.0} us/s; items {:.0}/s prepared, {:.0}/s drawn;",
+            total as f64 / 1000.0 / secs,
+            prepared as f64 / secs,
+            drawn as f64 / secs
+        );
+        for ((part, block), (calls, nanos)) in rows.iter().take(16) {
+            line.push_str(&format!(
+                " {part}/{block:?} {:.0} us/s {:.0} calls/s {:.2} us;",
+                *nanos as f64 / 1000.0 / secs,
+                *calls as f64 / secs,
+                *nanos as f64 / 1000.0 / *calls as f64
+            ));
+        }
+        crate::create_log!("{line}");
+    }
+
+    fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("KUBACHE_SUBMIT_LOG").is_ok_and(|v| v == "1"))
+    }
+
+    /// One kinetic block entity submitted, its drawing kept or not.
+    pub(super) fn submitted(kept: bool) {
+        if !on() {
+            return;
+        }
+        let (s, k) = COUNTS.get();
+        COUNTS.set((s + 1, k + u64::from(kept)));
+        let now = Instant::now();
+        let Some(since) = SINCE.get() else {
+            SINCE.set(Some(now));
+            return;
+        };
+        let secs = now.duration_since(since).as_secs_f64();
+        if secs >= 5.0 {
+            let (s, k) = COUNTS.get();
+            crate::create_log!(
+                "[create] submits {:.0}/s, kept {:.0}/s",
+                s as f64 / secs,
+                k as f64 / secs
+            );
+            report(secs);
+            COUNTS.set((0, 0));
+            SINCE.set(Some(now));
+        }
+    }
+}
+
+/// What an update tag carries for a synced key (`Subsystem::synced_keys`) the block entity
+/// doesn't hold: a client merges each update tag into its copy (`block_entity_update_tag`), so a
+/// key left out would keep its last value there. No synced key holds an empty long array.
+pub fn absent() -> Tag {
+    Tag::LongArray(Vec::new())
+}
+
+/// Synced key `key` of a block entity's data as its clients should read it: None when the server
+/// took it away (`absent`).
+pub fn synced<'a>(nbt: &'a Compound, key: &str) -> Option<&'a Tag> {
+    nbt.get(&key.into())
+        .filter(|t| !matches!(t, Tag::LongArray(v) if v.is_empty()))
+}
+
+/// The unit vector of `axis`.
+pub fn axis_vector(axis: Axis) -> [f32; 3] {
+    match axis {
+        Axis::X => [1.0, 0.0, 0.0],
+        Axis::Y => [0.0, 1.0, 0.0],
+        Axis::Z => [0.0, 0.0, 1.0],
+    }
+}
+
+fn axis_name(axis: Axis) -> &'static str {
+    match axis {
+        Axis::X => "x",
+        Axis::Y => "y",
+        Axis::Z => "z",
+    }
+}
+
+pub fn dir_name(d: Dir) -> &'static str {
+    match d {
+        Dir::Down => "down",
+        Dir::Up => "up",
+        Dir::North => "north",
+        Dir::South => "south",
+        Dir::West => "west",
+        Dir::East => "east",
+    }
+}
+
+/// The block and properties whose model a part is: the block's own, Create's shaft, or one of
+/// the content's partial models (`create:part_*` blocks, never placed, one model per facing,
+/// named by [`kinetic_models::partial_of`](super::kinetic_models::partial_of)). Posed partials
+/// (belts, the mixer's pole and head) and the press head on its stroke are drawn by their own
+/// systems: None.
+fn model_block(
+    block: Block,
+    model: Model,
+) -> Option<(BlockKey, Option<(&'static str, &'static str)>)> {
+    match model {
+        Model::Own => Some((states::key(block), None)),
+        Model::Shaft(a) => Some((states::key(Block::Shaft), Some(("axis", axis_name(a))))),
+        model => {
+            let (name, facing) = super::kinetic_models::partial_of(model)?;
+            states::partial(name).map(|b| (b, Some(("facing", dir_name(facing)))))
+        }
+    }
+}
+
+/// The model of part `model` of `block` and the property it is drawn with (None: `block`'s
+/// own properties); None for parts drawn by their own systems.
+pub fn part_model(
+    block: Block,
+    model: Model,
+) -> Option<(BlockKey, Option<(&'static str, &'static str)>)> {
+    model_block(block, model)
+}
+
+/// Draws one turning part of `block` (whose state has the properties `own`): its model at
+/// rest, turning at its speed about its axis through the block's centre (`rpm * 0.3` degrees a
+/// tick), from its starting angle.
+pub fn draw_turning(
+    draw: &mut dyn BlockEntityDrawContext,
+    block: Block,
+    own: &[(&str, &str)],
+    d: &Draw,
+    pos: [i32; 3],
+) {
+    let Some((model, prop)) = model_block(block, d.model) else {
+        return;
+    };
+    // At rest in a kept drawing: block-state geometry (`kinetic_models::instances`) turned once
+    // to its angle, the angle `spin` gives it at no speed (`phase`), rather than under `spin`,
+    // which is sampled again every frame (bench P2).
+    if !super::kinetic_models::instances(d.rpm != 0.0, pos) {
+        draw.push();
+        draw.rotate_about(axis_vector(d.axis), d.phase, [0.5; 3]);
+        draw_part_block(draw, model, prop, own);
+        draw.pop();
+        return;
+    }
+    draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
+    let instanced = match d.model {
+        Model::Own => super::kinetic_models::draw_own(&mut *draw, block, d.axis),
+        model => super::kinetic_models::draw(&mut *draw, model),
+    };
+    if !instanced {
+        draw_part_block(draw, model, prop, own);
+    }
+    draw.still();
+}
+
+/// A turning part's block state `model`: with its one property `prop`, or the block's own
+/// properties `own`.
+fn draw_part_block(
+    draw: &mut dyn BlockEntityDrawContext,
+    model: BlockKey,
+    prop: Option<(&str, &str)>,
+    own: &[(&str, &str)],
+) {
+    match prop {
+        Some(p) => crate::glue::states::draw_block(&mut *draw, model, &[p]),
+        None => crate::glue::states::draw_block(&mut *draw, model, own),
+    };
+}
+
+/// [`draw_turning`] in the draw colour `color` (`SuperByteBuffer.color`), through the block
+/// state's model: `block` draws with its default tints only.
+fn draw_turning_colored(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    block: Block,
+    own: &[(&str, &str)],
+    d: &Draw,
+    pos: [i32; 3],
+    color: u32,
+) {
+    let Some((key, prop)) = model_block(block, d.model) else {
+        return;
+    };
+    let props: Vec<(&str, &str)> = prop.map_or_else(|| own.to_vec(), |p| vec![p]);
+    let model = host.block_state_default(key).and_then(|state| {
+        let state = super::trains::with_props(host, state, &props)?;
+        host.render_assets().block_state_model(state).ok()
+    });
+    let Some(model) = model else {
+        return draw_turning(draw, block, own, d, pos);
+    };
+    draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
+    let options = crate::platform::TerrainModelOptions::default().with_color(color);
+    if draw.terrain_model(model, options).is_err() {
+        crate::glue::states::draw_block(&mut *draw, key, &props);
+    }
+    draw.still();
+}
+
+#[cfg(test)]
+mod saved_state_tests {
+    #[test]
+    fn valve_pointer_nbt_round_trip_preserves_all_fields() {
+        let pointer = create_engine::fluids::Pointer {
+            value: 0.3,
+            target: 1.0,
+            speed: 0.1,
+        };
+        assert_eq!(
+            super::valve_pointer_from_nbt(&super::valve_pointer_to_nbt(pointer)),
+            pointer
+        );
+    }
+
+    #[test]
+    fn handle_use_nbt_roundtrip() {
+        let saved = create_engine::valve::SavedHandle {
+            in_use: 6,
+            backwards: true,
+            angle: -45,
+            total_use_ticks: 7,
+            start_angle: 0,
+            target_angle: -90,
+        };
+        assert_eq!(super::handle_from_nbt(&super::handle_to_nbt(saved)), saved);
+    }
+
+    use super::*;
+
+    /// A compact update tag carries the keys held and `absent` for those held before, nothing
+    /// else; a client merging the tags in turn reads every synced key as the full tags would
+    /// have left it, and a new viewer gets the held keys alone.
+    #[test]
+    fn compact_update_tags_leave_a_client_copy_as_full_ones_would() {
+        let speeds = Tag::List(vec![Tag::Float(16.0f32.to_bits()), Tag::Float(0)]);
+        let first = Compound::from([
+            (SPEEDS.into(), speeds.clone()),
+            (THEORY.into(), Tag::Float(2.0f32.to_bits())),
+        ]);
+        let second = Compound::from([(SPEEDS.into(), speeds.clone())]);
+        let (tag, held) = compact_update_tag(&first, 0);
+        assert_eq!(tag, first, "the held keys, no absent ones");
+        let (tag2, held2) = compact_update_tag(&second, held);
+        assert_eq!(
+            tag2,
+            Compound::from([(SPEEDS.into(), speeds.clone()), (THEORY.into(), absent())]),
+        );
+        assert_eq!(held2, held, "what was sent stays known");
+        // `ModBlockEntity::merge_update_tag`: each field of the tag replaces the copy's own.
+        let merge = |copy: &mut Compound, tag: &Compound| {
+            for (k, v) in tag {
+                copy.insert(k.clone(), v.clone());
+            }
+        };
+        let full = |nbt: &Compound| -> Compound {
+            synced_key_names()
+                .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
+                .collect()
+        };
+        let (mut compact_copy, mut full_copy) = (Compound::new(), Compound::new());
+        merge(&mut compact_copy, &tag);
+        merge(&mut compact_copy, &tag2);
+        merge(&mut full_copy, &full(&first));
+        merge(&mut full_copy, &full(&second));
+        for k in synced_key_names() {
+            assert_eq!(synced(&compact_copy, k), synced(&full_copy, k), "{k}");
+        }
+        // A new viewer's copy starts empty: the held keys are all it needs.
+        assert_eq!(compact_update_tag(&second, 0).0, second);
+        assert!(synced_key_names().count() <= 128, "every key has a bit");
+    }
+
+    #[test]
+    fn only_old_persisted_data_requests_legacy_migration() {
+        assert!(!loading_legacy_save(&Compound::new()));
+        let mut old = Compound::from([(
+            SPEEDS.into(),
+            Tag::List(vec![Tag::Float(16.0f32.to_bits()), Tag::Float(0)]),
+        )]);
+        assert!(loading_legacy_save(&old));
+        old.insert(SAVED_KINETICS.into(), Tag::Compound(Compound::new()));
+        assert!(!loading_legacy_save(&old));
+    }
+    #[test]
+    fn kinetic_block_entity_data_round_trips_all_server_fields() {
+        let saved = SavedKineticState {
+            speed: -32.0,
+            sequence: Some((
+                Context {
+                    distance: true,
+                    value: 90.0,
+                    run: 7,
+                },
+                2.5,
+            )),
+            source: Some([-17, 64, 18]),
+            network: Some(SavedNetwork {
+                id: create_engine::kinetics::network_id([-17, 64, 18]),
+                stress: 256.0,
+                capacity: 2048.0,
+                size: 3,
+                added_stress: 8.0,
+                added_capacity: 64.0,
+            }),
+            needs_speed_update: false,
+        };
+        assert_eq!(saved_from_nbt(&saved_to_nbt(saved)), Some(saved));
+        let stopped = SavedKineticState {
+            source: None,
+            network: None,
+            sequence: None,
+            speed: 0.0,
+            needs_speed_update: true,
+        };
+        assert_eq!(saved_from_nbt(&saved_to_nbt(stopped)), Some(stopped));
+        assert_eq!(saved_from_nbt(&Compound::new()), None);
+    }
+
+    fn float(v: f32) -> Tag {
+        Tag::Float(v.to_bits())
+    }
+
+    /// The `KineticState` main wrote at `e0d06a7b` for the part at `[x, 8, 0]` of a creative
+    /// motor at 32 rpm, a gearshift, a shaft, a clutch and a cogwheel placed east of it a tick
+    /// apart, 30 ticks after the last.
+    fn written_by_main(x: i32) -> Compound {
+        let mut part = Compound::from([
+            ("Speed".into(), float(32.0)),
+            ("NeedsSpeedUpdate".into(), Tag::Byte(0)),
+            (
+                "Network".into(),
+                Tag::Compound(Compound::from([
+                    ("Id".into(), Tag::Long(8)),
+                    ("Stress".into(), float(0.0)),
+                    ("Capacity".into(), float(524288.0)),
+                    ("Size".into(), Tag::Int(x + 1)),
+                    ("AddedStress".into(), float(0.0)),
+                    (
+                        "AddedCapacity".into(),
+                        float(if x == 0 { 16384.0 } else { 0.0 }),
+                    ),
+                ])),
+            ),
+        ]);
+        if x > 0 {
+            part.insert("Source".into(), Tag::IntArray(vec![x - 1, 8, 0]));
+            part.insert("SourcePort".into(), Tag::Byte(0));
+        }
+        Compound::from([("0".into(), Tag::Compound(part))])
+    }
+
+    fn line() -> create_engine::world::CreateWorld {
+        let names = [
+            ("create:creative_motor", vec![("facing", "east")]),
+            (
+                "create:gearshift",
+                vec![("axis", "x"), ("powered", "false")],
+            ),
+            ("create:shaft", vec![("axis", "x")]),
+            ("create:clutch", vec![("axis", "x"), ("powered", "false")]),
+            ("create:cogwheel", vec![("axis", "x")]),
+        ];
+        let mut w = create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        w.load_settings(0, [([0, 8, 0], 32)].into_iter());
+        w
+    }
+
+    fn load(w: &mut create_engine::world::CreateWorld, saves: &[Compound]) {
+        for (x, data) in saves.iter().enumerate() {
+            let pos = [x as i32, 8, 0];
+            w.block_loaded(0, pos, 10 + x as u32);
+            match saved_kinetics_from_nbt(data, pos) {
+                SavedKinetics::State(saved) => assert!(w.restore_kinetic_state(0, pos, saved)),
+                SavedKinetics::TwoParts => {
+                    w.dims[0].kinetics.loading_save_without_kinetic_state(pos);
+                    assert!(w.dims[0].kinetics.awaiting_legacy_load(pos));
+                }
+                SavedKinetics::Empty => panic!("{pos:?} saved nothing"),
+            }
+        }
+        w.column_loaded(0, 0, 0);
+        let mut events = Vec::new();
+        for _ in 0..80 {
+            w.tick(0, &mut events);
+        }
+    }
+
+    fn sources(w: &create_engine::world::CreateWorld) -> Vec<Option<[i32; 3]>> {
+        (0..5)
+            .map(|x| w.dims[0].kinetics.saved_state([x, 8, 0]).unwrap().source)
+            .collect()
+    }
+
+    #[test]
+    fn a_save_written_by_main_loads_and_turns() {
+        let saves: Vec<_> = (0..5).map(written_by_main).collect();
+        let mut w = line();
+        load(&mut w, &saves);
+        for x in 0..5 {
+            assert_eq!(w.speed(0, [x, 8, 0]), Some(32.0), "{x}");
+        }
+        assert_eq!(
+            sources(&w),
+            [
+                None,
+                Some([0, 8, 0]),
+                Some([1, 8, 0]),
+                Some([2, 8, 0]),
+                Some([3, 8, 0])
+            ]
+        );
+        let again = saved_kinetics_to_nbt(w.dims[0].kinetics.saved_state([2, 8, 0]).unwrap());
+        let Some(Tag::Compound(part)) = again.get(&"0".into()) else {
+            panic!("{again:?}");
+        };
+        assert!(!part.contains_key(&"SourcePort".into()));
+    }
+
+    #[test]
+    fn a_source_port_names_its_position_s_one_entity() {
+        let mut saves: Vec<_> = (0..5).map(written_by_main).collect();
+        if let Some(Tag::Compound(part)) = saves[2].get_mut(&"0".into()) {
+            part.insert("SourcePort".into(), Tag::Byte(1));
+        }
+        let SavedKinetics::State(saved) = saved_kinetics_from_nbt(&saves[2], [2, 8, 0]) else {
+            panic!();
+        };
+        assert_eq!(saved.source, Some([1, 8, 0]));
+        let mut w = line();
+        load(&mut w, &saves);
+        assert_eq!(w.speed(0, [4, 8, 0]), Some(32.0));
+        assert_eq!(sources(&w)[2], Some([1, 8, 0]));
+    }
+
+    #[test]
+    fn a_two_part_save_is_rebuilt_whole() {
+        let mut saves: Vec<_> = (0..5).map(written_by_main).collect();
+        let Some(Tag::Compound(first)) = saves[1].get(&"0".into()).cloned() else {
+            panic!();
+        };
+        let mut second = first.clone();
+        second.insert("Speed".into(), float(-16.0));
+        second.insert("Source".into(), Tag::IntArray(vec![1, 8, 0]));
+        second.insert(
+            "Network".into(),
+            Tag::Compound(Compound::from([
+                (
+                    "Id".into(),
+                    Tag::Long(create_engine::kinetics::network_id([9, 8, 0])),
+                ),
+                ("Stress".into(), float(0.0)),
+                ("Capacity".into(), float(262144.0)),
+                ("Size".into(), Tag::Int(4)),
+                ("AddedStress".into(), float(0.0)),
+                ("AddedCapacity".into(), float(0.0)),
+            ])),
+        );
+        saves[1].insert("1".into(), Tag::Compound(second));
+        assert_eq!(
+            saved_kinetics_from_nbt(&saves[1], [1, 8, 0]),
+            SavedKinetics::TwoParts
+        );
+        let mut own = written_by_main(3);
+        if let Some(Tag::Compound(part)) = own.get_mut(&"0".into()) {
+            part.insert("Source".into(), Tag::IntArray(vec![3, 8, 0]));
+            part.insert("SourcePort".into(), Tag::Byte(1));
+        }
+        assert_eq!(
+            saved_kinetics_from_nbt(&own, [3, 8, 0]),
+            SavedKinetics::TwoParts
+        );
+        let mut w = line();
+        load(&mut w, &saves);
+        for x in 0..5 {
+            assert_eq!(w.speed(0, [x, 8, 0]), Some(32.0), "{x}");
+        }
+        assert!(!w.dims[0].kinetics.awaiting_legacy_load([1, 8, 0]));
+        assert_eq!(sources(&w)[1], Some([0, 8, 0]));
+        let network = |x| {
+            w.dims[0]
+                .kinetics
+                .saved_state([x, 8, 0])
+                .unwrap()
+                .network
+                .unwrap()
+                .id
+        };
+        assert!((0..5).all(|x| network(x) == network(0)));
+    }
+
+    fn nan() -> Tag {
+        float(f32::NAN)
+    }
+
+    fn state_with_network(speed: f32) -> SavedKineticState {
+        SavedKineticState {
+            speed,
+            source: None,
+            network: Some(SavedNetwork {
+                id: 1,
+                stress: 2.0,
+                capacity: 3.0,
+                size: 1,
+                added_stress: 0.0,
+                added_capacity: 0.0,
+            }),
+            sequence: None,
+            needs_speed_update: false,
+        }
+    }
+
+    #[test]
+    fn damaged_floats_read_as_zero() {
+        let damaged = Tag::List(vec![nan(), float(f32::INFINITY)]);
+        let speeds = Compound::from([(SPEEDS.into(), damaged)]);
+        assert_eq!(speeds_of(&speeds), [0.0; 2]);
+        let good = Compound::from([(SPEEDS.into(), Tag::List(vec![float(8.0), float(-4.0)]))]);
+        assert_eq!(speeds_of(&good), [8.0, -4.0]);
+        assert_eq!(displayed_speeds(&good, true), [0.0, 0.0]);
+        assert_eq!(displayed_speeds(&good, false), [8.0, -4.0]);
+
+        let pointer = Compound::from([
+            ("Value".into(), nan()),
+            ("Target".into(), float(1.0)),
+            ("Speed".into(), float(f32::NEG_INFINITY)),
+        ]);
+        assert_eq!(
+            valve_pointer_from_nbt(&pointer),
+            create_engine::fluids::Pointer {
+                value: 0.0,
+                target: 1.0,
+                speed: 0.0,
+            }
+        );
+
+        let mut data = saved_to_nbt(state_with_network(4.0));
+        data.insert("Speed".into(), nan());
+        if let Some(Tag::Compound(network)) = data.get_mut(&"Network".into()) {
+            network.insert("Stress".into(), float(f32::INFINITY));
+        }
+        let saved = saved_from_nbt(&data).unwrap();
+        assert_eq!(saved.speed, 0.0);
+        let network = saved.network.unwrap();
+        assert_eq!((network.stress, network.capacity), (0.0, 3.0));
+
+        let engine = Compound::from([
+            ("Direction".into(), Tag::Int(-1)),
+            ("EnginePower".into(), nan()),
+        ]);
+        let steam = engine_from_nbt(&engine);
+        assert_eq!((steam.direction, steam.efficiency), (-1, 0.0));
+    }
+
+    #[test]
+    fn a_run_count_past_u32_drops_the_sequence() {
+        let saved = SavedKineticState {
+            sequence: Some((
+                Context {
+                    distance: false,
+                    value: 1.0,
+                    run: 5,
+                },
+                2.0,
+            )),
+            ..state_with_network(1.0)
+        };
+        let with_run = |run: i64| {
+            let mut data = saved_to_nbt(saved);
+            if let Some(Tag::Compound(sequence)) = data.get_mut(&"Sequence".into()) {
+                sequence.insert("Run".into(), Tag::Long(run));
+            }
+            saved_from_nbt(&data).unwrap().sequence
+        };
+        assert_eq!(with_run(5).map(|(c, _)| c.run), Some(5));
+        assert_eq!(
+            with_run(i64::from(u32::MAX)).map(|(c, _)| c.run),
+            Some(u32::MAX)
+        );
+        assert_eq!(with_run(i64::from(u32::MAX) + 1), None);
+        assert_eq!(with_run(-1), None);
+    }
+
+    #[test]
+    fn a_source_face_is_a_face_or_none() {
+        let face = |n: i32| source_face(&Compound::from([(SOURCE_FACE.into(), Tag::Int(n))]));
+        assert_eq!(face(-1), None);
+        assert_eq!(face(i32::MIN), None);
+        assert_eq!(face(0), Some(Dir::ALL[0]));
+        assert_eq!(face(6), None);
+        assert_eq!(source_face(&Compound::new()), None);
+    }
+
+    #[test]
+    fn a_powered_shaft_direction_must_fit_an_i8() {
+        let engine = |v: i32| Compound::from([("Direction".into(), Tag::Int(v))]);
+        assert_eq!(engine_from_nbt(&engine(-1)).direction, -1);
+        assert_eq!(
+            engine_from_nbt(&engine(i32::from(i8::MAX) + 1)).direction,
+            1
+        );
+        assert_eq!(engine_from_nbt(&engine(i32::MIN)).direction, 1);
+    }
+
+    #[test]
+    fn a_belt_segment_needs_its_index_inside_its_length() {
+        let belt = |index: i32, length: i32| {
+            belt_segment_from_nbt(&Compound::from([
+                ("Controller".into(), Tag::IntArray(vec![1, 2, 3])),
+                ("Index".into(), Tag::Int(index)),
+                ("Length".into(), Tag::Int(length)),
+            ]))
+        };
+        let segment = belt(1, 4).unwrap();
+        assert_eq!(
+            (segment.controller, segment.index, segment.length),
+            ([1, 2, 3], 1, 4)
+        );
+        assert_eq!(belt(-1, 4), None);
+        assert_eq!(belt(4, 4), None);
+        assert_eq!(belt(0, -2), None);
+        assert_eq!(belt(0, 0), None);
+        let short = Compound::from([
+            ("Controller".into(), Tag::IntArray(vec![1, 2])),
+            ("Index".into(), Tag::Int(0)),
+            ("Length".into(), Tag::Int(2)),
+        ]);
+        assert_eq!(belt_segment_from_nbt(&short), None);
+    }
+
+    #[test]
+    fn legacy_motors_with_stray_numbers_are_not_read() {
+        let data = |v: Vec<i32>| Compound::from([("motors".into(), Tag::IntArray(v))]);
+        assert_eq!(
+            settings_from_nbt(&data(vec![1, 2, 3, 32, 4, 5, 6, -64])),
+            [([1, 2, 3], 32), ([4, 5, 6], -64)]
+        );
+        assert!(settings_from_nbt(&data(vec![1, 2, 3, 32, 4])).is_empty());
+        assert!(settings_from_nbt(&data(vec![1, 2, 3])).is_empty());
+        assert!(settings_from_nbt(&data(Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn a_closed_world_forgets_its_freeze_and_its_brackets() {
+        FROZEN_SHOWN.with_borrow_mut(|f| f.push(true));
+        BRACKETS.with_borrow_mut(|b| b.push((0, [0, 64, 0])));
+        forget_freeze();
+        assert!(FROZEN_SHOWN.with_borrow(Vec::is_empty));
+        assert!(BRACKETS.with_borrow(Vec::is_empty));
+    }
+}
+
+#[cfg(test)]
+mod client_ticking_tests {
+    use super::CLIENT_TICKING;
+    use create_engine::Block;
+    use create_engine::world::keeps_state;
+
+    /// A listed block the type does not accept would never reach a Part's client tick anyway.
+    #[test]
+    fn client_ticking_blocks_belong_to_the_type() {
+        for &block in CLIENT_TICKING {
+            assert!(keeps_state(block), "{block:?} has no kept block entity");
+        }
+    }
+
+    /// Plain power transmission never ticks on the client: that is the point of the list.
+    #[test]
+    fn shafts_and_cogwheels_do_not_tick_on_the_client() {
+        for block in [
+            Block::Shaft,
+            Block::Cogwheel,
+            Block::LargeCogwheel,
+            Block::Gearbox,
+            Block::EncasedChainDrive,
+        ] {
+            assert!(!CLIENT_TICKING.contains(&block), "{block:?}");
+        }
+    }
+}

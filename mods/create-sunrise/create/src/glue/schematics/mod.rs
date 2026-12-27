@@ -1,0 +1,3247 @@
+//! Create's schematics (`content/schematics`): the schematic and quill's save, the schematic
+//! table's upload, a schematic deployed, and the schematicannon printing it. Rules are the
+//! engine's (`create_engine::schematic`, `create_engine::schematicannon`); files, stacks and items
+//! go through `body`.
+//!
+//! Cannons are typed state here, ticked only when one needs it (`Cannon::next_wake`); a
+//! schematic is parsed and its palette resolved to block states once per load; NBT only at a
+//! chunk's save. The cannon and the table are block entity types of their own whose five slots
+//! are a hopper's menu (Create gives them no item handler, so no face reaches them); the
+//! cannon's barrel is drawn from where it aims, kept in its block entity's data (`Aim`).
+//!
+//! Players work them as in Create: the quill's corners, outline and prompt (`quill`), the held
+//! schematic's tools, their selection overlay and its place kept in sync with the server
+//! (`tools`, `transform`), its edit screen (`deploy`), and the table's and the cannon's screens
+//! (`screens`); the `create_debug` commands remain for scripted tests.
+//!
+//! The engine numbers block states as `u32`s; the API's `BlockState` is a key and an ordinal, so
+//! the states a cannon meets are numbered here as it meets them (`intern`).
+//!
+//! The cannon prints as Create's does: belts with their connector from the end that lays them
+//! (`launchBelt`, each segment cased as the schematic's belt block entity's `Casing`), the
+//! second half of doors, tall plants and beds (`setPlacedBy`), and the schematic's entities
+//! last (`launchEntity`: item frames and armor stands with what they hold and wear; super glue
+//! as a glue area of the world's own, wearing down a super glue item: `ItemUseType.DAMAGE`); a
+//! book or a clipboard in its book slot becomes the print's material checklist
+//! (`tickPaperPrinter`).
+//! A printed block merges the schematic's block entity data into the placed block entity
+//! (`prepareBlockEntityData`: blocks tagged `create:safe_nbt`, such as signs, banners, placards
+//! and links, and copycats; not a chest's items). Then `setPlacedBy` runs with the launched stack
+//! but no player.
+//!
+//! Table and instant uploads keep the player's latest schematics in the mod's game data folder
+//! (`ServerSchematicLoader`, `maxSchematics`).
+//!
+//! Schematic palette entries use the state's redstone conduction. Where it needs a block entity
+//! at the schematic position (e.g. shulker boxes), the SDK cannot answer without a placed cell;
+//! those entries still use the full collision cube approximation.
+
+pub mod body;
+mod deploy;
+mod quill;
+pub(crate) use quill::face_of;
+mod renderer;
+mod saved_data;
+mod screens;
+mod tools;
+mod transform;
+
+/// Drop resolved schematic preview `ModelRef`s on client resource reload.
+pub(crate) fn forget_models() {
+    tools::forget_models();
+}
+
+use super::packages::{self, block_of, debug_verb, feedback, ints, text};
+use super::persist;
+use super::server::ServerLevel;
+use super::states;
+use super::subsystem::Subsystem;
+use super::world::level_index;
+use super::{finite_f32, finite_f64};
+use crate::glue::names::Named as _;
+use crate::glue::owned::LevelLists as _;
+use crate::glue::owned::OwnedInventory as _;
+use crate::glue::subsystem::CommandCall;
+use crate::platform::{
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey,
+    BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockShapeKind, BlockState, BlockUpdateFlags,
+    ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction,
+    EntityRef, Flow, Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource,
+    ItemStack, LevelRef, MenuPart, MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef,
+    Registrar, RegistrationContext, ServerHost, SoundSource, Tag,
+};
+use create_engine::Block;
+use create_engine::pos::{checked_add, saturating_add};
+use create_engine::schematic::{
+    self as sch, Class, Mirror, Need, PaletteState, Rotation, SchematicData, Structure,
+};
+use create_engine::schematicannon::{
+    self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Loaded, Options, Printer,
+    Requirement, Spot,
+};
+use saved_data::Access;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
+
+const KEY: &str = "create_schematics";
+/// The column list an older version kept and the block entity key its entries are now.
+const SAVED: [(&str, &str); 1] = [("cannons", "Schematicannon")];
+const SCHEMATIC: &str = "create:schematic";
+const EMPTY_SCHEMATIC: &str = "create:empty_schematic";
+pub(crate) const QUILL: &str = "create:schematic_and_quill";
+const GUNPOWDER: &str = "minecraft:gunpowder";
+/// `SchematicannonInventory`: schematic in, schematic out, book in, book out, gunpowder.
+const CANNON_SLOTS: usize = 5;
+const CANNON_MENU: &str = "create:schematicannon";
+const TABLE_MENU: &str = "create:schematic_table";
+/// The key in a cannon's block entity data under which clients find where its barrel aims:
+/// `[has a target, x, y, z, resting yaw's bits]`.
+const AIM: &str = "Aim";
+
+/// `Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE`, as `placeSchematicBlock` sets a block.
+fn place_flags() -> BlockUpdateFlags {
+    BlockUpdateFlags::CLIENTS | BlockUpdateFlags::KNOWN_SHAPE
+}
+
+/// A level's cannons and when each wants its next tick.
+#[derive(Default)]
+struct Dim {
+    cannons: HashMap<[i32; 3], Cannon>,
+    wakes: BTreeSet<(u64, [i32; 3])>,
+    wake_of: HashMap<[i32; 3], u64>,
+    /// The aim last given to clients.
+    sent: HashMap<[i32; 3], Option<[i32; 3]>>,
+    /// What the cannon's screen was last given (its menu data slots).
+    sent_data: HashMap<[i32; 3], Vec<i32>>,
+}
+
+impl Dim {
+    fn wake(&mut self, pos: [i32; 3], at: u64) {
+        if let Some(old) = self.wake_of.get(&pos).copied() {
+            if old <= at {
+                return;
+            }
+            self.wakes.remove(&(old, pos));
+        }
+        self.wakes.insert((at, pos));
+        self.wake_of.insert(pos, at);
+    }
+    fn unwake(&mut self, pos: [i32; 3]) {
+        if let Some(old) = self.wake_of.remove(&pos) {
+            self.wakes.remove(&(old, pos));
+        }
+    }
+}
+
+/// Something that happened to a cannon outside its tick, handled at its level's tick.
+enum Event {
+    /// A cannon placed (true) or removed (false) at a position.
+    Changed(usize, [i32; 3], bool),
+    /// Placed from an item by a player looking at this yaw (`setPlacedBy`).
+    Placed(usize, [i32; 3], f32),
+    /// Its slots (true) or neighbours changed.
+    Wake(usize, [i32; 3], bool),
+}
+
+impl Event {
+    fn dim(&self) -> usize {
+        match self {
+            Event::Changed(d, ..) | Event::Placed(d, ..) | Event::Wake(d, ..) => *d,
+        }
+    }
+}
+
+/// The states a cannon met, numbered from 1, both ways.
+#[derive(Default)]
+struct Interned {
+    states: Vec<BlockState>,
+    ids: HashMap<BlockState, u32>,
+}
+
+thread_local! {
+    static CANNONS: RefCell<Option<Vec<Dim>>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static INTERNED: RefCell<Interned> = RefCell::new(Interned::default());
+    /// A cannon's own slot writes while it ticks (or the table's upload) are not a change from
+    /// outside (`contents_changed` fires inside them).
+    static OWN_WRITE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The cannon's and the table's block entity types, and the barrel's two partial models.
+static KINDS: OnceLock<(BlockEntityTypeKey, BlockEntityTypeKey)> = OnceLock::new();
+static BARREL: OnceLock<(BlockKey, BlockKey)> = OnceLock::new();
+
+fn with<R>(dim: usize, f: impl FnOnce(&mut Dim) -> R) -> R {
+    CANNONS.with_borrow_mut(|c| {
+        let levels = c.get_or_insert_with(Vec::new);
+        if levels.len() <= dim {
+            levels.resize_with(dim + 1, Dim::default);
+        }
+        f(&mut levels[dim])
+    })
+}
+
+fn present() -> bool {
+    CANNONS.with_borrow(Option::is_some)
+}
+
+/// The engine's number for `state`.
+fn intern(state: BlockState) -> u32 {
+    INTERNED.with_borrow_mut(|t| {
+        if let Some(&id) = t.ids.get(&state) {
+            return id;
+        }
+        t.states.push(state);
+        let id = t.states.len() as u32;
+        t.ids.insert(state, id);
+        id
+    })
+}
+
+/// The state the engine's number `id` is.
+fn interned(id: u32) -> Option<BlockState> {
+    let i = id.checked_sub(1)? as usize;
+    INTERNED.with_borrow(|t| t.states.get(i).copied())
+}
+
+fn now(lv: &ServerLevel<'_>) -> u64 {
+    lv.game_time().max(0) as u64
+}
+
+/// Where a cannon's clients find its barrel aimed: `[has a target, x, y, z, resting yaw's bits]`
+/// (`AIM`), else no target and a yaw of 0.
+fn decode_aim(a: &[i32]) -> (Option<[i32; 3]>, f32) {
+    match a {
+        [has, x, y, z, yaw] => (
+            (*has != 0).then_some([*x, *y, *z]),
+            crate::glue::f32_from_int_bits(*yaw),
+        ),
+        _ => (None, 0.0),
+    }
+}
+
+/// A cannon from its saved numbers (`Nums`: fuel, replace mode, skip missing, replace block
+/// entities, blocks placed, blocks to place, resting yaw's bits). Counts are never negative.
+fn cannon_from_nums(pos: [i32; 3], n: &[i32]) -> Cannon {
+    let num = |i: usize| n.get(i).copied().unwrap_or(0);
+    let mut cannon = Cannon::new(
+        pos,
+        Options {
+            replace_mode: num(1).clamp(0, 3) as u8,
+            skip_missing: num(2) != 0,
+            replace_block_entities: num(3) != 0,
+        },
+    );
+    cannon.fuel = num(0).max(0);
+    cannon.blocks_placed = num(4).max(0);
+    cannon.blocks_to_place = num(5).max(0);
+    cannon.default_yaw = crate::glue::f32_from_int_bits(num(6));
+    cannon
+}
+
+/// The ticks a block in flight has left at `now`, as saved: not past `i32`'s range.
+fn ticks_left(land_at: u64, now: u64) -> i32 {
+    i32::try_from(land_at.saturating_sub(now.saturating_add(1))).unwrap_or(i32::MAX)
+}
+
+/// When a block saved with `left` ticks to go lands, loaded at `now`: never before the next
+/// tick, and never past `u64`'s range.
+fn lands_at(now: u64, left: i32) -> u64 {
+    let left = u64::try_from(left.max(0)).unwrap_or(0);
+    now.saturating_add(left).saturating_add(1)
+}
+
+/// An upload asked for: level, player, table, file.
+type Upload = (usize, String, [i32; 3], body::TableFile);
+
+thread_local! {
+    /// Uploads asked for by tables' buttons: level, player, table, file.
+    static UPLOADS: RefCell<Vec<Upload>> = const { RefCell::new(Vec::new()) };
+    /// Whether the table's screen drew this frame: the wheel then chooses its schematic.
+    static TABLE_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub struct Schematics;
+
+impl Subsystem for Schematics {
+    fn client_message(
+        &self,
+        host: &mut dyn ServerHost,
+        player: PlayerRef,
+        channel: &str,
+        data: &[u8],
+    ) -> bool {
+        if channel != quill::CHANNEL {
+            return false;
+        }
+        quill::client_message(host, player, data);
+        true
+    }
+
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
+        quill::tick(host);
+        deploy::tick(host);
+        tools::tick(host);
+    }
+
+    fn client_reset(&self) {
+        quill::reset();
+        deploy::reset();
+        tools::reset();
+        screens::reset();
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        if quill::interaction_key(host, event) == Flow::Cancel
+            || deploy::interaction_key(host, event) == Flow::Cancel
+        {
+            return Flow::Cancel;
+        }
+        tools::interaction_key(host, event)
+    }
+
+    fn input_key(
+        &self,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InputKeyEvent<'_>,
+    ) {
+        tools::input_key(host, event);
+    }
+
+    fn render_gui_post(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
+    ) {
+        tools::render_gui_post(host, event);
+    }
+
+    fn mouse_scrolling(
+        &self,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::MouseScrollingEvent,
+    ) -> Flow {
+        if quill::mouse_scrolling(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        tools::mouse_scrolling(host, event)
+    }
+
+    fn submit_custom_geometry(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+    ) {
+        tools::submit_custom_geometry(host, event);
+    }
+
+    fn prepare_render_buffers(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+    ) {
+        quill::prepare_render_buffers(host, event);
+        tools::prepare_render_buffers(event);
+    }
+
+    fn screen_render_post(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
+    ) {
+        quill::screen_render_post(host, event);
+        deploy::screen_render_post(host, event);
+    }
+
+    fn screen_mouse_pressed(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        if quill::screen_mouse_pressed(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        deploy::screen_mouse_pressed(host, event)
+    }
+
+    fn screen_mouse_scrolled(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        if TABLE_OPEN.get() && event.scroll[1] != 0.0 && host.mod_screen().is_none() {
+            screens::scroll_table(host, event.scroll[1] > 0.0);
+            return Flow::Cancel;
+        }
+        deploy::screen_mouse_scrolled(host, event)
+    }
+
+    fn screen_key_pressed(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        if quill::screen_key_pressed(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        deploy::screen_key_pressed(host, event)
+    }
+
+    fn screen_char_typed(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        if quill::screen_char_typed(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        deploy::screen_char_typed(host, event)
+    }
+
+    fn screen_closing(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
+        TABLE_OPEN.set(false);
+        quill::screen_closing(host, event);
+        deploy::screen_closing(host, event);
+    }
+
+    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        tools::register(r);
+        let cannon = r
+            .block_entity_type("create:schematicannon")
+            .blocks(&["create:schematicannon"])
+            .build();
+        let table = r
+            .block_entity_type("create:schematic_table")
+            .blocks(&["create:schematic_table"])
+            .build();
+        super::entity_data::attach(r, &cannon);
+        super::entity_data::attach(r, &table);
+        let _ = KINDS.set((cannon, table));
+        // Their slots: Create gives them no item handler, so no face reaches them; their menus
+        // have a hopper's five slots (the table's screen shows its two).
+        for (b, menu) in [
+            (Block::Schematicannon, CANNON_MENU),
+            (Block::SchematicTable, TABLE_MENU),
+        ] {
+            r.block_container(
+                &states::key(b),
+                ModContainer {
+                    insert_rules: Vec::new(),
+                    slots: CANNON_SLOTS,
+                    faces: std::array::from_fn(|_| Vec::new()),
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    menu: Some(menu.into()),
+                },
+            );
+            r.menu_part(menu, SchematicMenus);
+        }
+        for (menu, factory) in [
+            (
+                CANNON_MENU,
+                Arc::new(cannon_screen) as Arc<dyn crate::platform::MenuScreenFactory>,
+            ),
+            (TABLE_MENU, Arc::new(table_screen)),
+        ] {
+            if let Err(e) = r.register_menu_screen(menu, factory) {
+                crate::create_log!("[create] the {menu} screen was refused: {e}");
+            }
+        }
+        for kind in [cannon, table] {
+            if let Err(e) = r.block_entity_part(&kind, SchematicEntity) {
+                crate::create_log!(
+                    "[create] the schematic block entities' part was refused: {e:?}"
+                );
+            }
+        }
+        r.block_part(states::key(Block::Schematicannon), CannonBlock);
+        let key = r.item_key("create:schematicannon");
+        r.item_part(key, CannonItem);
+        let _ = BARREL.set((
+            r.block_key("create:part_schematicannon_connector"),
+            r.block_key("create:part_schematicannon_pipe"),
+        ));
+    }
+
+    fn world_closed(&self) {
+        CANNONS.with_borrow_mut(|c| *c = None);
+        EVENTS.with_borrow_mut(Vec::clear);
+        INTERNED.with_borrow_mut(|t| *t = Interned::default());
+        UPLOADS.with_borrow_mut(Vec::clear);
+    }
+
+    /// A cannon placed or gone.
+    fn block_changed(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        old: u32,
+        new: u32,
+        _: crate::platform::BlockUpdateFlags,
+    ) {
+        let (was, is) = (
+            block_of(old) == Some(Block::Schematicannon),
+            block_of(new) == Some(Block::Schematicannon),
+        );
+        if was != is {
+            EVENTS.with_borrow_mut(|e| e.push(Event::Changed(dim, pos, is)));
+        }
+    }
+
+    /// A cannon looks round again (`neighbourCheckCooldown`).
+    fn neighbor_changed(&self, dim: usize, pos: [i32; 3], state: u32) {
+        if block_of(state) == Some(Block::Schematicannon) {
+            EVENTS.with_borrow_mut(|e| e.push(Event::Wake(dim, pos, false)));
+        }
+    }
+
+    fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        level_tick(lv);
+    }
+
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+        if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
+            chunk_load(lv, own);
+        }
+    }
+
+    /// `SchematicannonBlockEntity.write` of column `chunk`.
+    fn save_entities(
+        &self,
+        lv: &ServerLevel<'_>,
+        chunk: [i32; 2],
+        out: &mut super::entity_data::Entities,
+    ) {
+        let mut data = Compound::new();
+        column_data(lv, chunk, &mut data);
+        if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
+            super::entity_data::split(own, "Pos", &SAVED, out);
+        }
+    }
+
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        if block != Block::Schematicannon {
+            return;
+        }
+        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+        if !own.is_empty() {
+            chunk_load(lv, &own);
+        }
+    }
+
+    fn saved_keys(&self, block: Block) -> &'static [&'static str] {
+        if block == Block::Schematicannon {
+            &[SAVED[0].1]
+        } else {
+            &[]
+        }
+    }
+
+    /// A column left a level: its cannons are forgotten (kept in its save).
+    fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
+        if !present() {
+            return;
+        }
+        let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
+        with(dim, |d| {
+            let gone: Vec<[i32; 3]> = d.cannons.keys().filter(|p| inside(p)).copied().collect();
+            for p in gone {
+                d.cannons.remove(&p);
+                d.unwake(p);
+                d.sent.remove(&p);
+                d.sent_data.remove(&p);
+            }
+        });
+    }
+
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
+        for usage in [
+            // The schematic and quill's two corners and its prompt (`instant`: the creative
+            // convert button).
+            "create_debug schematic save <from:block_pos> <to:block_pos> <name:word> [instant:word]",
+            // The schematic table's upload of a file from `schematics/`.
+            "create_debug schematic upload <pos:block_pos> <name:word>",
+            // The held schematic deployed (`SchematicHandler` deploy and its tools).
+            "create_debug schematic deploy <name:word> <anchor:block_pos> [rotation:word] [mirror:word]",
+            // A cannon's state and its screen's options.
+            "create_debug schematicannon <pos:block_pos> [option:text]",
+        ] {
+            commands.push(Command::op(usage, 2));
+        }
+    }
+
+    fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut CommandCall<'_>) -> Flow {
+        let Some(verb) = debug_verb(event, &["schematic", "schematicannon"]) else {
+            return Flow::Continue;
+        };
+        let player = packages::command_player(event.source);
+        let Some(dimension) = event.command.dimension.id(&*host).map(str::to_owned) else {
+            return Flow::Cancel;
+        };
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return Flow::Cancel;
+        };
+        let cmd = event.command;
+        let pos = |name: &str| match cmd.argument(name) {
+            Some(CommandArgumentValue::BlockPos(p)) => Some(*p),
+            _ => None,
+        };
+        let word = |name: &str| match cmd.argument(name) {
+            Some(CommandArgumentValue::String(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let name = player
+            .and_then(|p| p.name(&*lv.host).map(str::to_owned))
+            .unwrap_or_default();
+        let lines = match (verb, cmd.literals.get(2).map(String::as_str)) {
+            ("schematicannon", _) => match pos("pos") {
+                Some(p) => {
+                    let option = word("option").unwrap_or_default();
+                    let words: Vec<&str> = option.split_whitespace().collect();
+                    vec![cannon_command(&mut lv, p, &words)]
+                }
+                None => vec!["usage: create_debug schematicannon <x y z> [option]".into()],
+            },
+            (_, Some("save")) => match (pos("from"), pos("to"), word("name")) {
+                (Some(a), Some(b), Some(file)) => debug_save(
+                    &mut lv,
+                    player,
+                    a,
+                    b,
+                    &file,
+                    word("instant").as_deref() == Some("instant"),
+                ),
+                _ => vec![
+                    "usage: create_debug schematic save <x y z> <x y z> <name> [instant]".into(),
+                ],
+            },
+            (_, Some("upload")) => match (pos("pos"), word("name")) {
+                (Some(p), Some(file)) => {
+                    upload(&mut lv, &name, p, body::TableFile::Local(nbt_file(&file)))
+                }
+                _ => vec!["usage: create_debug schematic upload <x y z> <name>".into()],
+            },
+            (_, Some("deploy")) => match (word("name"), pos("anchor")) {
+                (Some(file), Some(anchor)) => vec![deploy(
+                    &mut lv,
+                    player,
+                    &nbt_file(&file),
+                    anchor,
+                    word("rotation").as_deref(),
+                    word("mirror").as_deref(),
+                )],
+                _ => vec![
+                    "usage: create_debug schematic deploy <name> <x y z> [rotation] [mirror]"
+                        .into(),
+                ],
+            },
+            _ => vec!["usage: create_debug schematic save|upload|deploy ...".into()],
+        };
+        for l in lines {
+            feedback(lv.host, l);
+        }
+        Flow::Cancel
+    }
+}
+
+/// An inventory a cannon takes from (`attachedInventories`): any block's `ITEMS` through the
+/// face toward the cannon.
+type Items = crate::platform::Capability<dyn crate::platform::ResourceHandler<ItemResource>>;
+
+/// What a cannon reaches of the game while it ticks.
+struct World<'a, 'l> {
+    access: Access,
+    lv: &'a mut ServerLevel<'l>,
+    pos: [i32; 3],
+    found: Option<Found>,
+}
+
+/// The inventories beside a cannon and whether one is a creative crate.
+type Found = (Vec<Items>, bool);
+
+/// `findInventories`, once per tick, kept in `slot`.
+fn inventories<'f>(
+    slot: &'f mut Option<Found>,
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> &'f Found {
+    slot.get_or_insert_with(|| {
+        let mut invs = Vec::new();
+        let mut seen_vaults: Vec<[i32; 3]> = Vec::new();
+        let mut creative = false;
+        for (o, face) in SIDES {
+            let at = saturating_add(pos, o);
+            if !loaded_at(lv, at) {
+                continue;
+            }
+            let block = block_of(lv.block(at));
+            if block == Some(Block::CreativeCrate) {
+                creative = true;
+            }
+            // A vault reached from two sides is one inventory.
+            if block == Some(Block::ItemVault) {
+                let dim = lv.dim;
+                let first = super::world::with_world(|w| w.dims[dim].vaults.inventory(at))
+                    .flatten()
+                    .and_then(|parts| parts.iter().min().copied())
+                    .unwrap_or(at);
+                if seen_vaults.contains(&first) {
+                    continue;
+                }
+                seen_vaults.push(first);
+            }
+            if let Some(items) = lv.level.capability(&mut *lv.host, &ITEMS, at, Some(face)) {
+                invs.push(items);
+            }
+        }
+        (invs, creative)
+    })
+}
+
+/// Whether `pos` is inside the world and its column is loaded.
+fn loaded_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.level.in_world_bounds(&*lv.host, pos) == Some(true) && lv.is_loaded(pos)
+}
+
+/// `Iterate.directions`: down, up, north, south, west, east; each the face toward the cannon.
+const SIDES: [([i32; 3], Direction); 6] = [
+    ([0, -1, 0], Direction::Up),
+    ([0, 1, 0], Direction::Down),
+    ([0, 0, -1], Direction::South),
+    ([0, 0, 1], Direction::North),
+    ([-1, 0, 0], Direction::East),
+    ([1, 0, 0], Direction::West),
+];
+
+/// The cannon's or table's block entity.
+fn entity(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockEntityRef> {
+    lv.host.block_entity(lv.level, pos)
+}
+
+/// The five slots of the block entity at `pos`.
+fn slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
+    let be = entity(lv, pos);
+    (0..CANNON_SLOTS as u32)
+        .map(|i| be.and_then(|be| be.item_slot(&*lv.host, i).ok().flatten()))
+        .collect()
+}
+
+/// `ServerLevel::set_slots` as the cannon's or the table's own write (`OWN_WRITE`).
+fn write_own(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    writes: &[(usize, Option<ItemStack>)],
+) -> bool {
+    OWN_WRITE.set(true);
+    let committed = lv.set_slots(pos, writes);
+    OWN_WRITE.set(false);
+    committed
+}
+
+fn item_is(host: &dyn Host, stack: &ItemStack, id: &str) -> bool {
+    packages::body::item_id(host, stack) == id
+}
+
+impl World<'_, '_> {
+    fn item(&self, slot: usize) -> Option<ItemStack> {
+        let be = entity(self.lv, self.pos)?;
+        be.item_slot(&*self.lv.host, slot as u32).ok().flatten()
+    }
+
+    fn set_slot(&mut self, slot: usize, stack: Option<ItemStack>) -> bool {
+        write_own(self.lv, self.pos, &[(slot, stack)])
+    }
+
+    /// `findInventories`, once per tick.
+    fn found(&mut self) -> &Found {
+        inventories(&mut self.found, &mut *self.lv, self.pos)
+    }
+
+    /// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+    fn extract(&mut self, i: usize, item: &str, max: u32, simulate: bool) -> u32 {
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let Some(inv) = invs.get(i) else {
+            return 0;
+        };
+        let host = &mut *self.lv.host;
+        let mut matching = Vec::new();
+        for index in 0..inv.size(host) {
+            if let Some(r) = inv.resource(host, index)
+                && r.item().name(&*host) == item
+            {
+                matching.push((index, r, inv.amount(host, index)));
+            }
+        }
+        if simulate {
+            let have = matching.iter().fold(0u32, |sum, m| sum.saturating_add(m.2));
+            return have.min(max);
+        }
+        host.transaction(|h, tx| {
+            let mut got = 0;
+            for (index, r, _) in &matching {
+                if got >= max {
+                    break;
+                }
+                got = got.saturating_add(
+                    inv.extract_at(h, tx, *index, r, max - got)
+                        .map_err(|_| ())?,
+                );
+            }
+            Ok::<u32, ()>(got)
+        })
+        .unwrap_or(0)
+    }
+}
+
+impl CannonWorld for World<'_, '_> {
+    fn blueprint(&mut self) -> Blueprint {
+        match self.item(0) {
+            None => Blueprint::Empty,
+            Some(s) if item_is(&*self.lv.host, &s, SCHEMATIC) => {
+                let d = body::schematic_data(&s);
+                Blueprint::Item((!d.is_empty()).then_some(d))
+            }
+            Some(_) => Blueprint::Item(None),
+        }
+    }
+    fn output_empty(&mut self) -> bool {
+        self.item(1).is_none()
+    }
+    fn finish_blueprint(&mut self) {
+        let n = self.item(1).map_or(0, |s| s.count());
+        let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, n.saturating_add(1));
+        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
+    }
+    fn expire_blueprint(&mut self) {
+        let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, 1);
+        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
+    }
+    fn own_gunpowder(&mut self) -> bool {
+        // Create's slot 4 takes only gunpowder (`isItemValid`); the hopper menu takes anything,
+        // so only gunpowder is burnt.
+        let Some(s) = self
+            .item(4)
+            .filter(|s| item_is(&*self.lv.host, s, GUNPOWDER))
+        else {
+            return false;
+        };
+        self.set_slot(4, s.shrink(1))
+    }
+    fn external_gunpowder(&mut self) -> bool {
+        let n = self.found().0.len();
+        (0..n).any(|i| self.extract(i, GUNPOWDER, 1, false) > 0)
+    }
+    fn creative_crate(&mut self) -> bool {
+        self.found().1
+    }
+    fn load(&mut self, data: &SchematicData) -> Loaded {
+        load(self.lv, data, Access::Ordinary)
+    }
+    fn loaded(&mut self, pos: [i32; 3]) -> bool {
+        loaded_at(self.lv, pos)
+    }
+    fn spot(&mut self, pos: [i32; 3]) -> Spot {
+        let Some(state) = self.lv.block_state(pos) else {
+            return Spot {
+                state: 0,
+                unbreakable: false,
+                conductor: false,
+                has_block_entity: false,
+            };
+        };
+        let facts = self.lv.host.block_states();
+        Spot {
+            state: intern(state),
+            unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
+            conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
+            has_block_entity: facts.has_block_entity(state) == Some(true),
+        }
+    }
+    fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
+        let n = self.found().0.len();
+        let mut found = 0;
+        let mut success = false;
+        for i in 0..n {
+            found += self.extract(i, item, count, true);
+            if found >= count {
+                success = true;
+                break;
+            }
+        }
+        if !simulate && success {
+            // As Create, each inventory is asked for the whole count.
+            let mut found = 0;
+            for i in 0..n {
+                found += self.extract(i, item, count, false);
+                if found >= count {
+                    break;
+                }
+            }
+        }
+        success
+    }
+    /// `ForBelt.place`: a shaft where the belt's laying end is, then the belt to its other end
+    /// (`createBelts`), and each segment cased as the schematic's was (`setCasingType`).
+    fn place_belt(&mut self, pos: [i32; 3], state: u32, to: [i32; 3], casings: &[u8]) {
+        let Some(s) = interned(state) else { return };
+        let host = &*self.lv.host;
+        let facts = host.block_states();
+        let props: BTreeMap<String, String> = ["facing", "slope", "part"]
+            .iter()
+            .filter_map(|k| Some(((*k).to_owned(), s.property(&facts, k).ok()??.to_owned())))
+            .collect();
+        let Some(piece) = belt_piece(host, &props) else {
+            return;
+        };
+        if crate::glue::placement::forbidden(host, s)
+            || crate::server_placement_banned("create:shaft")
+            || crate::server_placement_banned("create:belt_connector")
+        {
+            return;
+        }
+        let Some(shaft) = interned(piece.shaft) else {
+            return;
+        };
+        let before = self.lv.block_state(pos);
+        let placed = self.lv.set_state(pos, shaft, super::server::update_all());
+        if !super::items::create_belts(self.lv, pos, to) {
+            if placed && let Some(before) = before {
+                self.lv.set_state(pos, before, super::server::update_all());
+            }
+            return;
+        }
+        let n = casings.len().max(1) as i32 - 1;
+        for (i, c) in casings.iter().enumerate() {
+            let kind = match c {
+                1 => "andesite",
+                2 => "brass",
+                _ => continue,
+            };
+            // `to` is the belt's other end, `n` steps along it, and the schematic's casings
+            // number its segments from `pos`.
+            let at = [0, 1, 2].map(|k| {
+                let along = i64::from(to[k]) - i64::from(pos[k]);
+                i32::try_from(i64::from(pos[k]) + along / i64::from(n.max(1)) * i as i64)
+            });
+            let [Ok(x), Ok(y), Ok(z)] = at else { continue };
+            super::logistics::set_casing(self.lv, [x, y, z], Some(kind));
+        }
+    }
+
+    fn book_input(&mut self) -> bool {
+        self.item(2).is_some()
+    }
+
+    /// `getSlotLimit` (64), or the stack's own limit where it is less (a written book's 16, a
+    /// clipboard's 1), which the game won't let the slot pass.
+    fn book_output_full(&mut self) -> bool {
+        let host = &*self.lv.host;
+        self.item(3)
+            .is_some_and(|s| s.count() >= host.max_stack_size(s.item()).unwrap_or(64).min(64))
+    }
+
+    /// `updateChecklist`'s gathering: every stack an inventory beside the cannon would give.
+    fn inventory_items(&mut self) -> Vec<(String, u32)> {
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let host = &mut *self.lv.host;
+        let mut out = Vec::new();
+        for inv in invs {
+            for index in 0..inv.size(host) {
+                if let Some(r) = inv.resource(host, index) {
+                    let n = inv.amount(host, index);
+                    if n > 0 {
+                        out.push((r.item().name(&*host), n));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `tickPaperPrinter`'s finished page: one book (or clipboard) from slot 2 becomes the
+    /// checklist (`createWrittenBook`, `createWrittenClipboard`) in slot 3, one more of it there.
+    fn write_checklist(&mut self, checklist: &cn::Checklist) {
+        let Some(input) = self.item(2) else { return };
+        let host: &dyn Host = &*self.lv.host;
+        let clipboard = item_is(host, &input, "create:clipboard");
+        let Some(mut out) = (if clipboard {
+            checklist_clipboard(host, checklist)
+        } else {
+            checklist_book(host, checklist)
+        }) else {
+            return;
+        };
+        let n = self.item(3).map_or(0, |s| s.count()).saturating_add(1);
+        if out.set_count(n).is_err() {
+            return;
+        }
+        write_own(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
+    }
+
+    /// `ForEntity.place` (`StructureTemplate.placeEntities`' entity): its data without its
+    /// UUID, at its place, turned and mirrored with the template (its yaw; a hanging entity's
+    /// facing and block), spawned; a super glue entity becomes a glue area.
+    fn place_entity(&mut self, e: &cn::PlacedEntity) {
+        if let Some(glue) = e.glue() {
+            let dim = self.lv.dim;
+            // An area the dimension already holds is not added again.
+            let added = super::world::with_world(|w| {
+                let areas = &mut w.dims[dim].glue;
+                let new = !areas.contains(&glue);
+                if new {
+                    areas.push(glue);
+                }
+                new
+            })
+            .unwrap_or(false);
+            if added {
+                let (x, z) = glue.column();
+                persist::mark_unsaved(dim, [x, z]);
+            }
+            return;
+        }
+        let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
+            return;
+        };
+        // Flights loaded from disk also cross this boundary, always as an ordinary cannon.
+        let Some(kind) = self.access.entities(&*self.lv.host, &mut nbt) else {
+            return;
+        };
+        nbt.remove(&"id".into());
+        nbt.remove(&"UUID".into());
+        nbt.insert(
+            "Pos".into(),
+            Tag::List(e.pos.iter().map(|v| Tag::Double(v.to_bits())).collect()),
+        );
+        if let Some(Tag::List(r)) = nbt.get(&"Rotation".into()).cloned()
+            && let Some(Tag::Float(yaw)) = r.first()
+        {
+            let yaw = sch::transform_yaw(finite_f32(f32::from_bits(*yaw)), e.mirror, e.rotation);
+            let mut r = r;
+            r[0] = Tag::Float(yaw.to_bits());
+            nbt.insert("Rotation".into(), Tag::List(r));
+        }
+        // An item frame's `Facing` (3D data value) and a painting's `facing` (2D).
+        const D3: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+        const D2: [&str; 4] = ["south", "west", "north", "east"];
+        for (key, names) in [("Facing", &D3[..]), ("facing", &D2[..])] {
+            let Some(Tag::Byte(f)) = nbt.get(&key.into()).cloned() else {
+                continue;
+            };
+            let Some(name) = usize::try_from(f).ok().and_then(|f| names.get(f)) else {
+                continue;
+            };
+            let turned = sch::transform_dir(name, e.mirror, e.rotation);
+            if let Some(i) = names.iter().position(|n| *n == turned) {
+                nbt.insert(key.into(), Tag::Byte(i as i8));
+            }
+        }
+        if nbt.contains_key(&"block_pos".into()) {
+            nbt.insert("block_pos".into(), Tag::IntArray(e.block_pos.to_vec()));
+        }
+        for (i, key) in ["TileX", "TileY", "TileZ"].iter().enumerate() {
+            if nbt.contains_key(&(*key).into()) {
+                nbt.insert((*key).into(), Tag::Int(e.block_pos[i]));
+            }
+        }
+        let _ = self
+            .lv
+            .level
+            .summon(&mut *self.lv.host, kind.as_str(), e.pos, nbt);
+    }
+
+    /// `grabItemsFromAttachedInventories` for `ItemUseType.DAMAGE`: the first damageable stack of
+    /// `item` takes a point of damage and is put back unless that breaks it (`damage > maxDamage`).
+    fn grab_damage(&mut self, item: &str, simulate: bool) -> bool {
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let host = &mut *self.lv.host;
+        for inv in invs {
+            for index in 0..inv.size(host) {
+                let Some(r) = inv.resource(host, index) else {
+                    continue;
+                };
+                if r.item().name(&*host) != item
+                    || !r.damageable(&*host)
+                    || inv.amount(host, index) == 0
+                {
+                    continue;
+                }
+                if simulate {
+                    return true;
+                }
+                let max_damage = host.max_damage(r.item()).unwrap_or(0);
+                let worn = host.transaction(|h, tx| {
+                    if inv.extract_at(h, tx, index, &r, 1).map_err(|_| ())? != 1 {
+                        return Err(());
+                    }
+                    let mut stack = r.to_stack(1).ok_or(())?;
+                    stack.set_damage(stack.damage() + 1);
+                    if stack.damage() <= max_damage {
+                        let resource = ItemResource::of(&stack);
+                        let put = if inv.amount(h, index) == 0 {
+                            inv.insert_at(h, tx, index, &resource, 1)
+                        } else {
+                            inv.insert(h, tx, &resource, 1)
+                        };
+                        put.map_err(|_| ())?;
+                    }
+                    Ok::<(), ()>(())
+                });
+                return worn.is_ok();
+            }
+        }
+        false
+    }
+
+    fn place(&mut self, pos: [i32; 3], state: u32) {
+        self.place_data(pos, state, None, None);
+    }
+    fn place_data(
+        &mut self,
+        pos: [i32; 3],
+        state: u32,
+        stack: Option<(&str, u32)>,
+        data: Option<&sch::Nbt>,
+    ) {
+        let Some(s) = interned(state) else { return };
+        if crate::glue::placement::forbidden(&*self.lv.host, s)
+            || stack.is_some_and(|(id, _)| crate::server_placement_banned(id))
+        {
+            return;
+        }
+        let changed = self.lv.set_state(pos, s, place_flags());
+        // `setBlock` also returns false for equal states. Never run the placement callback on
+        // a different block (a refused write or a synchronous replacement).
+        let Some(current) = self.lv.block_state(pos) else {
+            return;
+        };
+        if current.block() != s.block() || (!changed && current != s) {
+            return;
+        }
+        if let Some(data) = data {
+            merge_block_data(self.lv, pos, s, data);
+        }
+        let stack =
+            stack.and_then(|(item, count)| packages::body::new_stack(&*self.lv.host, item, count));
+        if let Err(error) = self
+            .lv
+            .level
+            .set_placed_by(&mut *self.lv.host, pos, stack.as_ref())
+        {
+            crate::create_log!(
+                "[create] printed placement callback was refused at {pos:?}: {error:?}"
+            );
+        }
+    }
+    fn fired(&mut self, _now: u64) {
+        let at = self.pos.map(|v| f64::from(v) + 0.5);
+        let _ = self.lv.level.play_sound(
+            &mut *self.lv.host,
+            "minecraft:entity.generic.explode",
+            at,
+            SoundSource::Blocks,
+            0.1,
+            1.1,
+            None,
+        );
+    }
+    fn dinged(&mut self) {
+        let at = self.pos.map(|v| f64::from(v) + 0.5);
+        let _ = self.lv.level.play_sound(
+            &mut *self.lv.host,
+            "minecraft:block.note_block.bell",
+            at,
+            SoundSource::Blocks,
+            1.0,
+            0.7,
+            None,
+        );
+    }
+}
+
+/// `placeSchematicBlock`'s data: the block entity placed at `pos` (`state`) loads the
+/// schematic's data (`loadWithComponents`, its `x`, `y`, `z` set to where it is), after
+/// `BlockHelper.prepareBlockEntityData` and `NBTProcessors.process`.
+fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, data: &sch::Nbt) {
+    let Tag::Compound(data) = body::to_game(data) else {
+        return;
+    };
+    let Some(be) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let host: &dyn Host = &*lv.host;
+    let Some(kind) = be.kind(host).and_then(|k| k.id(host)) else {
+        return;
+    };
+    let Some(mut data) = saved_data::prepare_block(host, state.block(), kind, data) else {
+        return;
+    };
+    for k in ["id", "x", "y", "z"] {
+        data.remove(&k.into());
+    }
+    if let Err(e) = be.merge_data(&mut *lv.host, data) {
+        crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
+    }
+}
+
+/// Whether `state`'s collision shape at `pos` is a whole block (`isCollisionShapeFullBlock`).
+fn full_cube(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3]) -> bool {
+    crate::glue::block_shape(lv.level, &*lv.host, state, pos, BlockShapeKind::Collision)
+        .is_some_and(|boxes| boxes.len() == 1 && boxes[0] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+}
+
+/// Whether `state` is air (`isAir`: air, cave air, void air).
+fn is_air(host: &dyn Host, state: BlockState) -> bool {
+    crate::glue::is_air(state.block().name(host).as_str())
+}
+
+/// A block state by name and properties, as `NbtUtils.readBlockState` reads one: its default
+/// state with each property it has set where the value exists; air for an unknown block.
+fn resolve_state(
+    host: &dyn Host,
+    name: &str,
+    props: &BTreeMap<String, String>,
+) -> Option<BlockState> {
+    let default = host
+        .block_state_id(name)
+        .or_else(|| host.block_state_id(sch::AIR))?;
+    let facts = host.block_states();
+    let mut s = default;
+    for (k, v) in props {
+        if let Ok(next) = s.with(&facts, k, v) {
+            s = next;
+        }
+    }
+    Some(s)
+}
+
+/// A palette entry turned and resolved once per load: what it prints, places and costs.
+fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mirror) -> Entry {
+    let host: &dyn Host = &*lv.host;
+    let p = if host.block_state_id(p.name()).is_some() {
+        p.transformed(mirror, rotation)
+    } else {
+        PaletteState::air()
+    };
+    let need = p.need();
+    let (mut name, mut props) = p.into_parts();
+    sch::printed_state(&mut name, &mut props);
+    let state = resolve_state(host, &name, &props);
+    let is_belt = name == "create:belt";
+    let requirement = match &need {
+        Need::Nothing => Requirement::Empty,
+        // `BeltBlock.getRequiredItems`: a shaft at each end, and the connector at the start.
+        Need::Item { .. } if is_belt => {
+            let part = props.get("part").map(String::as_str);
+            let mut items = Vec::new();
+            if part != Some("middle") {
+                items.push(("create:shaft".to_owned(), 1));
+            }
+            if part == Some("start") {
+                items.push(("create:belt_connector".to_owned(), 1));
+            }
+            if items.is_empty() {
+                Requirement::Empty
+            } else {
+                Requirement::Items(items)
+            }
+        }
+        Need::Item { count, item } => {
+            match item
+                .map(str::to_owned)
+                .or_else(|| body::item_for_block(host, &name))
+            {
+                Some(i) => Requirement::Items(vec![(i, *count)]),
+                None => Requirement::Invalid,
+            }
+        }
+    };
+    let valid = requirement != Requirement::Invalid;
+    let ignore = sch::ignored(&name, &props, valid.then_some(&need))
+        || crate::server_placement_banned(&name)
+        || state.is_some_and(|s| crate::glue::placement::forbidden(host, s))
+        || requirement
+            .first_stack()
+            .is_some_and(|(id, _)| crate::server_placement_banned(id))
+        || (is_belt
+            && (crate::server_placement_banned("create:shaft")
+                || crate::server_placement_banned("create:belt_connector")));
+    let defer = sch::deferred(&name, &props, || {
+        state.is_some_and(|s| crate::glue::contraptions::in_tag(host, s, "create:brittle"))
+    });
+    let other = sch::other_half(&props);
+    let belt = is_belt.then(|| belt_piece(host, &props)).flatten();
+    let plain_air = name == sch::AIR;
+    let (mut placed_name, mut placed_props) = (name, props);
+    sch::placed_state(&mut placed_name, &mut placed_props);
+    let placed = resolve_state(host, &placed_name, &placed_props);
+    Entry {
+        state: state.map_or(0, intern),
+        placed: placed.map_or(0, intern),
+        air: state.is_none_or(|s| is_air(host, s)),
+        plain_air,
+        conductor: state.is_some_and(|s| {
+            host.block_states()
+                .is_redstone_conductor(s)
+                .unwrap_or_else(|| full_cube(lv, s, [0; 3]))
+        }),
+        requirement,
+        ignore: ignore || crate::server_placement_banned(&placed_name),
+        defer,
+        other,
+        belt,
+        // `prepareBlockEntityData`: `AllBlockTags.SAFE_NBT`, or a copycat's `writeSafe`.
+        safe_nbt: state.is_some_and(|s| {
+            crate::glue::block_in_tag(host.tags(), s.block(), "create:safe_nbt") == Some(true)
+                || matches!(
+                    states::id(s).and_then(block_of),
+                    Some(Block::CopycatPanel | Block::CopycatStep)
+                )
+        }),
+    }
+}
+
+/// A belt state's shape for the printer, and the shaft it leaves where it doesn't lay the belt
+/// (`stripBeltIfNotLast`: sideways, upright; else across its facing).
+fn belt_piece(host: &dyn Host, props: &BTreeMap<String, String>) -> Option<cn::BeltPiece> {
+    let p = |k: &str| props.get(k).map(String::as_str);
+    let facing = match p("facing")? {
+        "north" => [0, 0, -1],
+        "south" => [0, 0, 1],
+        "west" => [-1, 0, 0],
+        _ => [1, 0, 0],
+    };
+    let slope = match p("slope")? {
+        "upward" => cn::BeltSlope::Upward,
+        "downward" => cn::BeltSlope::Downward,
+        "vertical" => cn::BeltSlope::Vertical,
+        "sideways" => cn::BeltSlope::Sideways,
+        _ => cn::BeltSlope::Horizontal,
+    };
+    let part = match p("part")? {
+        "start" => cn::BeltPart::Start,
+        "end" => cn::BeltPart::End,
+        "pulley" => cn::BeltPart::Pulley,
+        _ => cn::BeltPart::Middle,
+    };
+    let axis = shaft_axis(slope, facing);
+    let shaft = host
+        .block_state_id(&format!("create:shaft[axis={axis}]"))
+        .map_or(0, intern);
+    Some(cn::BeltPiece {
+        facing,
+        slope,
+        part,
+        shaft,
+    })
+}
+
+/// `slope == SIDEWAYS ? Y : facing.getClockWise().getAxis()`.
+fn shaft_axis(slope: cn::BeltSlope, facing: [i32; 3]) -> &'static str {
+    if slope == cn::BeltSlope::Sideways {
+        "y"
+    } else if facing[0] != 0 {
+        "z"
+    } else {
+        "x"
+    }
+}
+
+/// `SchematicPrinter.loadSchematic` from the server's uploaded copy.
+fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
+    let mut structure = match (&data.owner, &data.file) {
+        (Some(o), Some(f)) => body::Uploaded::new(o, f)
+            .ok()
+            .and_then(|target| body::read_uploaded(&lv.host.instance_dir(), target))
+            .unwrap_or_default(),
+        _ => Structure::default(),
+    };
+    let anchor = data.anchor.unwrap_or_default();
+    let entries = structure
+        .palette
+        .iter()
+        .map(|p| entry(lv, p, data.rotation, data.mirror))
+        .collect();
+    let mut entities = Vec::new();
+    // The blocks the print covers: the template's corners turned and mirrored, at the anchor.
+    let corners = [[0; 3], structure.size.map(|v| (v - 1).max(0))]
+        .map(|c| sch::transform(c, data.mirror, data.rotation, [0; 3]));
+    let covers: ([i32; 3], [i32; 3]) = (
+        std::array::from_fn(|i| corners[0][i].min(corners[1][i]).saturating_add(anchor[i])),
+        std::array::from_fn(|i| corners[0][i].max(corners[1][i]).saturating_add(anchor[i])),
+    );
+    // The printer and placed records have the same entity indexes, even after filtering.
+    structure.entities.retain(|e| {
+        // Glue is no spawned entity: the print places it whatever the player's access, and
+        // `SuperGlueEntity.getRequiredItems` wears down the `create:super_glue` item.
+        let glue = e.nbt.get("id").and_then(sch::Nbt::text) == Some(sch::SUPER_GLUE);
+        let (nbt, requirement) = if glue {
+            (
+                e.nbt.clone(),
+                Requirement::Damage(sch::SUPER_GLUE.to_owned()),
+            )
+        } else {
+            let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
+                return false;
+            };
+            if access.entities(&*lv.host, &mut nbt).is_none() {
+                return false;
+            }
+            let requirement = entity_requirement(&nbt);
+            (body::to_engine(&Tag::Compound(nbt)), requirement)
+        };
+        if !e.pos.iter().all(|p| p.is_finite()) {
+            return false;
+        }
+        let pos = sch::transform_vec(e.pos, data.mirror, data.rotation, [0; 3]);
+        let block = sch::transform(e.block_pos, data.mirror, data.rotation, [0; 3]);
+        let Some(block_pos) = checked_add(block, anchor) else {
+            return false;
+        };
+        let placed = cn::PlacedEntity {
+            nbt,
+            pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
+            block_pos,
+            rotation: data.rotation,
+            mirror: data.mirror,
+        };
+        // A glue box is cropped to the print (a file may hold a box of any size and place), and
+        // one with nothing left costs and places nothing.
+        let placed = if glue {
+            let Some(cropped) = placed.glue_cropped(covers.0, covers.1) else {
+                return false;
+            };
+            cropped
+        } else {
+            placed
+        };
+        entities.push((requirement, placed));
+        true
+    });
+    let printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
+    Loaded {
+        printer,
+        entries,
+        entities,
+        air: entry(lv, &PaletteState::air(), Rotation::None, Mirror::None),
+    }
+}
+
+/// Where the cannon at `pos` aims, for its clients: into its block entity's data.
+fn send_aim(lv: &mut ServerLevel<'_>, c: &Cannon) {
+    let Some(be) = entity(lv, c.pos) else {
+        return;
+    };
+    let t = c.target();
+    let p = t.unwrap_or_default();
+    let aim = vec![
+        i32::from(t.is_some()),
+        p[0],
+        p[1],
+        p[2],
+        c.default_yaw.to_bits() as i32,
+    ];
+    let data = Compound::from([(AIM.into(), Tag::IntArray(aim))]);
+    OWN_WRITE.set(true);
+    let _ = be.merge_data(&mut *lv.host, data);
+    OWN_WRITE.set(false);
+}
+
+/// What the cannon's screen shows, into its menu data slots when it changed.
+fn send_screen_data(lv: &mut ServerLevel<'_>, c: &Cannon) {
+    let data = screens::cannon_data(c);
+    let dim = lv.dim;
+    let same = with(dim, |d| d.sent_data.get(&c.pos) == Some(&data));
+    if same {
+        return;
+    }
+    let Some(be) = entity(lv, c.pos) else {
+        return;
+    };
+    OWN_WRITE.set(true);
+    let set = be.set_data_slots(&mut *lv.host, data.clone());
+    OWN_WRITE.set(false);
+    if set.is_ok() {
+        with(dim, |d| d.sent_data.insert(c.pos, data));
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TableUpload(usize);
+
+impl TableUpload {
+    fn decode(id: i32) -> Option<Self> {
+        Some(Self(
+            usize::try_from(id.checked_sub(screens::UPLOAD)?).ok()?,
+        ))
+    }
+
+    /// An encoded selection is not permission to read a file. Resolve it only within the
+    /// current list authorized for the clicking player, without substituting another entry.
+    fn select(self, files: Vec<body::TableFile>) -> Option<body::TableFile> {
+        files.into_iter().nth(self.0)
+    }
+}
+
+/// The table's upload button (`SchematicUploadPacket`): the schematic chosen, by its place
+/// among the saved ones, uploaded at the level's next tick (the table's block entity is out of
+/// the world while its button is handled).
+fn table_button(
+    host: &mut dyn ServerHost,
+    context: &crate::platform::item::menu::MenuButtonContext,
+    action: TableUpload,
+) {
+    let Some(player) = host.player(context.player) else {
+        return;
+    };
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(dim) = level_index(&dimension) else {
+        return;
+    };
+    let Some(name) = player.name(&*host) else {
+        return;
+    };
+    let local_owner = player.is_singleplayer_owner(&*host).then_some(name);
+    let Some(file) = action.select(body::table_files(&*host, local_owner)) else {
+        return;
+    };
+    let Some(pos) = context.pos else {
+        return;
+    };
+    UPLOADS.with_borrow_mut(|u| u.push((dim, name.to_owned(), pos, file)));
+}
+
+/// The uploads asked for in `dim` since its last tick.
+fn run_uploads(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let mine: Vec<_> = UPLOADS.with_borrow_mut(|u| {
+        let (mine, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(u).into_iter().partition(|x| x.0 == dim);
+        *u = rest;
+        mine.into_iter().map(|(_, n, p, f)| (n, p, f)).collect()
+    });
+    for (name, pos, file) in mine {
+        upload(lv, &name, pos, file);
+    }
+}
+
+/// `ConfigureSchematicannonPacket` from the cannon's screen.
+fn cannon_button(
+    host: &mut dyn ServerHost,
+    context: &crate::platform::item::menu::MenuButtonContext,
+    option: screens::CannonOption,
+) {
+    let Some(player) = host.player(context.player) else {
+        return;
+    };
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(dim) = level_index(&dimension) else {
+        return;
+    };
+    let Some(pos) = context.pos else {
+        return;
+    };
+    let data = with(dim, |d| d.sent_data.get(&pos).cloned()).unwrap_or_default();
+    let option = option.configure(&data);
+    let Some(lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let now = now(&lv);
+    with(dim, |d| {
+        if let Some(c) = d.cannons.get_mut(&pos) {
+            c.configure(now, option);
+            d.wake(pos, now);
+        }
+    });
+}
+
+/// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
+/// are told where barrels point now. Nothing runs without a cannon.
+fn level_tick(lv: &mut ServerLevel<'_>) {
+    run_uploads(lv);
+    let dim = lv.dim;
+    if !present() && EVENTS.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let now = now(lv);
+    let events: Vec<Event> = EVENTS.with_borrow_mut(|e| {
+        let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(e)
+            .into_iter()
+            .partition(|ev| ev.dim() == dim);
+        *e = rest;
+        mine
+    });
+    for ev in events {
+        match ev {
+            Event::Changed(_, pos, true) => {
+                let added = with(dim, |d| {
+                    if d.cannons.contains_key(&pos) {
+                        return false;
+                    }
+                    let mut c = Cannon::new(pos, Options::default());
+                    c.last = now;
+                    d.cannons.insert(pos, c);
+                    d.wake(pos, now);
+                    true
+                });
+                if added {
+                    persist::mark_pos_unsaved(dim, pos);
+                }
+            }
+            Event::Changed(_, pos, false) => with(dim, |d| {
+                d.unwake(pos);
+                d.sent.remove(&pos);
+                d.sent_data.remove(&pos);
+                d.cannons.remove(&pos);
+            }),
+            Event::Placed(_, pos, yaw) => with(dim, |d| {
+                if let Some(c) = d.cannons.get_mut(&pos) {
+                    c.default_yaw = yaw;
+                    c.options = Options::placed();
+                    d.sent.remove(&pos);
+                    d.wake(pos, now);
+                }
+            }),
+            Event::Wake(_, pos, slots) => with(dim, |d| {
+                if let Some(c) = d.cannons.get_mut(&pos) {
+                    if slots {
+                        c.slots_changed(now);
+                    } else {
+                        c.settle(now);
+                    }
+                    d.wake(pos, now);
+                }
+            }),
+        }
+    }
+    let due: Vec<[i32; 3]> = with(dim, |d| {
+        let mut due = Vec::new();
+        while let Some(&(t, pos)) = d.wakes.first() {
+            if t > now {
+                break;
+            }
+            d.wakes.pop_first();
+            d.wake_of.remove(&pos);
+            due.push(pos);
+        }
+        due
+    });
+    for pos in due {
+        let Some(mut c) = with(dim, |d| d.cannons.remove(&pos)) else {
+            continue;
+        };
+        {
+            let mut w = World {
+                access: Access::Ordinary,
+                lv: &mut *lv,
+                pos,
+                found: None,
+            };
+            c.tick(now, &mut w);
+        }
+        let next = c.next_wake(now);
+        let target = c.target();
+        let changed = with(dim, |d| {
+            if let Some(t) = next {
+                d.wake(pos, t);
+            }
+            let changed = d.sent.get(&pos) != Some(&target);
+            if changed {
+                d.sent.insert(pos, target);
+            }
+            changed
+        });
+        // A cannon just placed or loaded is ticked here and, never sent, sent at rest.
+        if changed {
+            send_aim(lv, &c);
+        }
+        send_screen_data(lv, &c);
+        with(dim, |d| d.cannons.insert(pos, c));
+        persist::mark_pos_unsaved(dim, pos);
+    }
+}
+
+/// The cannon's and the table's block entities: the barrel drawn where it aims
+/// (`SchematicannonRenderer`), their server-side menu actions, and column data once they load.
+struct SchematicEntity;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for SchematicEntity {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for SchematicEntity {
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
+            return;
+        };
+        let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
+            return;
+        };
+        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+            return;
+        };
+        super::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
+    }
+
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        let aim = event.entity.nbt().get(&AIM.into())?.clone();
+        Some(Compound::from([(AIM.into(), aim)]))
+    }
+
+    fn block_entity_submit(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
+    ) {
+        let event = &mut crate::glue::Submit::of(event);
+        if event.block != "create:schematicannon" {
+            return;
+        }
+        let Some(&(connector, pipe)) = BARREL.get() else {
+            return;
+        };
+        let a = ints(event.entity.nbt().get(&AIM.into()));
+        let (target, default_yaw) = decode_aim(&a);
+        let (yaw, pitch) = cn::aim(event.pos, target, default_yaw);
+        let turn = (yaw + 90.0).rem_euclid(360.0);
+        let draw = &mut *event.draw;
+        let up = [("facing", "up")];
+        draw.push();
+        draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5, 0.0, 0.5]);
+        crate::glue::states::draw_block(&mut *draw, connector, &up);
+        draw.rotate_about([0.0, 0.0, 1.0], pitch, [0.5, 15.0 / 16.0, 0.5]);
+        crate::glue::states::draw_block(&mut *draw, pipe, &up);
+        draw.pop();
+        draw.keep();
+    }
+
+    /// `SchematicannonMenu.quickMoveStack` and `SchematicTableMenu`'s: from the player's
+    /// inventory a schematic goes to the schematic slot, a book or clipboard to the checklist's,
+    /// gunpowder to the fuel slot (`SchematicannonInventory.isItemValid`); the table takes blank
+    /// schematics, quills and schematics in its input. The game's own routing (the first slot
+    /// with room) is replaced by the destination order of Create’s menu, including whole stacks.
+    fn menu_quick_move(&self, event: &mut crate::platform::MenuQuickMoveEvent<'_>) -> Flow {
+        if event.slot < event.container_slots {
+            return Flow::Continue;
+        }
+        let Some(stack) = event.stack.as_ref().cloned() else {
+            return Flow::Continue;
+        };
+        let Some(kind) = event.subject.with_view(|v| v.id().to_owned()) else {
+            return Flow::Continue;
+        };
+        let host = event.subject.host();
+        let id = packages::body::item_id(&*host, &stack);
+        let to = match (kind.as_str(), id.as_str()) {
+            ("create:schematicannon", SCHEMATIC) => 0,
+            ("create:schematicannon", "minecraft:book" | "minecraft:written_book")
+            | ("create:schematicannon", "create:clipboard") => 2,
+            ("create:schematicannon", GUNPOWDER) => 4,
+            ("create:schematic_table", EMPTY_SCHEMATIC | QUILL | SCHEMATIC) => 0,
+            _ => return Flow::Cancel,
+        };
+        let max = host.max_stack_size(stack.item()).unwrap_or(64);
+        let room = |s: &Option<ItemStack>| match s {
+            None => max,
+            Some(t) if t.is_stackable_with(&stack) => max.saturating_sub(t.count()),
+            Some(_) => 0,
+        };
+        let moved = event.subject.with_view(|mut v| {
+            if v.item_slots() <= to {
+                return None;
+            }
+            let held = v.item_slot(to as u32).and_then(|s| s.to_owned());
+            let there = held.as_ref().map_or(0, ItemStack::count);
+            quick_move_slot(
+                stack.count(),
+                there,
+                room(&held),
+                |count| packages::body::with_count(&stack, count),
+                |dest| v.set_item_slot(to as u32, Some(dest)),
+            )
+        });
+        if let Some(Some(remainder)) = moved {
+            *event.stack = remainder;
+        }
+        Flow::Cancel
+    }
+}
+
+/// Move `room.min(stack_count)` items (`n`) from a source stack of `stack_count` into a
+/// destination holding `there` with space for `room` more. Builds both the destination stack
+/// (`there + n`) and any positive remainder (`stack_count - n`) before writing; if either count cannot be built, nothing is written
+/// and nothing is debited. `write` receives the built destination stack (never `None`), and
+/// accepts both `Ok(true)` and `Ok(false)`, refusing only `Err(_)`. Returns `Some(remainder)`
+/// when the move succeeded (`None` only for a computed zero remainder), or `None` when
+/// nothing moved.
+fn quick_move_slot<T, E>(
+    stack_count: u32,
+    there: u32,
+    room: u32,
+    mut make: impl FnMut(u32) -> Option<T>,
+    write: impl FnOnce(T) -> Result<bool, E>,
+) -> Option<Option<T>> {
+    let n = room.min(stack_count);
+    if n == 0 {
+        return None;
+    }
+    let dest = make(there.checked_add(n)?)?;
+    let left = stack_count - n;
+    let remainder = if left == 0 { None } else { Some(make(left)?) };
+    write(dest).ok()?;
+    Some(remainder)
+}
+
+/// The cannon's screen (`SchematicannonScreen`), over its menu's data slots.
+fn cannon_screen(
+    _host: &dyn ClientHost,
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<MenuScreen> {
+    (open.block == Some("create:schematicannon")).then_some(())?;
+    Some(
+        MenuScreen::new(screens::cannon_screen())
+            .with_draw(|host, frame, draw| {
+                screens::draw_cannon(host, draw, frame.data, frame.origin);
+            })
+            .with_click(|host, frame, right| {
+                (!right).then(|| screens::click_cannon(host, frame.data, frame.at))?
+            })
+            .with_tooltip(|_host, frame, _slot, lines| {
+                screens::tooltip_cannon(frame.data, frame.at, lines);
+            }),
+    )
+}
+
+/// The table's screen (`SchematicTableScreen`): its input and output slots.
+fn table_screen(
+    _host: &dyn ClientHost,
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<MenuScreen> {
+    (open.block == Some("create:schematic_table")).then_some(())?;
+    Some(
+        MenuScreen::new(screens::table_screen())
+            .with_draw(|host, frame, draw| {
+                TABLE_OPEN.set(true);
+                screens::draw_table(host, draw, frame.data, frame.origin);
+            })
+            .with_click(|host, frame, right| {
+                (!right).then(|| screens::click_table(host, frame.at))?
+            })
+            .with_tooltip(|host, frame, _slot, lines| {
+                screens::tooltip_table(host, frame.at, lines);
+            }),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SchematicAction {
+    Cannon(screens::CannonAction),
+    Upload(TableUpload),
+}
+
+impl SchematicAction {
+    fn decode(menu: &str, block: Option<&str>, id: i32) -> Option<Self> {
+        match (menu, block) {
+            (CANNON_MENU, Some(CANNON_MENU)) => screens::CannonAction::decode(id).map(Self::Cannon),
+            (TABLE_MENU, Some(TABLE_MENU)) => TableUpload::decode(id).map(Self::Upload),
+            _ => None,
+        }
+    }
+}
+
+/// The cannon's and the table's menu buttons.
+struct SchematicMenus;
+
+#[crate::platform::sunrise_part]
+impl MenuPart for SchematicMenus {
+    fn menu_button_valid(
+        &self,
+        _host: &dyn Host,
+        event: &mut crate::platform::MenuButtonValidEvent<'_>,
+    ) -> Flow {
+        if SchematicAction::decode(event.menu, event.block, event.id).is_some() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn menu_button(&self, event: &mut crate::platform::MenuButtonEvent<'_>) {
+        let context = event.context;
+        let Some(action) = SchematicAction::decode(event.menu, event.block, context.id) else {
+            return;
+        };
+        if event.subject.with_view(|v| v.id() == event.menu) != Some(true) {
+            return;
+        }
+        let host = event.subject.host();
+        match action {
+            SchematicAction::Cannon(screens::CannonAction::Confirm) => {
+                crate::glue::close_menu(host, context.player);
+            }
+            SchematicAction::Cannon(screens::CannonAction::Configure(option)) => {
+                cannon_button(host, context, option);
+            }
+            SchematicAction::Upload(action) => table_button(host, context, action),
+        }
+    }
+}
+
+/// A cannon's slots changed (a player's click in its menu): it looks at them again.
+struct CannonBlock;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for CannonBlock {
+    fn contents_changed(&self, host: &mut dyn ServerHost, event: &mut ContentsChangedEvent) {
+        if OWN_WRITE.get() {
+            return;
+        }
+        let Some(dim) = event.level.dimension().id(&*host).and_then(level_index) else {
+            return;
+        };
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if CANNONS.with_borrow(|c| {
+            c.as_ref()
+                .and_then(|c| c.get(dim))
+                .is_none_or(|d| !d.cannons.contains_key(&pos))
+        }) {
+            return;
+        }
+        EVENTS.with_borrow_mut(|e| e.push(Event::Wake(dim, pos, true)));
+    }
+}
+
+/// The cannon placed from its item: it takes the placer's yaw and the item's options (none:
+/// `applyImplicitComponents`' default).
+struct CannonItem;
+
+#[crate::platform::sunrise_part]
+impl ItemPart for CannonItem {
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(player) = event.placer else {
+            return;
+        };
+        let Some(dim) = event.level.dimension().id(&*host).and_then(level_index) else {
+            return;
+        };
+        let yaw = player.entity().rotation(&*host).map_or(0.0, |r| r[0]);
+        let sneaking = player.is_secondary_use_active(&*host) == Some(true);
+        let yaw = cn::placed_yaw(yaw, sneaking);
+        EVENTS.with_borrow_mut(|e| e.push(Event::Placed(dim, event.pos, yaw)));
+    }
+}
+
+fn nbt_file(name: &str) -> String {
+    if name.ends_with(".nbt") {
+        name.to_owned()
+    } else {
+        format!("{name}.nbt")
+    }
+}
+
+/// The box between two corners, both included.
+fn span(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
+    (
+        [0, 1, 2].map(|i| a[i].min(b[i])),
+        [0, 1, 2].map(|i| a[i].max(b[i])),
+    )
+}
+
+/// `SchematicExport.saveSchematic` on the server of the box between two corners: the blocks and
+/// the entities in it, saved with all their data (printing filters it), and the glue boxes
+/// clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`).
+fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
+    let (min, max) = span(a, b);
+    let host: &dyn Host = &*lv.host;
+    let mut structure = export_blocks(host, lv.level, min, max)?;
+    let mut entities = Vec::new();
+    for (e, kind, at) in box_entities(host, lv.level, min, max) {
+        let Some(mut nbt) = e.nbt(&mut *lv.host) else {
+            continue;
+        };
+        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
+        entities.extend(entity_info(min, &kind, at, nbt));
+    }
+    structure.entities = entities;
+    let dim = lv.dim;
+    super::world::with_world(|w| structure.clamp_glue_boxes(min, max, &w.dims[dim].glue));
+    Some(structure)
+}
+
+/// `SchematicExport.saveSchematic` on the client's level (`SchematicAndQuillHandler.saveSchematic`):
+/// the blocks, and the block entity data and entities this client holds, saved as they are, and
+/// the glue boxes this client sees clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`).
+fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
+    let level = host.level(host.dimension())?;
+    let (min, max) = span(a, b);
+    let mut structure = export_blocks(host, level, min, max)?;
+    let mut entities = Vec::new();
+    for (e, kind, at) in box_entities(host, level, min, max) {
+        let Some(mut nbt) = e.client_nbt(host) else {
+            continue;
+        };
+        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
+        entities.extend(entity_info(min, &kind, at, nbt));
+    }
+    structure.entities = entities;
+    structure.clamp_glue_boxes(min, max, &super::contraptions::superglue::seen());
+    Some(structure)
+}
+
+/// `StructureTemplate.fillFromWorld`'s blocks: each one's state and, for a block entity, its
+/// data with its `id` (`saveWithId`).
+fn export_blocks(
+    host: &dyn Host,
+    level: LevelRef,
+    min: [i32; 3],
+    max: [i32; 3],
+) -> Option<Structure> {
+    let [Some(x), Some(y), Some(z)] =
+        [0, 1, 2].map(|i| max[i].checked_sub(min[i]).and_then(|d| d.checked_add(1)))
+    else {
+        return None;
+    };
+    let size = [x, y, z];
+    let facts = host.block_states();
+    let mut cells = Vec::new();
+    for y in min[1]..=max[1] {
+        for x in min[0]..=max[0] {
+            for z in min[2]..=max[2] {
+                let pos = [x, y, z];
+                let Some(state) = level.block_state(host, pos) else {
+                    continue;
+                };
+                let Some(text) = host.block_state_string(state) else {
+                    continue;
+                };
+                let (name, props) = states::split(&text);
+                let class = if facts.has_block_entity(state) == Some(true) {
+                    Class::WithEntity
+                } else if facts.is_solid_render(state) == Some(true) {
+                    Class::Full
+                } else {
+                    Class::Special
+                };
+                cells.push((
+                    [x - min[0], y - min[1], z - min[2]],
+                    PaletteState::new(
+                        name.to_owned(),
+                        props
+                            .into_iter()
+                            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                            .collect(),
+                    )?,
+                    class,
+                ));
+            }
+        }
+    }
+    let mut structure = Structure::capture(size, cells);
+    for b in &mut structure.blocks {
+        let at = [0, 1, 2].map(|i| b.pos[i] + min[i]);
+        let Some(be) = host.block_entity(level, at) else {
+            continue;
+        };
+        let (Some(mut data), Some(kind)) = (be.data(host), be.kind(host).and_then(|k| k.id(host)))
+        else {
+            continue;
+        };
+        data.insert("id".into(), Tag::String(kind.into()));
+        b.nbt = Some(body::to_engine(&Tag::Compound(data)));
+    }
+    Some(structure)
+}
+
+/// The entities `StructureTemplate.fillEntityList` takes from the box: all but players and
+/// passengers (`Entity.save` writes none for a passenger), with their type and position.
+fn box_entities(
+    host: &dyn Host,
+    level: LevelRef,
+    min: [i32; 3],
+    max: [i32; 3],
+) -> Vec<(EntityRef, String, [f64; 3])> {
+    let lo = min.map(f64::from);
+    let hi = max.map(|v| f64::from(v) + 1.0);
+    level
+        .entities_in(host, lo, hi)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let kind = e.kind(host).map(|k| k.name(host))?;
+            if kind == "minecraft:player" || e.is_passenger(host) == Some(true) {
+                return None;
+            }
+            Some((e, kind, e.position(host)?))
+        })
+        .collect()
+}
+
+/// `StructureTemplate.fillEntityList`'s entry for an entity: at its offset from the box's
+/// corner, its block a painting's own (`getPos`) else the one it stands in.
+fn entity_info(min: [i32; 3], kind: &str, at: [f64; 3], nbt: Compound) -> Option<sch::EntityInfo> {
+    let pos = [0, 1, 2].map(|i| at[i] - f64::from(min[i]));
+    let tile = ints(nbt.get(&"block_pos".into()));
+    let block_pos = if kind == "minecraft:painting" && tile.len() == 3 {
+        let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| tile[i].checked_sub(min[i])) else {
+            return None;
+        };
+        [x, y, z]
+    } else {
+        pos.map(|v| v.floor() as i32)
+    };
+    Some(sch::EntityInfo {
+        pos,
+        block_pos,
+        nbt: body::to_engine(&Tag::Compound(nbt)),
+    })
+}
+
+/// A text component as its NBT is written (`text`, a colour, children).
+fn text_tag(text: &str, color: Option<&str>, extra: Vec<Tag>) -> Tag {
+    let mut c = Compound::new();
+    c.insert("text".into(), Tag::String(text.into()));
+    if let Some(color) = color {
+        c.insert("color".into(), Tag::String(color.into()));
+    }
+    if !extra.is_empty() {
+        c.insert("extra".into(), Tag::List(extra));
+    }
+    Tag::Compound(c)
+}
+
+/// An item's name key (`getDescriptionId`: a block's item is named as its block).
+fn description_id(host: &dyn Host, item: &str) -> String {
+    let (ns, path) = item.split_once(':').unwrap_or(("minecraft", item));
+    let block = packages::body::item_key(host, item).and_then(|k| host.item_block(k));
+    if block.is_some() {
+        format!("block.{ns}.{path}")
+    } else {
+        format!("item.{ns}.{path}")
+    }
+}
+
+/// `MaterialChecklist.entry` for a book: the item's name (hovering shows it) in blue, or green
+/// with a tick when done, then the count and the stacks it makes.
+fn checklist_entry(host: &dyn Host, item: &str, amount: u32, unfinished: bool) -> Tag {
+    let mut name = Compound::new();
+    name.insert(
+        "translate".into(),
+        Tag::String(description_id(host, item).as_str().into()),
+    );
+    let mut hover = Compound::new();
+    hover.insert("action".into(), Tag::String("show_item".into()));
+    hover.insert("id".into(), Tag::String(item.into()));
+    name.insert("hover_event".into(), Tag::Compound(hover));
+    let mut extra = vec![Tag::Compound(name)];
+    if !unfinished {
+        extra.push(text_tag(" \u{2714}", None, Vec::new()));
+    }
+    extra.push(text_tag(
+        &format!("\n x{amount}"),
+        Some("black"),
+        Vec::new(),
+    ));
+    extra.push(text_tag(
+        &format!(" | {}\u{25A4} +{}\n", amount / 64, amount % 64),
+        Some("gray"),
+        Vec::new(),
+    ));
+    text_tag(
+        "",
+        Some(if unfinished { "blue" } else { "dark_green" }),
+        extra,
+    )
+}
+
+/// `new ItemStack(item).getMaxDamage()`.
+fn max_damage(host: &dyn Host, item: &str) -> u32 {
+    packages::body::item_key(host, item)
+        .and_then(|key| host.max_damage(key))
+        .unwrap_or(0)
+}
+
+/// `MaterialChecklist.createWrittenBook`: five entries a page, the missing ones first, each
+/// page ending in a blue (or green) ">>>" when another follows.
+fn checklist_book(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> {
+    const PER_PAGE: usize = 5;
+    let mut pages: Vec<Tag> = Vec::new();
+    if c.not_loaded {
+        let mut t = Compound::new();
+        t.insert(
+            "translate".into(),
+            Tag::String("create.materialChecklist.blocksNotLoaded".into()),
+        );
+        pages.push(text_tag("\n\u{a7}c", None, vec![Tag::Compound(t)]));
+    }
+    // Sorted by the English name (the server has no other: `display::item_name`).
+    let name = super::display::item_name;
+    let (missing, done) = c.entries(name, |item| max_damage(host, item));
+    let mut page: Vec<Tag> = Vec::new();
+    let mut written = 0;
+    for (list, unfinished, more) in [(&missing, true, "blue"), (&done, false, "dark_green")] {
+        for (item, n) in list {
+            if written == PER_PAGE {
+                written = 0;
+                page.push(text_tag("\n >>>", Some(more), Vec::new()));
+                pages.push(text_tag("", None, std::mem::take(&mut page)));
+            }
+            written += 1;
+            page.push(checklist_entry(host, item, *n, unfinished));
+        }
+    }
+    pages.push(text_tag("", None, page));
+    let raw = |t: Tag| {
+        let mut c = Compound::new();
+        c.insert("raw".into(), t);
+        Tag::Compound(c)
+    };
+    let mut content = Compound::new();
+    content.insert(
+        "title".into(),
+        raw(Tag::String("\u{a7}9Material Checklist".into())),
+    );
+    content.insert("author".into(), Tag::String("Schematicannon".into()));
+    content.insert("generation".into(), Tag::Int(0));
+    content.insert(
+        "pages".into(),
+        Tag::List(pages.into_iter().map(raw).collect()),
+    );
+    content.insert("resolved".into(), Tag::Byte(1));
+    let mut book = packages::body::new_stack(host, "minecraft:written_book", 1)?;
+    let mut patch = Compound::new();
+    patch.insert(
+        "minecraft:written_book_content".into(),
+        Tag::Compound(content),
+    );
+    patch.insert("minecraft:custom_name".into(), checklist_name(Some("blue")));
+    book.apply_components(&patch).ok()?;
+    Some(book)
+}
+
+/// `CreateLang.translateDirect("materialChecklist")`, not italic.
+fn checklist_name(color: Option<&str>) -> Tag {
+    let mut c = Compound::new();
+    c.insert(
+        "translate".into(),
+        Tag::String("create.materialChecklist".into()),
+    );
+    if let Some(color) = color {
+        c.insert("color".into(), Tag::String(color.into()));
+    }
+    c.insert("italic".into(), Tag::Byte(0));
+    Tag::Compound(c)
+}
+
+/// `MaterialChecklist.createWrittenClipboard`: seven entries a page, each beside its item; the
+/// done ones ticked.
+fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> {
+    use create_engine::clipboard::{Content, Entry, Kind};
+    const PER_PAGE: usize = 7;
+    // Sorted by the English name (the server has no other: `display::item_name`).
+    let name = super::display::item_name;
+    let mut pages = Vec::new();
+    let mut page = Vec::new();
+    if c.not_loaded {
+        page.push(Entry {
+            checked: false,
+            text: "create.materialChecklist.blocksNotLoaded".to_owned(),
+            icon: None,
+        });
+    }
+    let (missing, done) = c.entries(name, |item| max_damage(host, item));
+    let mut written = 0;
+    for (list, finished) in [(&missing, false), (&done, true)] {
+        for (item, n) in list {
+            if written == PER_PAGE {
+                written = 0;
+                page.push(Entry {
+                    checked: finished,
+                    text: ">>>".into(),
+                    icon: None,
+                });
+                pages.push(std::mem::take(&mut page));
+            }
+            written += 1;
+            page.push(Entry {
+                checked: finished,
+                text: format!("{}\n x{n} | {}\u{25A4} +{}", name(item), n / 64, n % 64),
+                icon: Some((item.clone(), if finished { 0 } else { *n as i32 })),
+            });
+        }
+    }
+    pages.push(page);
+    let clip = packages::body::new_stack(host, "create:clipboard", 1)?;
+    let content = Content {
+        kind: Kind::Written,
+        pages,
+        read_only: true,
+        previously_opened_page: 0,
+    };
+    let mut clip = super::display::clipboard::with_content(&clip, Some(&content));
+    let mut patch = Compound::new();
+    patch.insert("minecraft:custom_name".into(), checklist_name(None));
+    clip.apply_components(&patch).ok()?;
+    Some(clip)
+}
+
+/// `ItemRequirement.of(Entity)`: an item frame its frame and the item in it, an armor stand
+/// itself and what it wears and holds; any other entity can't be printed.
+fn entity_requirement(nbt: &Compound) -> Requirement {
+    let kind = text(nbt.get(&"id".into()));
+    let item_of = |t: &Tag| match t {
+        Tag::Compound(c) => {
+            let id = text(c.get(&"id".into()));
+            (!id.is_empty() && id != "minecraft:air").then_some((id, 1))
+        }
+        _ => None,
+    };
+    match kind.as_str() {
+        "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+            let mut items = vec![(kind.clone(), 1)];
+            items.extend(nbt.get(&"Item".into()).and_then(item_of));
+            Requirement::Items(items)
+        }
+        "minecraft:armor_stand" => {
+            let mut items = vec![("minecraft:armor_stand".to_owned(), 1)];
+            for key in ["ArmorItems", "HandItems"] {
+                if let Some(Tag::List(l)) = nbt.get(&key.into()) {
+                    items.extend(l.iter().filter_map(item_of));
+                }
+            }
+            if let Some(Tag::Compound(eq)) = nbt.get(&"equipment".into()) {
+                items.extend(eq.values().filter_map(item_of));
+            }
+            Requirement::Items(items)
+        }
+        _ => Requirement::Invalid,
+    }
+}
+
+/// The stack in the player's selected slot, and that slot.
+fn held(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<(u32, ItemStack)> {
+    let slot = u32::try_from(player.selected_slot(&*lv.host)?).ok()?;
+    let stack = player
+        .inventory_slots(&*lv.host)?
+        .into_iter()
+        .find(|(s, _)| *s == slot)?
+        .1;
+    Some((slot, stack))
+}
+
+/// `ServerSchematicLoader.handleInstantSchematic`: the instant conversion the client asks for
+/// after saving locally. It requires the player's real selected quill and produces the receipt
+/// item in that same slot after publication.
+fn save_quill(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    a: [i32; 3],
+    b: [i32; 3],
+    file: &str,
+) -> QuillSave {
+    let host: &dyn Host = &*lv.host;
+    let Some(owner) = player.name(host).map(str::to_owned) else {
+        return QuillSave::Lines(vec!["No schematic owner".into()]);
+    };
+    let selected = held(lv, player)
+        .filter(|(_, stack)| item_is(host, stack, QUILL))
+        .map(|(slot, _)| slot);
+    let Some(mut item) = packages::body::new_stack(host, SCHEMATIC, 1) else {
+        return QuillSave::Lines(vec!["No schematic item".into()]);
+    };
+    let instance = host.instance_dir();
+    let receipt = match body::capture_to_upload(&instance, &owner, file, selected, || {
+        export(lv, a, b)
+    }) {
+        Ok(Some(receipt)) => receipt,
+        Ok(None) => return QuillSave::NotHeld,
+        Err(body::UploadError::TooLarge(size)) => return QuillSave::TooLarge(size),
+        Err(body::UploadError::Io(e)) => {
+            crate::create_log!("[create] An error occurred while saving schematic [{file}]: {e}");
+            return QuillSave::Lines(vec![
+                "Failed to save schematic, check logs for details".into(),
+            ]);
+        }
+    };
+    let file = receipt.file;
+    let mut lines = vec![format!("Saved as {file}")];
+    body::set_schematic_data(
+        &mut item,
+        &SchematicData::written(&file, &owner, receipt.size),
+    );
+    if player
+        .set_inventory_slot(&mut *lv.host, receipt.slot, Some(item))
+        .is_ok()
+    {
+        lines.push(format!("{file} written to the held schematic"));
+    }
+    QuillSave::Lines(lines)
+}
+
+/// What `save_quill` did: the lines it reports, the refusal for a file over the size limit, or
+/// nothing to say.
+enum QuillSave {
+    Lines(Vec<String>),
+    /// The main hand holds no quill: `handleInstantSchematic` returns without a word.
+    NotHeld,
+    TooLarge(u64),
+}
+
+/// Operator export is independent of the quill packet. Keep the ordinary root export available
+/// to the command and to manually supplied files; an instant command uses the checked quill path.
+fn debug_save(
+    lv: &mut ServerLevel<'_>,
+    player: Option<PlayerRef>,
+    a: [i32; 3],
+    b: [i32; 3],
+    name: &str,
+    instant: bool,
+) -> Vec<String> {
+    if instant {
+        return match player {
+            Some(player) => match save_quill(lv, player, a, b, name) {
+                QuillSave::Lines(lines) => lines,
+                QuillSave::NotHeld => vec!["Hold a schematic and quill in the main hand".into()],
+                QuillSave::TooLarge(size) => quill::too_large_plain(size).into(),
+            },
+            None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
+        };
+    }
+    let Some(bytes) = export(lv, a, b).and_then(|structure| body::encode_structure(&structure))
+    else {
+        return vec!["Failed to encode schematic".into()];
+    };
+    match body::write_export(&lv.host.instance_dir(), name, &bytes) {
+        Ok(file) => vec![format!("Saved as {file}")],
+        Err(e) => {
+            crate::create_log!("[create] An error occurred while saving schematic [{name}]: {e}");
+            vec!["Failed to save schematic, check logs for details".into()]
+        }
+    }
+}
+
+/// The table copies a root file to the player's upload folder or reuses their checked scoped
+/// save, then empties the input and issues a written schematic (`handleFinishedUpload`).
+fn upload(
+    lv: &mut ServerLevel<'_>,
+    player: &str,
+    pos: [i32; 3],
+    source: body::TableFile,
+) -> Vec<String> {
+    let file = source.name();
+    if block_of(lv.block(pos)) != Some(Block::SchematicTable) {
+        return vec![format!(
+            "no schematic table at {} {} {}",
+            pos[0], pos[1], pos[2]
+        )];
+    }
+    let items = slots(lv, pos);
+    // `SchematicTableMenu.canWrite` and its input slot's `mayPlace`.
+    let host: &dyn Host = &*lv.host;
+    let writable = items[0].as_ref().is_some_and(|s| {
+        let id = packages::body::item_id(host, s);
+        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC)
+    });
+    if !writable || items[1].is_some() {
+        return vec!["the table needs a blank schematic in and nothing out".into()];
+    }
+    let Ok(target) = body::Uploaded::new(player, file) else {
+        crate::create_log!(
+            "[create] Attempted Schematic Upload with non-supported Format: {player}/{file}"
+        );
+        return vec![format!("not a schematic file: {file}")];
+    };
+    let bytes = match body::read_for_table(&host.instance_dir(), target, &source) {
+        Ok(bytes) => bytes,
+        Err(body::UploadError::TooLarge(size)) => return quill::too_large_plain(size).into(),
+        Err(body::UploadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec![format!("no schematic {file} in schematics/")];
+        }
+        Err(body::UploadError::Io(e)) => {
+            crate::create_log!("[create] Failed to open schematic: {file}: {e}");
+            return vec![format!("upload of {file} failed")];
+        }
+    };
+    let Some(structure) = body::decode_structure(file, &bytes) else {
+        return vec![format!("upload of {file} failed")];
+    };
+    let Some(mut stack) = packages::body::new_stack(host, SCHEMATIC, 1) else {
+        return vec![format!("upload of {file} failed")];
+    };
+    let bounds = structure.size;
+    // `handleNewUpload` excludes a same-name copy before counting.
+    if let body::TableFile::Local(_) = &source {
+        if let Err(e) = body::store_upload(host, target, sch::SchematicUpload::Table, &bytes) {
+            crate::create_log!(
+                "[create] Exception Thrown when starting Upload: {player}/{file}: {e}"
+            );
+            return vec![format!("upload of {file} failed")];
+        }
+        crate::create_log!("[create] New Schematic Uploaded: {player}/{file}");
+    }
+    body::set_schematic_data(&mut stack, &SchematicData::written(file, player, bounds));
+    if !write_own(lv, pos, &[(0, None), (1, Some(stack))]) {
+        crate::create_log!(
+            "[create] Failed to finish schematic upload: {player}/{file}: table slots not written"
+        );
+        return vec![format!("upload of {file} failed")];
+    }
+    vec![format!(
+        "uploaded {file}: {}x{}x{}",
+        bounds[0], bounds[1], bounds[2]
+    )]
+}
+
+/// The held schematic deployed (`DeployTool.handleRightClick`, then `SchematicSyncPacket`):
+/// deployed at `anchor`, turned and mirrored as given.
+fn deploy(
+    lv: &mut ServerLevel<'_>,
+    player: Option<PlayerRef>,
+    file: &str,
+    anchor: [i32; 3],
+    rotation: Option<&str>,
+    mirror: Option<&str>,
+) -> String {
+    let rotation = match rotation.map(Rotation::parse) {
+        None => Rotation::None,
+        Some(Some(r)) => r,
+        Some(None) => {
+            return "rotation: none, clockwise_90, clockwise_180 or counterclockwise_90".into();
+        }
+    };
+    let mirror = match mirror.map(Mirror::parse) {
+        None => Mirror::None,
+        Some(Some(m)) => m,
+        Some(None) => return "mirror: none, left_right or front_back".into(),
+    };
+    let Some(player) = player else {
+        return format!("hold the schematic of {file}");
+    };
+    let Some((slot, mut stack)) = held(lv, player) else {
+        return format!("hold the schematic of {file}");
+    };
+    let mut data = body::schematic_data(&stack);
+    if !item_is(&*lv.host, &stack, SCHEMATIC) || data.file.as_deref() != Some(file) {
+        return format!("hold the schematic of {file}");
+    }
+    data.deployed = Some(true);
+    data.anchor = Some(anchor);
+    data.rotation = rotation;
+    data.mirror = mirror;
+    body::set_schematic_data(&mut stack, &data);
+    if player
+        .set_inventory_slot(&mut *lv.host, slot, Some(stack))
+        .is_err()
+    {
+        return format!("could not write the deployed schematic of {file} back to the held slot");
+    }
+    format!(
+        "deployed {file} at {} {} {} {} {}",
+        anchor[0],
+        anchor[1],
+        anchor[2],
+        rotation.name(),
+        mirror.name()
+    )
+}
+
+/// The player's stack in inventory slot `slot`, if it is a schematic.
+fn schematic_in(lv: &ServerLevel<'_>, player: PlayerRef, slot: u32) -> Option<ItemStack> {
+    let stack = player
+        .inventory_slots(&*lv.host)?
+        .into_iter()
+        .find(|(s, _)| *s == slot)?
+        .1;
+    item_is(&*lv.host, &stack, SCHEMATIC).then_some(stack)
+}
+
+/// `SchematicSyncPacket.handle`: the schematic in the slot deployed (or not), anchored, turned
+/// and mirrored as the client has it. `rest`: slot, deployed, rotation, mirror, anchor.
+pub(super) fn synced(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) {
+    if rest.len() < 16 {
+        return;
+    }
+    let int = |i: usize| {
+        let at = 4 + i * 4;
+        i32::from_le_bytes([rest[at], rest[at + 1], rest[at + 2], rest[at + 3]])
+    };
+    let slot = u32::from(rest[0]);
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let Some(mut stack) = schematic_in(&lv, player, slot) else {
+        return;
+    };
+    let mut data = body::schematic_data(&stack);
+    data.deployed = Some(rest[1] != 0);
+    data.anchor = Some([int(0), int(1), int(2)]);
+    data.rotation = Rotation::ALL[usize::from(rest[2]) % 4];
+    data.mirror = Mirror::ALL[usize::from(rest[3]) % 3];
+    body::set_schematic_data(&mut stack, &data);
+    if player
+        .set_inventory_slot(&mut *lv.host, slot, Some(stack))
+        .is_err()
+    {
+        crate::create_log!("[create] a synced schematic could not be written to slot {slot}");
+    }
+}
+
+/// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed at once, each
+/// block the world doesn't have already (and isn't unbreakable there) placed as the cannon
+/// places it, air left out (`creativePrintIncludesAir`, false by default), then its entities.
+pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) {
+    let Some(&slot) = rest.first() else {
+        return;
+    };
+    if player.game_mode(&*host) != Some(crate::platform::GameMode::Creative) {
+        return;
+    }
+    let access = Access::for_player(player.can_use_game_master_blocks(&*host));
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let Some(stack) = schematic_in(&lv, player, u32::from(slot)) else {
+        return;
+    };
+    let data = body::schematic_data(&stack);
+    if data.anchor.is_none() || data.deployed.is_none() {
+        return;
+    }
+    let Loaded {
+        mut printer,
+        entries,
+        entities,
+        air,
+    } = load(&lv, &data, access);
+    let mut w = World {
+        access,
+        lv: &mut lv,
+        pos: [0; 3],
+        found: None,
+    };
+    while printer.advance_placed(|i| entries[i as usize].defer) {
+        let target = printer.target();
+        if printer.stage == cn::Stage::Entities {
+            if let Some((_, e)) = entities.get(printer.entity_index as usize) {
+                w.place_entity(e);
+            }
+            continue;
+        }
+        // `shouldPlaceBlock` with every placement allowed.
+        if !w.loaded(target) {
+            continue;
+        }
+        let rel = printer.current;
+        let entry = printer.at(rel).map_or(&air, |i| &entries[i as usize]);
+        let here = w.spot(target);
+        if here.state == entry.state || here.unbreakable {
+            continue;
+        }
+        if let Some(delta) = entry.other {
+            let Some(other) = checked_add(target, delta) else {
+                continue;
+            };
+            if w.spot(other).unbreakable {
+                continue;
+            }
+        }
+        if entry.air {
+            continue;
+        }
+        // What the port's cannon leaves to a block placed with another: a door's upper half, a
+        // bed's head, a piston's head, a belt's middle.
+        if entry.ignore {
+            continue;
+        }
+        let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
+        match belt_to {
+            Some(to) => w.place_belt(target, state, to, &casings),
+            None => w.place_data(
+                target,
+                state,
+                entry.requirement.first_stack(),
+                printer.block_data(rel, entry).as_ref(),
+            ),
+        }
+    }
+}
+
+/// A cannon's options (`ConfigureSchematicannonPacket`) and state.
+fn cannon_command(lv: &mut ServerLevel<'_>, pos: [i32; 3], option: &[&str]) -> String {
+    let now = now(lv);
+    let configure = if option.is_empty() {
+        None
+    } else {
+        match Configure::parse(option) {
+            Some(c) => Some(c),
+            None => {
+                return "options: play, pause, stop, mode <0-3>, skip_missing <bool>, replace_block_entities <bool>".into();
+            }
+        }
+    };
+    with(lv.dim, |d| {
+        let Some(c) = d.cannons.get_mut(&pos) else {
+            return format!("no schematicannon at {} {} {}", pos[0], pos[1], pos[2]);
+        };
+        if let Some(o) = configure {
+            c.configure(now, o);
+        }
+        let line = describe(c);
+        if configure.is_some() {
+            d.wake(pos, now);
+        }
+        line
+    })
+}
+
+fn describe(c: &Cannon) -> String {
+    format!(
+        "schematicannon {} {} {}: {} {} fuel={} placed={}/{} target={:?} mode={} skip_missing={} replace_block_entities={} missing={:?} flying={}",
+        c.pos[0],
+        c.pos[1],
+        c.pos[2],
+        c.state.name(),
+        c.status.name(),
+        c.fuel,
+        c.blocks_placed,
+        c.blocks_to_place,
+        c.target(),
+        c.options.replace_mode,
+        c.options.skip_missing,
+        c.options.replace_block_entities,
+        c.missing,
+        c.flying.len()
+    )
+}
+
+/// A column's cannons (`write`: state, status, fuel, options, progress, the barrel's rest and the
+/// blocks in flight; the printer itself starts over when loaded, as Create's server does), as an
+/// older version saved them under `create_schematics`: what their block entities keep.
+fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+    if !present() {
+        return;
+    }
+    let now = now(lv);
+    let host: &dyn Host = &*lv.host;
+    let state_text = |id: u32| {
+        interned(id)
+            .and_then(|s| host.block_state_string(s))
+            .unwrap_or_else(|| sch::AIR.to_owned())
+    };
+    let list: Vec<Tag> = with(lv.dim, |d| {
+        let mut cannons: Vec<&Cannon> = d
+            .cannons
+            .values()
+            .filter(|c| [c.pos[0] >> 4, c.pos[2] >> 4] == chunk)
+            .collect();
+        cannons.sort_by_key(|c| c.pos);
+        cannons
+            .into_iter()
+            .map(|c| {
+                let flying = c
+                    .flying
+                    .iter()
+                    .map(|f| {
+                        // A prepaid shot held by the server policy resumes on the first
+                        // tick after a world restart with its block allowed again.
+                        let left = if f.land_at == u64::MAX {
+                            0
+                        } else {
+                            ticks_left(f.land_at, now)
+                        };
+                        let mut entity = Vec::new();
+                        if let Some(e) = &f.entity {
+                            entity.push((
+                                "Entity",
+                                Tag::compound([
+                                    ("Nbt", body::to_game(&e.nbt)),
+                                    (
+                                        "Pos",
+                                        Tag::List(
+                                            e.pos
+                                                .iter()
+                                                .map(|v| Tag::Double(v.to_bits()))
+                                                .collect(),
+                                        ),
+                                    ),
+                                    ("Block", Tag::IntArray(e.block_pos.to_vec())),
+                                    ("Rotation", Tag::String(e.rotation.name().into())),
+                                    ("Mirror", Tag::String(e.mirror.name().into())),
+                                ]),
+                            ));
+                        }
+                        Tag::compound(
+                            entity
+                                .into_iter()
+                                .chain([
+                                    (
+                                        "Target",
+                                        Tag::IntArray(vec![
+                                            f.target[0],
+                                            f.target[1],
+                                            f.target[2],
+                                            left,
+                                            i32::try_from(f.total).unwrap_or(i32::MAX),
+                                        ]),
+                                    ),
+                                    (
+                                        "BlockState",
+                                        Tag::String(state_text(f.state).as_str().into()),
+                                    ),
+                                    (
+                                        "BeltTo",
+                                        Tag::IntArray(f.belt_to.map_or(Vec::new(), |t| t.to_vec())),
+                                    ),
+                                    (
+                                        "Casing",
+                                        Tag::IntArray(
+                                            f.casings.iter().map(|c| i32::from(*c)).collect(),
+                                        ),
+                                    ),
+                                ])
+                                .chain(f.stack.iter().map(|(id, count)| {
+                                    (
+                                        "Stack",
+                                        Tag::compound([
+                                            ("id", Tag::String(id.as_str().into())),
+                                            ("count", Tag::Long(i64::from(*count))),
+                                        ]),
+                                    )
+                                }))
+                                .chain(f.data.iter().map(|d| ("Data", body::to_game(d)))),
+                        )
+                    })
+                    .collect();
+                // Fuel, the options, progress and the barrel's resting yaw.
+                let nums = vec![
+                    c.fuel,
+                    i32::from(c.options.replace_mode),
+                    i32::from(c.options.skip_missing),
+                    i32::from(c.options.replace_block_entities),
+                    c.blocks_placed,
+                    c.blocks_to_place,
+                    c.default_yaw.to_bits() as i32,
+                ];
+                let mut e = vec![
+                    ("Pos", Tag::IntArray(c.pos.to_vec())),
+                    ("Nums", Tag::IntArray(nums)),
+                    ("State", Tag::String(c.state.name().into())),
+                    ("Status", Tag::String(c.status.name().into())),
+                    ("FlyingBlocks", Tag::List(flying)),
+                ];
+                if let Some(m) = &c.missing {
+                    e.push(("MissingItem", Tag::String(m.as_str().into())));
+                }
+                Tag::compound(e)
+            })
+            .collect()
+    });
+    if !list.is_empty() {
+        data.insert(KEY.into(), Tag::compound([("cannons", Tag::List(list))]));
+    }
+}
+
+/// Cannons back, ticked at once (`read`; the schematic in slot 0 loads again, the cannon paused
+/// and ready): from an older version's column data, or one block entity's.
+fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
+    let Some(Tag::List(list)) = data.get(&"cannons".into()) else {
+        return;
+    };
+    let now = now(lv);
+    let host: &dyn Host = &*lv.host;
+    let cannons: Vec<Cannon> = list
+        .iter()
+        .filter_map(|t| {
+            let Tag::Compound(c) = t else { return None };
+            let p = ints(c.get(&"Pos".into()));
+            let pos = [*p.first()?, *p.get(1)?, *p.get(2)?];
+            let mut cannon = cannon_from_nums(pos, &ints(c.get(&"Nums".into())));
+            let state = text(c.get(&"State".into()));
+            cannon.state = cn::State::ALL
+                .into_iter()
+                .find(|s| s.name() == state)
+                .unwrap_or_default();
+            cannon.status = cn::Status::parse(&text(c.get(&"Status".into()))).unwrap_or_default();
+            let missing = text(c.get(&"MissingItem".into()));
+            cannon.missing = (!missing.is_empty()).then_some(missing);
+            if let Some(Tag::List(f)) = c.get(&"FlyingBlocks".into()) {
+                for t in f {
+                    let Tag::Compound(f) = t else { continue };
+                    let t = ints(f.get(&"Target".into()));
+                    // A launched entity (`ForEntity`): its data and where it lands.
+                    let entity = match f.get(&"Entity".into()) {
+                        Some(Tag::Compound(e)) => {
+                            let pos = match e.get(&"Pos".into()) {
+                                Some(Tag::List(l)) if l.len() == 3 => {
+                                    let d = |t: &Tag| match t {
+                                        Tag::Double(v) => finite_f64(f64::from_bits(*v)),
+                                        _ => 0.0,
+                                    };
+                                    [d(&l[0]), d(&l[1]), d(&l[2])]
+                                }
+                                _ => [0.0; 3],
+                            };
+                            let b = ints(e.get(&"Block".into()));
+                            e.get(&"Nbt".into()).map(|n| {
+                                Box::new(cn::PlacedEntity {
+                                    nbt: body::to_engine(n),
+                                    pos,
+                                    block_pos: [
+                                        b.first().copied().unwrap_or(0),
+                                        b.get(1).copied().unwrap_or(0),
+                                        b.get(2).copied().unwrap_or(0),
+                                    ],
+                                    rotation: Rotation::parse(&text(e.get(&"Rotation".into())))
+                                        .unwrap_or_default(),
+                                    mirror: Mirror::parse(&text(e.get(&"Mirror".into())))
+                                        .unwrap_or_default(),
+                                })
+                            })
+                        }
+                        _ => None,
+                    };
+                    let state = match host.block_state_id(&text(f.get(&"BlockState".into()))) {
+                        Some(s) => intern(s),
+                        None if entity.is_some() => 0,
+                        None => continue,
+                    };
+                    if t.len() != 5 {
+                        continue;
+                    }
+                    let to = ints(f.get(&"BeltTo".into()));
+                    let stack = f.get(&"Stack".into()).and_then(|tag| {
+                        let Tag::Compound(stack) = tag else {
+                            return None;
+                        };
+                        let (Some(Tag::String(id)), Some(Tag::Long(count))) =
+                            (stack.get(&"id".into()), stack.get(&"count".into()))
+                        else {
+                            return None;
+                        };
+                        let count = u32::try_from(*count).ok()?;
+                        (count > 0).then(|| (id.to_string_lossy(), count))
+                    });
+                    let blocked = entity.is_none()
+                        && (interned(state)
+                            .is_some_and(|s| crate::glue::placement::forbidden(host, s))
+                            || stack
+                                .as_ref()
+                                .is_some_and(|(id, _)| crate::server_placement_banned(id))
+                            || (to.len() == 3
+                                && (crate::server_placement_banned("create:shaft")
+                                    || crate::server_placement_banned("create:belt_connector"))));
+                    cannon.flying.push(cn::Flying {
+                        target: [t[0], t[1], t[2]],
+                        state,
+                        belt_to: (to.len() == 3).then(|| [to[0], to[1], to[2]]),
+                        casings: ints(f.get(&"Casing".into()))
+                            .iter()
+                            .map(|c| (*c).clamp(0, 2) as u8)
+                            .collect(),
+                        stack,
+                        data: f.get(&"Data".into()).map(body::to_engine),
+                        entity,
+                        total: u32::try_from(t[4].max(0)).unwrap_or(0),
+                        land_at: if blocked {
+                            u64::MAX
+                        } else {
+                            lands_at(now, t[3])
+                        },
+                    });
+                }
+            }
+            cannon.last = now;
+            Some(cannon)
+        })
+        .collect();
+    with(lv.dim, |d| {
+        for c in cannons {
+            let pos = c.pos;
+            d.cannons.insert(pos, c);
+            d.sent.remove(&pos);
+            d.wake(pos, now);
+        }
+    });
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use body::TableFile::{Local, Saved};
+
+    #[test]
+    fn table_only_decodes_indexed_uploads_for_its_own_backing() {
+        assert_eq!(
+            SchematicAction::decode(TABLE_MENU, Some(TABLE_MENU), screens::UPLOAD + 1),
+            Some(SchematicAction::Upload(TableUpload(1)))
+        );
+        for id in [i32::MIN, 0, screens::UPLOAD - 1] {
+            assert_eq!(TableUpload::decode(id), None);
+        }
+        assert_eq!(
+            TableUpload::decode(i32::MAX),
+            Some(TableUpload((i32::MAX - screens::UPLOAD) as usize))
+        );
+        for (menu, block) in [
+            (TABLE_MENU, None),
+            (TABLE_MENU, Some(CANNON_MENU)),
+            (CANNON_MENU, Some(CANNON_MENU)),
+            ("create:toolbox", Some(TABLE_MENU)),
+        ] {
+            assert_eq!(SchematicAction::decode(menu, block, screens::UPLOAD), None);
+        }
+    }
+
+    #[test]
+    fn table_selection_cannot_escape_the_players_current_list() {
+        let root = || Local("root.nbt".into());
+        let saved = || Saved("saved.nbt".into());
+        let select = |id, files| match SchematicAction::decode(TABLE_MENU, Some(TABLE_MENU), id) {
+            Some(SchematicAction::Upload(action)) => action.select(files),
+            _ => None,
+        };
+        assert_eq!(select(screens::UPLOAD, vec![root()]), Some(root()));
+        // The same ordinal resolves to the owner's save only if the authenticated list includes it.
+        assert_eq!(
+            select(screens::UPLOAD + 1, vec![root(), saved()]),
+            Some(saved())
+        );
+        assert_eq!(select(screens::UPLOAD + 1, vec![root()]), None);
+        assert_eq!(select(screens::UPLOAD, vec![]), None);
+        assert_eq!(select(screens::UPLOAD - 1, vec![root()]), None);
+        assert_eq!(select(i32::MAX, vec![root(), saved()]), None);
+    }
+
+    #[test]
+    fn quick_move_accepts_changed_and_unchanged_writes_and_refuses_only_errors() {
+        for accepted in [Ok::<bool, ()>(true), Ok(false)] {
+            let mut written = None;
+            let moved = quick_move_slot(10, 3, 4, Some, |dest| {
+                written = Some(dest);
+                accepted
+            });
+            assert_eq!(moved, Some(Some(6)));
+            assert_eq!(written, Some(7));
+
+            let mut made = Vec::new();
+            let moved = quick_move_slot(
+                4,
+                3,
+                10,
+                |count| {
+                    made.push(count);
+                    Some(count)
+                },
+                |_| accepted,
+            );
+            assert_eq!(moved, Some(None));
+            assert_eq!(made, [7]);
+        }
+        let mut written = false;
+        let moved = quick_move_slot(10, 3, 4, Some, |_| {
+            written = true;
+            Err::<bool, ()>(())
+        });
+        assert_eq!(moved, None);
+        assert!(written);
+    }
+
+    #[test]
+    fn quick_move_builds_every_count_before_writing() {
+        // The destination count cannot be built: no write, so no clear and no debit.
+        let mut written = false;
+        let moved = quick_move_slot(
+            10,
+            3,
+            4,
+            |count| (count != 7).then_some(count),
+            |_| {
+                written = true;
+                Ok::<bool, ()>(true)
+            },
+        );
+        assert_eq!(moved, None);
+        assert!(!written);
+
+        // The positive remainder cannot be built: the destination is not touched either.
+        let moved = quick_move_slot(
+            10,
+            3,
+            4,
+            |count| (count != 6).then_some(count),
+            |_| {
+                written = true;
+                Ok::<bool, ()>(true)
+            },
+        );
+        assert_eq!(moved, None);
+        assert!(!written);
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use crate::platform::testing::FakeHost;
+
+    #[test]
+    fn an_exported_entity_sits_at_its_offset_from_the_boxs_corner() {
+        let nbt = |tile: Option<[i32; 3]>| {
+            let mut c = Compound::new();
+            if let Some(t) = tile {
+                c.insert("block_pos".into(), Tag::IntArray(t.to_vec()));
+            }
+            c
+        };
+        let stand = entity_info(
+            [10, 64, -5],
+            "minecraft:armor_stand",
+            [12.5, 65.0, -3.5],
+            nbt(None),
+        )
+        .unwrap();
+        assert_eq!(stand.pos, [2.5, 1.0, 1.5]);
+        assert_eq!(stand.block_pos, [2, 1, 1]);
+        let painting = entity_info(
+            [10, 64, -5],
+            "minecraft:painting",
+            [12.0, 66.0, -4.5],
+            nbt(Some([11, 66, -5])),
+        )
+        .unwrap();
+        assert_eq!(painting.block_pos, [1, 2, 0]);
+    }
+
+    #[test]
+    fn aim_data_decodes_only_its_five_numbers_and_a_finite_yaw() {
+        let yaw = 135.0f32.to_bits() as i32;
+        assert_eq!(decode_aim(&[1, 4, -5, 6, yaw]), (Some([4, -5, 6]), 135.0));
+        assert_eq!(decode_aim(&[0, 4, -5, 6, yaw]), (None, 135.0));
+        let nan = f32::NAN.to_bits() as i32;
+        assert_eq!(decode_aim(&[1, 0, 0, 0, nan]), (Some([0, 0, 0]), 0.0));
+        let inf = f32::INFINITY.to_bits() as i32;
+        assert_eq!(decode_aim(&[0, 0, 0, 0, inf]), (None, 0.0));
+        assert_eq!(decode_aim(&[1, 2, 3, 4]), (None, 0.0));
+        assert_eq!(decode_aim(&[]), (None, 0.0));
+    }
+
+    #[test]
+    fn a_saved_cannon_never_has_negative_counts_or_a_non_finite_yaw() {
+        let nan = f32::NAN.to_bits() as i32;
+        let c = cannon_from_nums([1, 2, 3], &[i32::MIN, 9, 1, 1, -7, i32::MIN + 1, nan]);
+        assert_eq!(c.pos, [1, 2, 3]);
+        assert_eq!((c.fuel, c.blocks_placed, c.blocks_to_place), (0, 0, 0));
+        assert_eq!(c.default_yaw, 0.0);
+        assert_eq!(c.options.replace_mode, 3);
+        assert!(c.options.skip_missing && c.options.replace_block_entities);
+
+        let yaw = (-45.0f32).to_bits() as i32;
+        let c = cannon_from_nums([0; 3], &[400, -1, 0, 0, 12, i32::MAX, yaw]);
+        assert_eq!(
+            (c.fuel, c.blocks_placed, c.blocks_to_place),
+            (400, 12, i32::MAX)
+        );
+        assert_eq!(c.default_yaw, -45.0);
+        assert_eq!(c.options.replace_mode, 0);
+
+        let c = cannon_from_nums([0; 3], &[]);
+        assert_eq!((c.fuel, c.blocks_placed, c.blocks_to_place), (0, 0, 0));
+        assert_eq!(c.default_yaw, 0.0);
+    }
+
+    #[test]
+    fn flight_ticks_survive_extreme_clocks_and_saved_values() {
+        assert_eq!(ticks_left(10, 4), 5);
+        assert_eq!(ticks_left(4, 10), 0);
+        assert_eq!(ticks_left(u64::MAX, 0), i32::MAX);
+        assert_eq!(ticks_left(u64::MAX, u64::MAX), 0);
+        assert_eq!(ticks_left(5, u64::MAX), 0);
+
+        assert_eq!(lands_at(100, 7), 108);
+        assert_eq!(lands_at(100, -3), 101);
+        assert_eq!(lands_at(100, i32::MIN), 101);
+        assert_eq!(lands_at(u64::MAX, i32::MAX), u64::MAX);
+        assert_eq!(lands_at(u64::MAX - 1, 5), u64::MAX);
+        assert_eq!(
+            lands_at(0, i32::MAX),
+            u64::from(i32::MAX.unsigned_abs()) + 1
+        );
+    }
+
+    #[test]
+    fn world_closed_forgets_cannons_events_states_and_uploads() {
+        let host = FakeHost::new();
+        let state = crate::platform::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
+        assert_eq!(intern(state), 1);
+        with(0, |d| {
+            d.cannons
+                .insert([0; 3], Cannon::new([0; 3], Options::default()));
+        });
+        EVENTS.with_borrow_mut(|e| e.push(Event::Wake(0, [0; 3], true)));
+        UPLOADS.with_borrow_mut(|u| {
+            u.push((
+                0,
+                "p".into(),
+                [0; 3],
+                body::TableFile::Local("a.nbt".into()),
+            ))
+        });
+        assert!(present());
+
+        Schematics.world_closed();
+
+        assert!(!present());
+        assert!(EVENTS.with_borrow(Vec::is_empty));
+        assert!(UPLOADS.with_borrow(Vec::is_empty));
+        assert_eq!(interned(1), None);
+    }
+
+    #[test]
+    fn an_unloaded_column_forgets_what_its_cannons_were_last_given() {
+        let (inside, outside) = ([3, 64, 5], [40, 64, 5]);
+        with(0, |d| {
+            for pos in [inside, outside] {
+                d.cannons.insert(pos, Cannon::new(pos, Options::default()));
+                d.wake(pos, 1);
+                d.sent.insert(pos, None);
+                d.sent_data.insert(pos, vec![1, 2]);
+            }
+        });
+
+        Schematics.chunk_unload(0, [0, 0]);
+
+        with(0, |d| {
+            assert!(!d.cannons.contains_key(&inside));
+            assert!(!d.sent.contains_key(&inside));
+            assert!(!d.sent_data.contains_key(&inside));
+            assert!(!d.wake_of.contains_key(&inside));
+            assert!(d.cannons.contains_key(&outside));
+            assert!(d.sent_data.contains_key(&outside));
+        });
+    }
+}
