@@ -1,0 +1,13 @@
+{
+  "sunrise:adapt_jar": "create",
+  "values": [
+    {
+      "id": "create:flowing_tea",
+      "required": false
+    },
+    {
+      "id": "create:tea",
+      "required": false
+    }
+  ]
+}

@@ -185,6 +185,19 @@ pub(crate) fn component_tables(
                 }
                 Err(error) => return Err(error.into()),
             };
+            // The prepared table predates registration of general entities.
+            // Include the frozen native declarations in the same sorted index
+            // used by components, tag lookup, and subsequent world reloads.
+            let general = mod_vocab::__private::general_entity_type_declarations();
+            let ids = if general.is_empty() {
+                ids
+            } else {
+                let mut all = ids.to_vec();
+                all.extend(general.iter().map(|entity| entity.id.clone()));
+                all.sort_unstable();
+                all.dedup();
+                all.into()
+            };
             Arc::new(EntityTypeTags::load(root, overlay, ids)?)
         }
         LoadEntityTags::Frozen(ids) => Arc::new(EntityTypeTags::load(root, overlay, ids.clone())?),

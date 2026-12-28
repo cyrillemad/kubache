@@ -95,16 +95,58 @@ impl BlockEntityPart for Display {
 
 /// Resolve every output before claiming the ingredient. A removed or malformed
 /// recipe leaves the original item available to pick up with an empty hand.
-fn outputs(host: &dyn ServerHost, input: &ItemStack) -> Option<Vec<ItemStack>> {
+fn matches_item(host: &dyn Host, spec: &str, item: &str) -> bool {
+    match spec.strip_prefix('#') {
+        Some(tag) => stacks::item_tagged(host, item, tag),
+        None => spec == item,
+    }
+}
+
+fn accepts(host: &dyn Host, recipe: &serde_json::Value, source: &str, tool: Option<&str>) -> bool {
+    let Some([arg]) = recipe["ingredients"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let matches =
+        |v: &serde_json::Value| v.as_str().is_some_and(|id| matches_item(host, id, source));
+    let required = match recipe.get("tool") {
+        None => "#farmersdelight:knives",
+        Some(value) => match value.as_str() {
+            Some(id) => id,
+            None => return false,
+        },
+    };
+    tool.is_none_or(|id| matches_item(host, required, id))
+        && (matches(arg) || arg.as_array().is_some_and(|a| a.iter().any(matches)))
+}
+
+struct Cut {
+    products: Vec<ItemStack>,
+    chances: Vec<f64>,
+    sound: String,
+}
+
+fn outputs(host: &dyn ServerHost, input: &ItemStack, tool: Option<&str>) -> Option<Cut> {
     let source = stacks::id(host, input);
     let recipes = host.recipes_of_type(CUTTING);
-    let recipe = recipes.iter().find(|r| {
-        let Some(args) = r.json["ingredients"].as_array() else {
-            return false;
-        };
-        args.len() == 1 && args[0].as_str() == Some(source.as_str())
-    })?;
-    resolve_results(host, &recipe.json["results"])
+    let recipe = recipes
+        .iter()
+        .find(|r| accepts(host, &r.json, &source, tool))?;
+    let rows = &recipe.json["results"];
+    Some(Cut {
+        products: resolve_results(host, rows)?,
+        chances: rows.as_array()?.iter().map(chance).collect::<Option<_>>()?,
+        sound: recipe.json["sound"]
+            .as_str()
+            .unwrap_or("farmersdelight:block.cutting_board.knife_cut")
+            .to_owned(),
+    })
+}
+
+fn chance(row: &serde_json::Value) -> Option<f64> {
+    match row.get("chance") {
+        None => Some(1.0),
+        Some(value) => value.as_f64().filter(|v| (0.0..=1.0).contains(v)),
+    }
 }
 
 fn resolve_results(host: &dyn Host, results: &serde_json::Value) -> Option<Vec<ItemStack>> {
@@ -146,28 +188,29 @@ fn use_board(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
     let cutting = slot.is_some() && held.is_some();
     let (next, drops, sound) = match (slot, held) {
         (None, Some(food)) => {
-            outputs(&*host, &food)?;
+            outputs(&*host, &food, None)?;
             (
                 Some(body::with_count(&food, 1)?),
                 Vec::new(),
-                "farmersdelight:block.cutting_board.place_item",
+                "farmersdelight:block.cutting_board.place_item".to_owned(),
             )
         }
         (Some(food), None) => (
             None,
             vec![food],
-            "farmersdelight:block.cutting_board.remove_item",
+            "farmersdelight:block.cutting_board.remove_item".to_owned(),
         ),
         (Some(food), Some(tool)) => {
-            if !stacks::item_tagged(host, &stacks::id(host, &tool), "farmersdelight:knives") {
-                return None;
+            let id = stacks::id(host, &tool);
+            let cut = outputs(&*host, &food, Some(&id))?;
+            let mut products = Vec::new();
+            for (stack, chance) in cut.products.into_iter().zip(cut.chances) {
+                if chance == 1.0 || f64::from(level.with_random(host, |r| r.next_float())?) < chance
+                {
+                    products.push(stack);
+                }
             }
-            let products = outputs(&*host, &food)?;
-            (
-                food.shrink(1),
-                products,
-                "farmersdelight:block.cutting_board.knife_cut",
-            )
+            (food.shrink(1), products, cut.sound)
         }
         (None, None) => return None,
     };
@@ -176,7 +219,7 @@ fn use_board(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
         if !entity.set_item_slot(h, tx, 0, next).map_err(|_| ())? {
             return Err(());
         }
-        if drops.is_empty() && !items::use_one(h, player, click.hand) {
+        if !cutting && drops.is_empty() && !items::use_one(h, player, click.hand) {
             return Err(());
         }
         Ok(())
@@ -195,7 +238,7 @@ fn use_board(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
         items::give_back(host, player, drop);
     }
     let at = click.pos.map(|x| f64::from(x) + 0.5);
-    let _ = level.play_sound(host, sound, at, SoundSource::Blocks, 0.8, 1.0, None);
+    let _ = level.play_sound(host, &sound, at, SoundSource::Blocks, 0.8, 1.0, None);
     Some(InteractionResult::Success)
 }
 
@@ -234,6 +277,31 @@ mod tests {
             let mut recipe = good.clone();
             recipe[1] = invalid;
             assert!(resolve_results(&host, &recipe).is_none());
+        }
+    }
+
+    #[test]
+    fn tool_and_alternatives_are_checked_before_consumption() {
+        let host = FakeHost::new();
+        let recipe = json!({"ingredients":[["minecraft:stone","minecraft:granite"]],"tool":"minecraft:iron_pickaxe"});
+        assert!(accepts(&host, &recipe, "minecraft:granite", None));
+        assert!(accepts(
+            &host,
+            &recipe,
+            "minecraft:stone",
+            Some("minecraft:iron_pickaxe")
+        ));
+        assert!(!accepts(
+            &host,
+            &recipe,
+            "minecraft:stone",
+            Some("minecraft:shears")
+        ));
+        assert!(!accepts(&host, &recipe, "minecraft:dirt", None));
+        assert_eq!(chance(&json!({})), Some(1.0));
+        assert_eq!(chance(&json!({"chance":0.75})), Some(0.75));
+        for value in [json!(-1), json!(1.1), json!("yes")] {
+            assert!(chance(&json!({"chance":value})).is_none());
         }
     }
 }

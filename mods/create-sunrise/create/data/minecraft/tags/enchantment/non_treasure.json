@@ -1,0 +1,13 @@
+{
+  "sunrise:adapt_jar": "create",
+  "values": [
+    {
+      "id": "create:capacity",
+      "required": false
+    },
+    {
+      "id": "create:potato_recovery",
+      "required": false
+    }
+  ]
+}

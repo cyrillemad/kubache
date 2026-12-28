@@ -418,7 +418,9 @@ pub(in crate::worldgen) fn load_block_tags(
 /// Whether `id` is in the fluid registry: vanilla's five fluids and every world fluid a mod
 /// registered (`TagLoader.ElementLookup.fromFrozenRegistry` over `Registries.FLUID`).
 pub(in crate::worldgen) fn registered_fluid(id: &str) -> bool {
-    crate::fluid::FluidKind::from_name(id).is_some()
+    // A native fluid can participate in a tag without having a placeable
+    // world state (for example a tank fluid). Only accept frozen keys.
+    crate::fluid::FluidKind::from_name(id).is_some() || mod_api::__private::fluid_key(id).is_some()
 }
 
 /// The fluid tags over the fluid registry (`registered_fluid`), as `TagLoader.loadPendingTags`
@@ -430,7 +432,14 @@ pub(in crate::worldgen) fn load_fluid_tags(
     overrides: &WorldgenOverrides,
     warnings: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<String>>, GeneratorError> {
-    load_fluid_tags_with(dir, overrides, warnings, registered_fluid)
+    let mut tags = load_fluid_tags_with(dir, overrides, warnings, registered_fluid)?;
+    // Bind nested tags against the complete registry first. Worldgen masks
+    // represent only fluids with block states. Keep an empty tag if all its
+    // members are virtual, and preserve the placeable members of mixed tags.
+    for members in tags.values_mut() {
+        members.retain(|id| crate::fluid::FluidKind::from_name(id).is_some());
+    }
+    Ok(tags)
 }
 
 /// [`load_fluid_tags`] with the registry as `known`, so a test can name its own fluids.

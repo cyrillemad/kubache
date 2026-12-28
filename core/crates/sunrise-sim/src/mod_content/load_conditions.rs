@@ -1,6 +1,46 @@
 //! Content-root condition selection through the owning reload snapshot.
 use super::*;
 
+/// A native port may adapt a tag from one of its own passive jars for staged
+/// registries. Only that jar contribution is superseded, never vanilla, another
+/// mod, or a world pack. Reject drift in the jar instead of dropping new IDs.
+fn adapts_jar_tag(native: &J, jar: &str, original: &J) -> Result<bool> {
+    if !matches!(native.get("sunrise:adapt_jar"), Some(J::Str(id)) if id == jar) {
+        return Ok(false);
+    }
+    let old = tag_list(original, "values");
+    let new = tag_list(native, "values");
+    if old.is_empty()
+        || old.len() != new.len()
+        || [native, original]
+            .iter()
+            .any(|doc| doc.get("replace").is_some() || doc.get("remove").is_some())
+        || !old.iter().zip(new).all(|(id, entry)| {
+            matches!(id, J::Str(_))
+                && entry.get("id") == Some(id)
+                && entry.get("required") == Some(&J::Bool(false))
+                && entry.get("remove").is_none()
+        })
+    {
+        return Err("native tag adaptation must preserve jar members in order".into());
+    }
+    Ok(true)
+}
+
+#[test]
+fn native_adaptation_is_jar_specific_and_preserves_every_member() {
+    let source: J = serde_json::from_str(r#"{"values":["example:a"]}"#).unwrap();
+    let adapted: J = serde_json::from_str(
+        r#"{"sunrise:adapt_jar":"one","values":[{"id":"example:a","required":false}]}"#,
+    )
+    .unwrap();
+    assert!(adapts_jar_tag(&adapted, "one", &source).unwrap());
+    assert!(!adapts_jar_tag(&adapted, "two", &source).unwrap());
+    assert!(!adapts_jar_tag(&source, "one", &source).unwrap());
+    let changed = serde_json::from_str(r#"{"values":["example:b"]}"#).unwrap();
+    assert!(adapts_jar_tag(&adapted, "one", &changed).is_err());
+}
+
 /// A tag file's `key` list (`values`, `remove`); empty where it has none.
 pub(super) fn tag_list<'a>(tag: &'a J, key: &str) -> &'a [J] {
     match tag.get(key) {
@@ -294,6 +334,17 @@ pub fn build_with_conditions(
                     )
                 })?;
                 let doc: J = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+                if let Some(jar) = layer.jar
+                    && m.content.files.contains(&file)
+                    && let Some(native) = group.layers.iter().find(|other| other.jar.is_none())
+                    && let Some(bytes) = native.data.read(&file)
+                {
+                    let local: J =
+                        serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+                    if adapts_jar_tag(&local, jar.id(), &doc).map_err(|e| format!("{file}: {e}"))? {
+                        continue;
+                    }
+                }
                 let Some(J::Arr(values)) = doc.get("values") else {
                     return Err(format!("{}: {file}: no values", m.id).into());
                 };

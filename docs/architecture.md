@@ -20,3 +20,18 @@ Create placement limits start disabled. Settings in `sunrise-mod-data/create/pla
 and `limits.cfg` persist across updates. Existing placement lists without world options keep
 fire spread and blast damage off. An unreadable or malformed placement file activates protective
 rules for that session. Inspect the warning and repair the file before reopening the world.
+
+## Native tags and network identity
+
+A native tag file with `sunrise:adapt_jar` names a passive JAR in the same mod.
+The loader accepts the adaptation only when every original string ID appears in
+the same order as an optional entry. It retains other packages' contributions
+and the base game entries. Recheck these four files when updating Create.
+Early registry passes cannot see every native ID. At server data load and after
+reload, verify both tea fluids, all four contraption types and both Create
+enchantments in the enchanting and non-treasure tags.
+
+World generation resolves nested fluid tags before projecting them onto fluids
+with block states. Item lookups include native general entities. Both peers
+append their entity IDs after existing protocol IDs in sorted order. Use the
+same engine revision and content on both sides when testing multiplayer.

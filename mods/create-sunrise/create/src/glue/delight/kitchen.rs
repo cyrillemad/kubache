@@ -24,6 +24,13 @@ pub(super) fn clear() {
     BOOK.with_borrow_mut(|b| *b = Book::default());
 }
 
+fn serving_count(result: &serde_json::Value) -> Option<u32> {
+    match result.get("count") {
+        None => Some(1),
+        Some(n) => u32::try_from(n.as_u64()?).ok().filter(|n| *n > 0),
+    }
+}
+
 pub(super) fn reload(cx: &dyn ReloadContext) {
     let keys: HashMap<_, _> = cx
         .item_keys()
@@ -58,6 +65,7 @@ pub(super) fn reload(cx: &dyn ReloadContext) {
                     ingredients,
                     bowl,
                     output,
+                    count: serving_count(&j["results"][0])?,
                     ticks,
                 },
             ))
@@ -76,6 +84,7 @@ pub(super) fn reload(cx: &dyn ReloadContext) {
                 ingredients: vec![*key],
                 bowl: false,
                 output: result.item(),
+                count: 1,
                 ticks: kitchen::STOVE_TICKS,
             });
         }
@@ -392,12 +401,12 @@ impl Machine {
                 .and_then(|s| {
                     s.item().map(|k| {
                         k == dish.output
-                            && s.count() < limit
+                            && dish.fits(s.count(), limit)
                             && s.to_owned()
                                 .is_some_and(|o| o.same_components(&ItemStack::of(k)))
                     })
                 })
-                .unwrap_or(true);
+                .unwrap_or_else(|| dish.fits(0, limit));
             (elapsed, bowl, room)
         }) else {
             return;
@@ -427,15 +436,22 @@ impl Machine {
                         let result =
                             if let Some(mut out) = v.item_slot(output).and_then(|s| s.to_owned()) {
                                 if out.item() != dish.output
-                                    || out.count() >= limit
+                                    || !dish.fits(out.count(), limit)
                                     || !out.same_components(&ItemStack::of(dish.output))
                                 {
                                     return Err(());
                                 }
-                                out.grow(1).map_err(|_| ())?;
+                                out.grow(dish.count).map_err(|_| ())?;
                                 out
                             } else {
-                                ItemStack::of(dish.output)
+                                if !dish.fits(0, limit) {
+                                    return Err(());
+                                }
+                                let mut stack = ItemStack::of(dish.output);
+                                if dish.count > 1 {
+                                    stack.grow(dish.count - 1).map_err(|_| ())?;
+                                }
+                                stack
                             };
                         v.set_item_slot(output, Some(result)).map_err(|_| ())?;
                         v.set_nbt(timer.into(), None);
@@ -509,7 +525,13 @@ fn screen(host: &dyn ClientHost, pot: bool) -> MenuScreen {
     sorted.sort_by_key(|r| &r.id);
     let previews: Vec<_> = sorted
         .into_iter()
-        .map(|r| stacks::stack(host, r.json["results"][0]["id"].as_str()?, 1))
+        .map(|r| {
+            stacks::stack(
+                host,
+                r.json["results"][0]["id"].as_str()?,
+                serving_count(&r.json["results"][0])?,
+            )
+        })
         .collect();
     MenuScreen::new(layout).with_draw(move |host, frame, draw| {
         let [x, y] = frame.origin;

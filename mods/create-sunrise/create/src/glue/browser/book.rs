@@ -354,6 +354,11 @@ fn decode(h: &dyn ClientHost, kind: &'static str, r: &Recipe) -> Option<Card> {
             .map(|v| Slot::input(h, v))
             .collect::<Option<_>>()?;
     }
+    if kind == "farmersdelight:cutting" {
+        if let Some(tool) = j.get("tool") {
+            c.inputs.push(Slot::input(h, tool)?);
+        }
+    }
     if c.outputs.is_empty() {
         if !r.results.is_empty() {
             c.outputs = r.results.iter().cloned().map(Slot::one).collect();

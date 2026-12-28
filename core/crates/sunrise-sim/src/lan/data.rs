@@ -59,6 +59,25 @@ pub const SYNCHRONIZED: &[&str] = &[
 /// Append validated load declarations after vanilla, preserving its numeric IDs.
 /// Both the LAN server and a client's prepared built-ins use this same ordering.
 pub fn with_custom_stats(mut builtin: Builtin) -> Builtin {
+    // General entities participate in entity type tags. Their protocol IDs
+    // must agree on both peers and in the content-identity check. Keep all
+    // existing IDs, then append only missing declarations in canonical order.
+    let general = mod_api::__private::general_entity_type_declarations();
+    if !general.is_empty() {
+        let ids = builtin
+            .registries
+            .entry("minecraft:entity_type".into())
+            .or_default();
+        let mut names = std::mem::take(&mut ids.names);
+        let mut extra: Vec<_> = general.iter().map(|entity| &entity.id).collect();
+        extra.sort_unstable();
+        for name in extra {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        *ids = sunrise_protocol::registry::Ids::from_names(names);
+    }
     let custom = mod_api::__private::custom_stat_declarations();
     if !custom.is_empty() {
         let ids = builtin

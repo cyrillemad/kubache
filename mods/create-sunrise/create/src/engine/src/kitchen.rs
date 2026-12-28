@@ -7,12 +7,18 @@ pub struct Dish<K> {
     pub ingredients: Vec<K>,
     pub bowl: bool,
     pub output: K,
+    pub count: u32,
     pub ticks: i32,
 }
 
 pub type Slots<K> = [Option<(K, u32)>; 6];
 
 impl<K: Eq + Copy> Dish<K> {
+    /// A serving must fit in full before any ingredient is consumed.
+    pub fn fits(&self, occupied: u32, limit: u32) -> bool {
+        self.count != 0 && self.count <= limit.saturating_sub(occupied)
+    }
+
     /// Shapeless. A duplicate may be spread over slots or in one stack.
     /// Additional stacks of a matching ingredient are stock for later servings.
     pub fn portion(&self, slots: &Slots<K>) -> Option<[u32; 6]> {
@@ -95,8 +101,12 @@ mod tests {
             ingredients: vec![1, 1, 2],
             bowl: true,
             output: 4,
+            count: 2,
             ticks: 100,
         };
+        assert!(soup.fits(62, 64));
+        assert!(!soup.fits(63, 64));
+        assert!(!soup.fits(0, 1));
         let mut slots = [Some((2, 3)), None, Some((1, 1)), None, None, None];
         assert_eq!(soup.portion(&slots), None);
         slots[4] = Some((1, 2));
