@@ -536,7 +536,10 @@ impl Run {
                     self.crusher_turn(p);
                     continue;
                 }
-                create_engine::world::EntityTurn::Crafter(_) => continue,
+                // The Java Create harness has no Ore Excavation or Diesel add-ons.
+                create_engine::world::EntityTurn::OreDrill(_)
+                | create_engine::world::EntityTurn::Diesel(..)
+                | create_engine::world::EntityTurn::Crafter(_) => continue,
                 // The glue's `assembly_turn`: no contraption moves here.
                 create_engine::world::EntityTurn::Assembly(_) => continue,
                 // The glue's `basin_turn` (`BasinBlockEntity.tick`: lazy tick, the spout's

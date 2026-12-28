@@ -16,7 +16,22 @@ class JournalTest(unittest.TestCase):
             patch.object(triage, "LOG", Path(tmp.name) / "logs" / "events.jsonl")
         )
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        docs = Path(tmp.name) / "docs"
+        self.enterContext(patch.object(triage, "DOCS", docs))
+        docs.mkdir()
+        (docs / "BACKLOG.md").write_text("## SEAT-01 Seat\n## WHEEL-01 Wheel\n", encoding="utf-8")
+        (docs / "OBSERVATIONS.md").write_text(
+            "| seat1 | SEAT-01 | Seat |\n| w1 | WHEEL-01 | Left |\n| w2 | WHEEL-01 | Right |\n",
+            encoding="utf-8",
+        )
         self.initial = triage.notes()
+
+    def test_public_checkout_without_private_notes(self):
+        with patch.object(triage, "DOCS", triage.DOCS / "absent"):
+            self.assertEqual(triage.cases(), {"INBOX"})
+            self.assertEqual(triage.notes(), {})
+            key = triage.add("New world")
+            self.assertEqual(triage.notes(), {key: ("INBOX", "New world")})
 
     def test_play(self):
         with patch(

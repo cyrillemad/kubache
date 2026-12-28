@@ -11,3 +11,6 @@ jobs:
           persist-credentials: false
       - run: python3 tools/check_source.py
       - run: cargo test --locked --manifest-path mods/create-sunrise/create/src/engine/Cargo.toml
+      - run: python3 tools/test_public_recipes.py
+      - run: python3 tools/test_create_triage.py
+      - run: cargo test --locked --manifest-path mods/create-sunrise/tools/create-fuzz/rust/Cargo.toml

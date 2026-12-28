@@ -441,10 +441,12 @@ impl Run {
             // keep their length (`:308` reads the merged chain before the zeroing loop).
             let mut their_chain = self.w.belt_chain(0, next).unwrap();
             let flip = seg.facing != other.facing;
-            if flip && let Some(items) = self.w.belt_items_mut(0, oc) {
-                for i in items {
-                    i.position = other_length as f32 - i.position;
-                }
+            if flip {
+                self.w.belt_items_edit(0, oc, |items| {
+                    for i in items {
+                        i.position = other_length as f32 - i.position;
+                    }
+                });
             }
             for q in &their_chain {
                 self.w.detach_belt_segment(0, *q);

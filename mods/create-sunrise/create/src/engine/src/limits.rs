@@ -260,7 +260,7 @@ pub const DEFAULT_FILE: &str = "\
 #   pumps, pipes, motors
 # A placement that would go over any rule is refused, with a message naming it.
 
-enabled = true
+enabled = false
 chunk.mechanisms = 4096
 chunk.kinetic = 4096
 chunk.gears = 2048
@@ -580,7 +580,7 @@ mod tests {
     fn the_default_file_parses_cleanly() {
         let (r, bad) = Rules::parse(DEFAULT_FILE);
         assert!(bad.is_empty(), "{bad:?}");
-        assert!(r.enabled);
+        assert!(!r.enabled);
         assert!(r.rules.contains(&Rule {
             target: Target::Category(Category::Gears),
             scope: Scope::Radius(8),
@@ -746,8 +746,11 @@ mod tests {
     }
 
     #[test]
-    fn the_bench_factory_grid_builds_under_the_defaults() {
-        let rules = Rules::default();
+    fn the_bench_factory_grid_builds_under_the_example_limits() {
+        let rules = Rules {
+            enabled: true,
+            ..Rules::default()
+        };
         let mut c = Counts::default();
         // `factory_modules(5)` with MODULE = (14, 5, 7), three factories side by side.
         for factory in 0..3 {
@@ -780,7 +783,10 @@ mod tests {
     #[test]
     #[ignore]
     fn limits_cost() {
-        let rules = Rules::default();
+        let rules = Rules {
+            enabled: true,
+            ..Rules::default()
+        };
         let mut c = Counts::default();
         let t = std::time::Instant::now();
         let mut n = 0;

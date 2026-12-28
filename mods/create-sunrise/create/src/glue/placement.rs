@@ -15,6 +15,15 @@ use std::{
 
 const FILE: &str = "placement_bans.toml";
 const DEFAULT: &str = r#"[placement]
+disabled = []
+
+[world]
+fire_spread = true
+explosion_block_damage = true
+"#;
+
+// Keep the previous protections on read errors. A missing file gets DEFAULT instead.
+const RESTRICTED: &str = r#"[placement]
 disabled = ["minecraft:tnt", "minecraft:tnt_minecart", "minecraft:elytra"]
 
 [world]
@@ -22,11 +31,21 @@ fire_spread = false
 explosion_block_damage = false
 "#;
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Rules {
     disabled: Bans,
     fire_spread: bool,
     explosion_block_damage: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            disabled: Bans::default(),
+            fire_spread: true,
+            explosion_block_damage: true,
+        }
+    }
 }
 
 const CHANNEL: &str = "create:placement_bans";
@@ -117,8 +136,8 @@ pub struct Placement;
 impl Subsystem for Placement {
     fn world_opened(&self, host: &mut dyn ServerHost) {
         let rules = read(&host.instance_dir()).unwrap_or_else(|err| {
-            eprintln!("[create] {FILE}: {err}. Using default placement and world restrictions.");
-            parse(DEFAULT).expect("valid built-in defaults")
+            eprintln!("[create] {FILE}: {err}. Using protective fallback rules.");
+            parse(RESTRICTED).expect("valid protective fallback")
         });
         SERVER.replace(rules);
     }
@@ -161,7 +180,7 @@ impl Subsystem for Placement {
 
 #[cfg(test)]
 pub(crate) fn load_test_defaults() {
-    SERVER.replace(parse(DEFAULT).unwrap());
+    SERVER.replace(parse(RESTRICTED).unwrap());
 }
 
 #[cfg(test)]
@@ -228,8 +247,17 @@ mod tests {
     }
 
     #[test]
+    fn fresh_world_is_unrestricted() {
+        let dir = crate::glue::temp_dir::TempDir::new("public-placement");
+        let rules = read(dir.path()).unwrap();
+        assert_eq!(rules, Rules::default());
+        assert!(rules.fire_spread && rules.explosion_block_damage);
+        assert_eq!(read(dir.path()).unwrap(), rules);
+    }
+
+    #[test]
     fn parse_bans() {
-        let rules = parse(DEFAULT).unwrap();
+        let rules = parse(RESTRICTED).unwrap();
         assert!(rules.disabled.contains("minecraft:tnt"));
         assert!(rules.disabled.contains("minecraft:tnt_minecart"));
         assert!(rules.disabled.contains("minecraft:elytra"));
@@ -238,7 +266,11 @@ mod tests {
         assert!(!rules.fire_spread && !rules.explosion_block_damage);
         assert_eq!(
             parse("[placement]\ndisabled = []").unwrap(),
-            Rules::default()
+            Rules {
+                fire_spread: false,
+                explosion_block_damage: false,
+                ..Rules::default()
+            }
         );
         assert!(
             parse("[placement]\ndisabled = [\n # a machine\n 'create:shaft',\n]")

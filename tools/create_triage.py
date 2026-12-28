@@ -15,15 +15,19 @@ LOG = ROOT / ".local" / "create-triage" / "events.jsonl"
 
 
 def cases():
-    body = (DOCS / "BACKLOG.md").read_text(encoding="utf-8-sig")
+    backlog = DOCS / "BACKLOG.md"
+    if not backlog.is_file():
+        return {"INBOX"}
+    body = backlog.read_text(encoding="utf-8-sig")
     return set(re.findall(r"^(?:\| |## )([A-Z]+-\d+) ", body, re.MULTILINE)) | {"INBOX"}
 
 
 def notes():
-    body = (DOCS / "OBSERVATIONS.md").read_text(encoding="utf-8-sig")
+    seed = DOCS / "OBSERVATIONS.md"
+    body = seed.read_text(encoding="utf-8-sig") if seed.is_file() else ""
     rows = re.findall(r"^\| (\w+) \| ([A-Z]+-\d+) \| (.+) \|$", body, re.MULTILINE)
     data = {key: (case, line) for key, case, line in rows}
-    if not rows or len(data) != len(rows) or {c for c, _ in data.values()} - cases():
+    if (body.strip() and not rows) or len(data) != len(rows) or {c for c, _ in data.values()} - cases():
         raise ValueError("Проверьте ID и задачи в OBSERVATIONS.md")
     if LOG.exists():
         with LOG.open(encoding="utf-8") as file:

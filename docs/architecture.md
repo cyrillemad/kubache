@@ -12,3 +12,11 @@ Use the [simulation design notes](create-port/sim-pipeline.md) and [multicore no
 The base wrapper disables the `kubache` extension feature. Its conditional hooks still live in Create. The extensions profile supplies their data and registers climate and optional title UI. Diesel and Ore Excavation are currently in the shared Create package. Changes to their namespaces and pins must be coordinated with staging.
 
 The root, core and distribution have independent Cargo workspaces. The legacy upstream README and automation inside core describe upstream development. Do not use upstream release services for this fork.
+
+## World settings
+
+A fresh instance allows TNT, elytra, fire spread (subject to game rules) and blast damage.
+Create placement limits start disabled. Settings in `sunrise-mod-data/create/placement_bans.toml`
+and `limits.cfg` persist across updates. Existing placement lists without world options keep
+fire spread and blast damage off. An unreadable or malformed placement file activates protective
+rules for that session. Inspect the warning and repair the file before reopening the world.

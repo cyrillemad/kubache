@@ -222,6 +222,8 @@ impl Run {
         let result = spout::on_belt(&mut s, &item.item, &crate::fluid_recipes::filling(), locked);
         self.put_spout(above, s, before);
         Some(match result {
+            // on_belt passes no item tank. Only on_belt_with can request a tank transfer.
+            spout::OnBelt::FillTank(..) => unreachable!("tankless item requested a tank fill"),
             spout::OnBelt::Pass => belt::Process::Pass,
             spout::OnBelt::Hold => belt::Process::Hold,
             spout::OnBelt::Fill(out) => {
