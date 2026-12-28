@@ -56,7 +56,9 @@ class Ctl:
         self.base = [exe] + (["--socket", socket] if socket else [])
 
     def __call__(self, *args, check=True):
-        out = subprocess.run(self.base + [str(a) for a in args], capture_output=True, text=True)
+        out = subprocess.run(
+            self.base + [str(a) for a in args], capture_output=True, encoding="utf-8"
+        )
         line = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else "{}"
         try:
             reply = json.loads(line)
