@@ -1,0 +1,43 @@
+name: Kubache build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_FAST_DEBUG: "0"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+  CARGO_PROFILE_FAST_CODEGEN_UNITS: "16"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-26, macos-26-intel]
+    env:
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'macos-26' && '2' || '3' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python tools/check_source.py
+      - run: python tools/setup_dev.py
+      - run: cargo build --locked --profile fast -p kubache
+      - run: python tools/stage_create.py --exe-dir core/target/fast
+      - run: python tools/check_base_package.py core/target/fast
+      - run: cargo test --locked --profile fast -p create --no-fail-fast

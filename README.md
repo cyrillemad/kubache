@@ -5,10 +5,18 @@
 <p align="center"><strong>Factory must grow</strong></p>
 
 <p align="center">
+  <a href="https://github.com/cyrillemad/kubache/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache build"></a>
+  <a href="https://github.com/cyrillemad/kubache/actions/workflows/source.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/source.yml/badge.svg?branch=main" alt="Kubache tests"></a>
+  <a href="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache Mods build"></a>
+  <a href="https://github.com/cyrillemad/kubache-mods/actions/workflows/source.yml"><img src="https://github.com/cyrillemad/kubache-mods/actions/workflows/source.yml/badge.svg?branch=main" alt="Kubache Mods tests"></a>
+</p>
+
+<p align="center">
   <a href="#start"><strong>Quick start</strong></a> ·
   <a href="#threads">Multithreading</a> ·
   <a href="#simulation">Simulation</a> ·
   <a href="#client">Client</a> ·
+  <a href="https://github.com/cyrillemad/kubache-mods">Kubache Mods</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="README.ru.md">Русский</a>

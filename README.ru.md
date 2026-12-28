@@ -5,10 +5,18 @@
 <p align="center"><strong>Нет предела совершенству</strong></p>
 
 <p align="center">
+  <a href="https://github.com/cyrillemad/kubache/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache build"></a>
+  <a href="https://github.com/cyrillemad/kubache/actions/workflows/source.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/source.yml/badge.svg?branch=main" alt="Kubache tests"></a>
+  <a href="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache Mods build"></a>
+  <a href="https://github.com/cyrillemad/kubache-mods/actions/workflows/source.yml"><img src="https://github.com/cyrillemad/kubache-mods/actions/workflows/source.yml/badge.svg?branch=main" alt="Kubache Mods tests"></a>
+</p>
+
+<p align="center">
   <a href="#start"><strong>Быстрый старт</strong></a> ·
   <a href="#threads">Многопоточность</a> ·
   <a href="#simulation">Симуляция</a> ·
   <a href="#client">Клиент</a> ·
+  <a href="https://github.com/cyrillemad/kubache-mods">Kubache Mods</a> ·
   <a href="docs/architecture.md">Архитектура</a> ·
   <a href="CONTRIBUTING.md">Участие</a> ·
   <a href="README.md">English</a>

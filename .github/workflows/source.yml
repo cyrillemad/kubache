@@ -1,17 +1,81 @@
-name: Source
-on: [push, pull_request]
+name: Kubache tests
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_FAST_DEBUG: "0"
+  PYTHONDONTWRITEBYTECODE: "1"
+
 jobs:
   source:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 tools/check_source.py
-      - run: cargo test --locked --manifest-path mods/create-sunrise/create/src/engine/Cargo.toml
-      - run: python3 tools/test_bench_gears.py
-      - run: python3 tools/test_public_recipes.py
-      - run: python3 tools/test_create_triage.py
-      - run: cargo test --locked --manifest-path mods/create-sunrise/tools/create-fuzz/rust/Cargo.toml
+      - run: python3 -m pip install 'pytest>=9,<10'
+      # test_belt_passenger.py drives a running game with local assets.
+      - run: >-
+          python3 -m pytest -ra tools --ignore=tools/test_belt_passenger.py
+          mods/create-sunrise/tools/create-fuzz/tools/coverage/test_gaps.py
+
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - working-directory: core
+        run: python3 -m unittest discover -s tests -p 'test_*_parity.py'
+
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - create/src/engine
+          - create/src/factory
+          - tools/create-data
+          - tools/create-fuzz/rust
+          - create
+    env:
+      CARGO_PROFILE_FAST_INHERITS: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          cargo test --locked --profile fast --no-fail-fast
+          --manifest-path mods/create-sunrise/${{ matrix.project }}/Cargo.toml
+
+  builtin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/setup_dev.py
+      - run: cargo test --locked --profile fast --no-fail-fast -p create
+
+  distribution:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_FAST_INHERITS: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --profile fast --no-fail-fast --workspace --manifest-path distribution/Cargo.toml
