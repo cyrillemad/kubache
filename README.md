@@ -68,9 +68,9 @@ These commands build Kubache with Create and launch a new Creative world. You ca
 | --- | --- |
 | [Rust](https://rustup.rs/) 1.95+ and Cargo | Build the engine and Create |
 | Python 3.11+ | Prepare and check files |
-| JDK 25 | Prepare Minecraft resources |
-| Minecraft Java Edition 26.3 and the matching server JAR | Import game resources from your own copy of Minecraft |
-| Create 6.0.10 JAR | Load Create models, textures and other assets |
+| [JDK 25](https://adoptium.net/temurin/releases/?version=25) | Prepare Minecraft resources |
+| [Minecraft Java Edition 26.3](https://www.minecraft.net/en-us/download) and [server.jar](https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar) | Import game resources from your own copy of Minecraft |
+| [Create 6.0.10 JAR](https://cdn.modrinth.com/data/LNytGWDc/versions/UjX6dr61/create-1.21.1-6.0.10.jar) | Load Create models, textures and other assets |
 
 Clone the repository with Git or extract the archive from **Code → Download ZIP**. On Windows, use a short path such as `C:\dev\kubache`. Open PowerShell or Bash in the directory containing `Cargo.toml`, `core` and `game`.
 
@@ -96,6 +96,8 @@ python tools/check_base_package.py core/target/fast
 A successful check prints `Create-only package OK`.
 
 ### 3. Prepare game files
+
+[Asset downloads and the pinned Minecraft manifest](ASSETS.md)
 
 Launch Java Edition 26.3 once through the official launcher, then close the game. Create a directory named `.local` at the repository root. Copy both archives into it using the filenames below.
 

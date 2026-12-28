@@ -68,9 +68,9 @@
 | --- | --- |
 | [Rust](https://rustup.rs/) 1.95+ и Cargo | Сборка движка и Create |
 | Python 3.11+ | Подготовка и проверка файлов |
-| JDK 25 | Подготовка ресурсов Minecraft |
-| Minecraft Java Edition 26.3 и серверный JAR той же версии | Игровые ресурсы из вашей копии Minecraft |
-| JAR Create 6.0.10 | Модели, текстуры и другие ресурсы Create |
+| [JDK 25](https://adoptium.net/temurin/releases/?version=25) | Подготовка ресурсов Minecraft |
+| [Minecraft Java Edition 26.3](https://www.minecraft.net/en-us/download) и [server.jar](https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar) | Игровые ресурсы из вашей копии Minecraft |
+| [JAR Create 6.0.10](https://cdn.modrinth.com/data/LNytGWDc/versions/UjX6dr61/create-1.21.1-6.0.10.jar) | Модели, текстуры и другие ресурсы Create |
 
 Склонируйте репозиторий через Git или распакуйте архив из **Code → Download ZIP**. В Windows выберите короткий путь, например `C:\dev\kubache`. Откройте PowerShell или Bash в каталоге, где лежат `Cargo.toml`, `core` и `game`.
 
@@ -96,6 +96,8 @@ python tools/check_base_package.py core/target/fast
 При успешной проверке появится сообщение `Create-only package OK`.
 
 ### 3. Подготовьте игровые файлы
+
+[Ссылки на ресурсы и закреплённый манифест Minecraft](ASSETS.md)
 
 Один раз запустите Java Edition 26.3 через официальный лаунчер и закройте игру. Создайте папку `.local` в корне репозитория. Скопируйте в неё два архива под указанными именами.
 
