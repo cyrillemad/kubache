@@ -66,7 +66,7 @@ pub struct Display;
 
 impl Subsystem for Display {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
-        for &block in Block::ALL.iter() {
+        for &block in crate::glue::states::active_blocks().iter() {
             if matches!(block, Block::DisplayLink | Block::DisplayBoard) {
                 r.block_part(states::key(block), DisplayBlock);
             }

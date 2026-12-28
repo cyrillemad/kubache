@@ -35,7 +35,7 @@ fn placed_elsewhere(block: Block) -> bool {
 
 /// Attaches the placement part to every Create block it places.
 pub fn register(r: &mut dyn Registrar) {
-    for &block in Block::ALL.iter() {
+    for &block in crate::glue::states::active_blocks().iter() {
         if !placed_elsewhere(block) {
             r.block_part(states::key(block), Placement);
         }

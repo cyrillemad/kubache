@@ -28,7 +28,7 @@ pub struct Blocks;
 
 impl Subsystem for Blocks {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        for &block in Block::ALL.iter() {
+        for &block in crate::glue::states::active_blocks().iter() {
             if dye::is_valve_handle(block)
                 || dye::is_sliding_door(block)
                 || dye::is_toolbox(block)

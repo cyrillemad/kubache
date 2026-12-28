@@ -285,7 +285,9 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &advancements::Owners,
     &placement::Placement,
     &chunkload::ChunkLoad,
+    #[cfg(feature = "addons")]
     &ore_veins::OreVeins,
+    #[cfg(feature = "addons")]
     &diesel::Diesel,
     &debug_info::DebugInfo,
 ];

@@ -19,7 +19,7 @@ Kubache brings the engine and Create into one source tree so a change to the tic
 
 ## Developer preview
 
-This is a source snapshot. It has no production update channel or bundled game files. The base profile includes Create, Ore Excavation and Diesel Generators. The last two still share Create's registry and are being separated. No private server checkout is needed. The official gameplay profile adds climate, UI and other extensions outside this tree.
+This is a source snapshot. It has no production update channel or bundled game files. The base profile stages Create alone. Diesel Generators and Ore Excavation are part of the extensions profile. Their engine code and source data remain vendored here. No private server checkout is needed. The official gameplay profile adds climate, UI and other extensions outside this tree.
 
 ### Check the checkout
 
@@ -32,7 +32,7 @@ cargo test --locked --manifest-path mods/create-sunrise/create/src/engine/Cargo.
 
 ### Prepare the game
 
-Use [Sunrise's resource instructions](core/README.md) with your own Java Edition 26.3 installation, a matching server JAR and JDK 25. Set the preparation output to `.local/resources` at this repository's root. Obtain the three matching mod JARs legally and put them in `.local/home/jars`. The [manifest](game/create-builtin.toml) specifies version and SHA-512 for each. Name each file after its digest with a `.jar` suffix. The verifier below reports missing files and never downloads anything.
+Use [Sunrise's resource instructions](core/README.md) with your own Java Edition 26.3 installation, a matching server JAR and JDK 25. Set the preparation output to `.local/resources` at this repository's root. Obtain the pinned Create JAR for the base profile or the four pinned JARs for a composed extensions profile. Put the files in `.local/home/jars`. The [manifest](game/create-builtin.toml) specifies version and SHA-512 for each. Name each file after its digest with a `.jar` suffix. The verifier below reports missing files and never downloads anything.
 
 ```sh
 python tools/check_inputs.py
@@ -46,7 +46,7 @@ For a local game use the built executable with `--home .local/home --resources .
 ## Project status
 
 1. Validate clean builds and local play on Windows and Linux.
-2. Separate ore and diesel registration from the baseline.
+2. Make the two extensions independently selectable and split their generated source tables.
 3. Publish benchmark fixtures and before/after results with workload, CPU and build profile.
 4. Verify asset provenance and release notices before distributing binaries.
 

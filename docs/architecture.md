@@ -9,7 +9,7 @@ The game entry point loads the staged manifest, then registers Create hooks thro
 
 Use the [simulation design notes](create-port/sim-pipeline.md) and [multicore notes](multicore.md) as historical context. They may refer to other internal documents. For benchmarks report workload, tick percentiles, active machine count, CPU, commit and build profile. Compare equal worlds and equal profiles.
 
-The base wrapper disables the `kubache` extension feature. Its conditional hooks still live in Create. The extensions profile supplies their data and registers climate and optional title UI. Diesel and Ore Excavation are currently in the shared Create package. Changes to their namespaces and pins must be coordinated with staging.
+The base wrapper disables the `kubache` extension feature. Its conditional hooks still live in Create. The extensions profile supplies their data and registers climate and optional title UI. The base wrapper disables the `addons` feature and stages only Create. The extensions wrapper enables Diesel and Ore Excavation together with their data and external pins. The static engine table still includes all three namespaces. Registration selects the Create prefix for the base game, preserving its indices. Do not mix the two profiles in one save or reuse the staged output across profiles.
 
 The root, core and distribution have independent Cargo workspaces. The legacy upstream README and automation inside core describe upstream development. Do not use upstream release services for this fork.
 

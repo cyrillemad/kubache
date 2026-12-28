@@ -40,7 +40,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
     for block in BLOCKS {
         r.block_part(states::key(block), RedstoneBlock);
     }
-    for &block in Block::ALL
+    for &block in crate::glue::states::active_blocks()
         .iter()
         .filter(|&&b| create_engine::wire::overrides(b))
     {

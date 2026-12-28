@@ -104,7 +104,7 @@ thread_local! {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    for &block in Block::ALL.iter() {
+    for &block in crate::glue::states::active_blocks().iter() {
         if block == Block::HandCrank || dye::is_valve_handle(block) {
             r.block_part(states::key(block), Supported);
         }

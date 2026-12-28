@@ -296,9 +296,30 @@ pub const PARTIALS: &[&str] = &[
 /// The key of each of `PARTIALS`, requested in `register`.
 static PARTIAL_KEYS: OnceLock<Vec<BlockKey>> = OnceLock::new();
 
-/// Requests the key of every block the engine knows (`create:<name>`).
+/// The generated table places Create first. Keep its indices stable across profiles.
+pub fn active_blocks() -> &'static [Block] {
+    if cfg!(feature = "addons") {
+        &Block::ALL
+    } else {
+        &Block::ALL[..Block::RANGES[0].1]
+    }
+}
+
+#[test]
+fn active_block_ids_match_the_selected_package() {
+    for (index, block) in active_blocks().iter().enumerate() {
+        assert_eq!(*block as usize, index);
+        assert!(cfg!(feature = "addons") || block.id().starts_with("create:"));
+    }
+    assert_eq!(
+        active_blocks().len() == Block::ALL.len(),
+        cfg!(feature = "addons")
+    );
+}
+
+/// Request keys only for blocks supplied by the active package.
 pub fn register(r: &mut dyn Registrar) {
-    let keys = Block::IDS.iter().map(|id| r.block_key(id)).collect();
+    let keys = active_blocks().iter().map(|b| r.block_key(b.id())).collect();
     // A second registration (a second game in the process) asks for the same keys.
     let _ = KEYS.set(keys);
     let partials = PARTIALS

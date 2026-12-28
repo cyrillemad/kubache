@@ -89,11 +89,12 @@ const SERIALIZERS: [&str; 19] = [
 
 /// Declares Create's recipe types and their serializers, which read a file as its JSON.
 pub fn register(r: &mut dyn crate::platform::Registrar) {
-    for id in SERIALIZERS
-        .into_iter()
+    let types = SERIALIZERS.into_iter();
+    #[cfg(feature = "addons")]
+    let types = types
         .chain(super::ore_drill::SERIALIZERS)
-        .chain(crate::glue::diesel::SERIALIZERS)
-    {
+        .chain(crate::glue::diesel::SERIALIZERS);
+    for id in types {
         r.register_recipe_type(id);
         r.register_raw_recipe_serializer(id, id);
     }
@@ -184,7 +185,10 @@ pub fn publish(host: &dyn ReloadContext) {
         sequenced: read_sequenced(host),
         mechanical_crafting: read_mechanical_crafting(host),
         polishing: read_book(host, "create:sandpaper_polishing"),
+        #[cfg(feature = "addons")]
         ore_drilling: super::ore_drill::read_recipes(host),
+        #[cfg(not(feature = "addons"))]
+        ore_drilling: Vec::new(),
     };
     RECIPES.with_borrow_mut(|r| *r = Some(next));
     // Drills and millstones coasting on the old recipes' lengths look again.

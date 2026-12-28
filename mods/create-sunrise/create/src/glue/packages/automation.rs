@@ -13,7 +13,7 @@
 //! packages now. A broken port drops what its slots hold, so the engine drops only what is not
 //! in them.
 
-use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
+use super::{ServerLevel, body, center, drop_stack, unwrap, with};
 use crate::glue::world::{level_id, with_world};
 use crate::platform::{
     BlockEntityItemError, BlockSide, HostTransaction as _, ItemResource, ItemStack, LevelRef,
@@ -151,7 +151,7 @@ impl SnapshotJournal for PackagerJournal {
 /// packager keeps the two slots worlds saved by an older port may hold something in
 /// (`reconcile`).
 pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
-    for &b in Block::ALL
+    for &b in crate::glue::states::active_blocks()
         .iter()
         .filter(|&&b| super::is_packager(b) || super::is_port(b))
     {

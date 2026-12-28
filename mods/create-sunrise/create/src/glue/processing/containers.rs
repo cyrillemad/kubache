@@ -17,7 +17,7 @@ use create_engine::{Block, basin, toolbox};
 pub const TOOLBOX_TYPE: &str = "create:toolbox";
 
 fn toolboxes() -> impl Iterator<Item = Block> {
-    Block::ALL
+    crate::glue::states::active_blocks()
         .iter()
         .copied()
         .filter(|&b| create_engine::dye::is_toolbox(b))
@@ -190,20 +190,23 @@ fn containers() -> Vec<(Block, ModContainer)> {
             menu: None,
         },
     ));
-    // Create Ore Excavation's drill (`QueueInventory`, `isItemValid` false): hoppers and
-    // funnels take from the queue, through any face; the head's slot is the player's only.
-    let queue: Vec<usize> = (0..create_engine::ore_drill::QUEUE).collect();
-    out.push((
-        Block::CreateoreexcavationDrillingMachine,
-        ModContainer {
-            insert_rules: Vec::new(),
-            slots: create_engine::ore_drill::SLOTS,
-            faces: every(&queue),
-            inputs: Vec::new(),
-            outputs: queue.clone(),
-            menu: None,
-        },
-    ));
+    #[cfg(feature = "addons")]
+    {
+        // Create Ore Excavation's drill (`QueueInventory`, `isItemValid` false): hoppers and
+        // funnels take from the queue, through any face; the head's slot is the player's only.
+        let queue: Vec<usize> = (0..create_engine::ore_drill::QUEUE).collect();
+        out.push((
+            Block::CreateoreexcavationDrillingMachine,
+            ModContainer {
+                insert_rules: Vec::new(),
+                slots: create_engine::ore_drill::SLOTS,
+                faces: every(&queue),
+                inputs: Vec::new(),
+                outputs: queue.clone(),
+                menu: None,
+            },
+        ));
+    }
     // MillstoneInventoryHandler: hoppers put into the input (0) and take from the nine
     // outputs, through any face; no menu.
     let all: Vec<usize> = (0..10).collect();
@@ -268,4 +271,15 @@ fn contents_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         b if create_engine::dye::is_toolbox(b) => super::toolbelt::contents_changed(lv, pos),
         _ => {}
     }
+}
+
+#[test]
+fn containers_only_reference_registered_blocks() {
+    let registered = crate::glue::states::active_blocks();
+    let declared = containers();
+    assert!(declared.iter().all(|(block, _)| registered.contains(block)));
+    assert_eq!(
+        declared.iter().any(|(b, _)| *b == Block::CreateoreexcavationDrillingMachine),
+        cfg!(feature = "addons")
+    );
 }

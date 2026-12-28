@@ -16,7 +16,7 @@ use create_engine::Block;
 use create_engine::decor;
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    for &block in Block::ALL.iter() {
+    for &block in crate::glue::states::active_blocks().iter() {
         if weathering(block) || decor::copper_unwaxed(block).is_some() {
             r.block_part(states::key(block), Copper);
         }

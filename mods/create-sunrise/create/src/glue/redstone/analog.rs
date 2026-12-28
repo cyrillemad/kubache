@@ -38,7 +38,7 @@ fn packaged(b: Block) -> bool {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    for &block in Block::ALL.iter() {
+    for &block in states::active_blocks() {
         if cmp::has_analog_output(block) && !packaged(block) {
             r.block_part(states::key(block), AnalogBlock);
         }

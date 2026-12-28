@@ -19,9 +19,11 @@ settings = tomllib.loads((root / "distribution/launcher/baked.toml").read_text()
 if any(settings.values()):
     raise SystemExit("Operator configuration present in source build")
 manifest = root / "game/create-builtin.toml"
-if [j["id"] for j in pins(manifest)] != ["create","createoreexcavation","createdieselgenerators"]:
+if [j["id"] for j in pins(manifest)] != ["create"]:
     raise SystemExit("Unexpected dependencies in the base profile")
 for folder in (".","core","distribution","mods/create-sunrise/create"):
     subprocess.run(["cargo","metadata","--no-deps","--locked","--offline","--format-version","1"],
                    cwd=root / folder, stdout=subprocess.DEVNULL, check=True)
+if tomllib.loads(manifest.read_text(encoding="utf-8")).get("namespaces"):
+    raise SystemExit("Unexpected add-on namespaces in the base profile")
 print("Source layout, manifests and external pins OK")

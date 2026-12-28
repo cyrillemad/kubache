@@ -34,7 +34,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
     ] {
         r.block_part(states::key(block), DecorBlock);
     }
-    for &block in Block::ALL.iter() {
+    for &block in crate::glue::states::active_blocks().iter() {
         if block.name().ends_with("_table_cloth") {
             r.block_part(states::key(block), TableCloth);
         }

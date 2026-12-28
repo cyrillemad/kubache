@@ -7,6 +7,8 @@ publish = false
 description = "Create for Sunrise: the native mod (game glue on the mod API)"
 
 [features]
+addons = []
+default = ["addons"]
 # Requires Kubache's extended inventory and permission API.
 kubache = ["dep:getrandom"]
 

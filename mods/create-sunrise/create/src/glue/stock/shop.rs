@@ -1445,7 +1445,7 @@ fn draw_price(
 
 /// The cloths' block entity type, on every table cloth.
 pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
-    let refs: Vec<&str> = Block::ALL
+    let refs: Vec<&str> = crate::glue::states::active_blocks()
         .iter()
         .filter(|b| is_cloth(**b))
         .map(|b| b.id())

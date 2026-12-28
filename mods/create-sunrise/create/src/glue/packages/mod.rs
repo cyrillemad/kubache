@@ -309,7 +309,7 @@ impl Subsystem for Packages {
         entity::register(r);
         port_screen::register(r);
         station_ports::register(r);
-        for &b in Block::ALL.iter().filter(|&&b| is_packager(b) || is_port(b)) {
+        for &b in crate::glue::states::active_blocks().iter().filter(|&&b| is_packager(b) || is_port(b)) {
             r.block_part(states::key(b), PackageBlock);
         }
         if let Some(kind) = super::kinetics::kind()

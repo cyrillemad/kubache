@@ -317,6 +317,7 @@ impl Subsystem for Processing {
             saw::SAW_KEY,
             press::START_KEY,
             spoutput::VISUALIZED_KEY,
+            #[cfg(feature = "addons")]
             ore_drill::SHOWN_KEY,
         ]
     }
@@ -344,7 +345,7 @@ impl Subsystem for Processing {
         r.block_part(super::states::key(Block::MechanicalCrafter), CrafterUse);
         toolbelt::register(r);
         operator::register(r);
-        for b in Block::ALL
+        for b in crate::glue::states::active_blocks()
             .iter()
             .copied()
             .filter(|b| toolbelt::toolbox_block(*b))
@@ -420,6 +421,7 @@ impl Subsystem for Processing {
         host: &mut dyn ServerHost,
         event: &mut super::subsystem::Placed,
     ) -> crate::platform::Flow {
+        #[cfg(feature = "addons")]
         if !event.cancelled
             && event.state.block() == super::states::key(Block::CreateoreexcavationDrillingMachine)
         {

@@ -59,6 +59,9 @@ impl Hooks for Create {
         _: &RegistrationContext,
         event: &mut crate::platform::ComponentTypesEvent<'_>,
     ) {
+        #[cfg(not(feature = "addons"))]
+        let _ = event;
+        #[cfg(feature = "addons")]
         for id in glue::diesel::tools::COMPONENTS {
             event.register(id.into());
         }
@@ -71,10 +74,10 @@ impl Hooks for Create {
         glue::trains::portal::register(r);
         glue::packages::riding::register(r);
 
-        for &block in create_engine::Block::ALL.iter() {
+        for &block in states::active_blocks().iter() {
             r.block_part(states::key(block), CreateBlock);
         }
-        for &block in create_engine::Block::ALL
+        for &block in states::active_blocks()
             .iter()
             .filter(|&&b| create_engine::weak_power::refuses(b))
         {
@@ -1024,6 +1027,7 @@ impl Hooks for Create {
         event: &mut crate::platform::AddServerReloadListenersEvent<'_>,
     ) {
         glue::items::add_reload_listeners(event.listeners);
+        #[cfg(feature = "addons")]
         glue::diesel::add_reload_listeners(event.listeners);
     }
 

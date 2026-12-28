@@ -170,7 +170,7 @@ pub struct Kinetics;
 
 impl Subsystem for Kinetics {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        let names: Vec<&str> = Block::ALL
+        let names: Vec<&str> = super::states::active_blocks()
             .iter()
             .filter(|&&b| keeps_state(b))
             .map(|b| b.id())

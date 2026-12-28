@@ -8,6 +8,19 @@ ROOT = Path(__file__).resolve().parents[1]
 MOD = ROOT / "mods/create-sunrise/create"
 MANIFEST = ROOT / "game/create-builtin.toml"
 
+def base_files(folder, names):
+    relative = Path(folder).relative_to(MOD).as_posix()
+    if relative in ("assets", "data"):
+        return {"createdieselgenerators", "createoreexcavation"}
+    if relative == "data/c/tags/fluid":
+        return {"crude_oil.json", "diesel.json", "gasoline.json", "plantoil.json", "fuel.json"}
+    if relative == "data/minecraft/tags/block":
+        return {"needs_iron_tool.json"}
+    if relative == "data/minecraft/tags/block/mineable":
+        return {"pickaxe.json"}
+    return set()
+
+
 def stage(exe_dir):
     base = exe_dir.resolve() / "sunrise-native-mods"
     base.mkdir(parents=True, exist_ok=True)
@@ -18,7 +31,7 @@ def stage(exe_dir):
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         new = Path(tmp) / "new"
         for sub in ("assets", "data"):
-            shutil.copytree(MOD / sub, new / sub)
+            shutil.copytree(MOD / sub, new / sub, ignore=base_files)
         shutil.copyfile(MANIFEST, new / "sunrise-mod.toml")
         (new / ".kubache-staged").touch()
         old = Path(tmp) / "old"
