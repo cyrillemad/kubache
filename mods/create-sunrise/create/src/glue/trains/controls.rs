@@ -59,7 +59,7 @@ thread_local! {
     static PROMPT: RefCell<Option<(Text, bool)>> = const { RefCell::new(None) };
     /// The server's: clicks on carriages waiting for the level's tick (player, level, the
     /// block, a wrench in hand), every player's keys by level, and the controls held.
-    static CLICKS: RefCell<Vec<(u128, usize, Target)>> = const { RefCell::new(Vec::new()) };
+    static CLICKS: RefCell<Vec<(u128, usize, Target,bool)>> = const { RefCell::new(Vec::new()) };
     static INPUTS: RefCell<Vec<(usize, Inputs)>> = const { RefCell::new(Vec::new()) };
     static CONTROLLING: RefCell<Vec<Controlling>> = const { RefCell::new(Vec::new()) };
 }
@@ -226,11 +226,48 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
         return Flow::Continue;
     };
     let wrench = holding_wrench(&*host, player);
-    let click = ToServer::Click { target: at, wrench };
-    net::send_to_server(host, tc::CHANNEL, &click.encode());
+    // Keep the carriage in front of the world even for an inert block. Don't
+    // send a server click for plain chassis, decoration or bogeys without a wrench.
+    if wrench || client::carriage_view(host, at).is_none_or(|(_, _, s)| interactive(host, s)) {
+        let click = ToServer::Click { target: at, wrench };
+        net::send_to_server(host, tc::CHANNEL, &click.encode());
+    }
     event.cancelled = true;
     event.swing_hand = false;
     Flow::Cancel
+}
+
+fn interactive(host: &dyn Host, state: BlockState) -> bool {
+    let Some(text) = host.block_state_string(state) else {
+        return true;
+    };
+    let (name, _) = states::split(&text);
+    let block = super::super::client_state(host, state).map(|(b, _)| b);
+    let in_tag =
+        |tag: &str| crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true);
+    if block == Some(Block::Controls)
+        || create_engine::moving_use::interactor(name, block, in_tag).is_some()
+        || crate::glue::contraptions::moving_seats::is_seat(host, state)
+        || create_engine::mounted_menu::storage(name, in_tag).is_some()
+    {
+        return true;
+    }
+    // The client may not have received the server's block tags yet.
+    name.ends_with("_door")
+        || name.ends_with("_trapdoor")
+        || name.ends_with("_fence_gate")
+        || name.ends_with("_seat")
+        || name.ends_with("shulker_box")
+        || matches!(
+            name,
+            "minecraft:chest"
+                | "minecraft:trapped_chest"
+                | "minecraft:barrel"
+                | "create:controls"
+                | "create:contraption_controls"
+                | "create:deployer"
+                | "create:depot"
+        )
 }
 
 pub(super) fn holding_wrench(host: &dyn Host, p: PlayerRef) -> bool {
@@ -488,8 +525,11 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         return;
     };
     match message {
-        ToServer::Click { target, .. } => {
-            CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target)));
+        ToServer::Click { target, wrench } => {
+            if spectator {
+                return;
+            }
+            CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target, wrench)));
         }
         ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
@@ -628,7 +668,7 @@ fn use_controls(
 /// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
 /// the carriage's block: its controls (not with a wrench), else a seat to sit on, else carried
 /// storage to open (`handlePlayerStorageInteraction`).
-fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
+fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, predicted_wrench: bool) {
     let (host, dim) = (&mut *lv.host, lv.dim);
     let Some((player_dim, pos, spectator, creative)) = server_player(&*host, player) else {
         return;
@@ -651,7 +691,11 @@ fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
         return;
     }
     // The packet's prediction may be stale after switching slots.
-    if holding_wrench(&*host, p) {
+    let actual = holding_wrench(&*host, p);
+    if predicted_wrench != actual {
+        return;
+    }
+    if actual {
         super::relocate::wrenched(host, dim, p, at.train, f.pivot);
         return;
     }
@@ -813,13 +857,13 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         return;
     }
     let dim = lv.dim;
-    let clicks: Vec<(u128, usize, Target)> = CLICKS.with_borrow_mut(|c| {
+    let clicks: Vec<(u128, usize, Target, bool)> = CLICKS.with_borrow_mut(|c| {
         let (here, rest) = std::mem::take(c).into_iter().partition(|c| c.1 == dim);
         *c = rest;
         here
     });
-    for (player, _, at) in clicks {
-        click(lv, player, at);
+    for (player, _, at, wrench) in clicks {
+        click(lv, player, at, wrench);
     }
     let Some(mut inputs) = INPUTS.with_borrow_mut(|all| {
         let i = all.iter().position(|(d, _)| *d == dim)?;
@@ -1227,6 +1271,23 @@ mod tests {
                     [0; 3]
                 ));
                 assert_eq!(s.fake.join(1, 100).main_hand().unwrap().count(), 3);
+            },
+        );
+    }
+
+    #[test]
+    fn carriage_client_filters_only_plain_blocks() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::controls::tests::carriage_client_filters_only_plain_blocks",
+            || {
+                let (s, _) = TestServer::with_carts(&[], |_| {});
+                assert!(!interactive(&s, s.state("minecraft:stone")));
+                assert!(interactive(&s, s.state("minecraft:chest")));
+                assert!(interactive(
+                    &s,
+                    s.state("minecraft:oak_door[half=upper,open=false]")
+                ));
             },
         );
     }

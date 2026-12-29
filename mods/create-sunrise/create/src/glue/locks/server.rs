@@ -446,7 +446,7 @@ pub(crate) fn hopper_pickup(e: &HopperPickupItemEvent<'_>) -> Flow {
     }
     Flow::Continue
 }
-fn chest_mate([x, y, z]: Pos, facing: Option<&str>, side: Option<&str>) -> Option<Pos> {
+pub(super) fn chest_mate([x, y, z]: Pos, facing: Option<&str>, side: Option<&str>) -> Option<Pos> {
     let sign = match side? {
         "left" => 1,
         "right" => -1,

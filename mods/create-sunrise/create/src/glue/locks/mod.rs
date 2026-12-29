@@ -84,15 +84,17 @@ impl Subsystem for Locks {
     fn right_click_block(&self, h: HostSide, e: &mut RightClickBlockEvent<'_>) -> Flow {
         let consume = match h {
             HostSide::Server(h) => server::click(h, e),
-            // Predict only the hand consumption. Otherwise a single placement
-            // also sends an offhand use that opens the newly installed lock.
+            // The normal use packet still goes out. Consume prediction so neither
+            // the door nor the offhand acts before the server decides access.
             HostSide::Client(h) => {
-                e.click
-                    .stack
-                    .and_then(|s| s.item().id(h))
-                    .and_then(Kind::from_item)
-                    .is_some()
-                    && h.local_player().is_some_and(|p| items::sneaking(h, p))
+                model::locked_target(h, e.click.pos)
+                    || (e
+                        .click
+                        .stack
+                        .and_then(|s| s.item().id(h))
+                        .and_then(Kind::from_item)
+                        .is_some()
+                        && h.local_player().is_some_and(|p| items::sneaking(h, p)))
             }
         };
         if consume {

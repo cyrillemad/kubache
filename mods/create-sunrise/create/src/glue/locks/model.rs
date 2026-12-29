@@ -87,6 +87,68 @@ fn decode(data: &[u8]) -> Option<(Chunk, Vec<Mount>)> {
     }
     Some(([cx, cz], mounts))
 }
+fn mounted([x, y, z]: Pos) -> bool {
+    COLUMNS.with_borrow(|cols| {
+        cols.get(&[x.div_euclid(16), z.div_euclid(16)])
+            .is_some_and(|mounts| mounts.iter().any(|m| m.pos == [x, y, z]))
+    })
+}
+
+/// Only public mount positions are needed. Never infer authorization from a key's appearance.
+pub(super) fn locked_target(h: &dyn ClientHost, clicked: Pos) -> bool {
+    if COLUMNS.with_borrow(HashMap::is_empty) {
+        return false;
+    }
+    if mounted(clicked) {
+        return true;
+    }
+    let Some(level) = h.level(h.dimension()) else {
+        return false;
+    };
+    let read = |pos| level.block_state(h, pos);
+    let Some(text) = read(clicked).and_then(|state| h.block_state_string(state)) else {
+        return false;
+    };
+    let sliding = |p| {
+        let (block, info) = crate::glue::client_state(h, read(p)?)?;
+        if !create_engine::dye::is_sliding_door(block) {
+            return None;
+        }
+        Some((block, create_engine::door::Door::of(&info)?))
+    };
+    linked_mount(clicked, &text, sliding)
+}
+
+fn linked_mount(
+    clicked: Pos,
+    text: &str,
+    sliding: impl Fn(Pos) -> Option<(create_engine::Block, create_engine::door::Door)>,
+) -> bool {
+    let (id, props) = states::split(text);
+    let prop = |k| props.iter().find(|(name, _)| *name == k).map(|(_, v)| *v);
+    if locks::paired_chest(id) {
+        return server::chest_mate(clicked, prop("facing"), prop("type")).is_some_and(mounted);
+    }
+    if !id.ends_with("_door") {
+        return false;
+    }
+    let [x, y, z] = clicked;
+    let base = [x, y - i32::from(prop("half") == Some("upper")), z];
+    if mounted(base) {
+        return true;
+    }
+    if id.starts_with("create:")
+        && let Some((block, door)) = sliding(base)
+    {
+        let q = door.partner(base);
+        return mounted(q)
+            && sliding(q).is_some_and(|(b, mate)| {
+                b == block && mate.partner(q) == base && mate.facing == door.facing && !mate.upper
+            });
+    }
+    false
+}
+
 pub(super) fn receive(data: &[u8]) {
     if let Some((chunk, mounts)) = decode(data) {
         if mounts.is_empty() {
@@ -597,6 +659,25 @@ pub(super) fn draw(h: &dyn ClientHost, e: &mut SubmitCustomGeometryEvent<'_>) {
 mod tests {
     use super::*;
     #[test]
+    fn client_waits_for_the_lock_on_the_other_half() {
+        reset();
+        receive(&encode(
+            [1, 0],
+            [([16, 64, 0], Kind::Reader, NORTH)].into_iter(),
+        ));
+        let linked = |pos, text| linked_mount(pos, text, |_| None);
+        assert!(linked([16, 65, 0], "minecraft:oak_door[half=upper]"));
+        assert!(!linked([16, 65, 0], "minecraft:oak_door[half=lower]"));
+        assert!(!linked([16, 65, 0], "minecraft:stone"));
+        assert!(linked(
+            [15, 64, 0],
+            "minecraft:chest[facing=north,type=left]"
+        ));
+        unload([1, 0]);
+        assert!(!linked([16, 65, 0], "minecraft:oak_door[half=upper]"));
+    }
+
+    #[test]
     fn snapshot_round_trip_replacement_and_unload() {
         reset();
         let c = [-2, 4];
@@ -612,12 +693,15 @@ mod tests {
             assert_eq!((item.pos, item.kind, item.face), want);
         }
         receive(&packet);
+        assert!(mounted([-31, -42, 70]));
+        assert!(!mounted([-31, -41, 70]));
         receive(&packet[..19]);
         COLUMNS.with_borrow(|cols| assert_eq!(cols[&c].len(), 2));
         receive(&packet[..8]);
         COLUMNS.with_borrow(|cols| assert!(cols.is_empty()));
         receive(&packet);
         unload(c);
+        assert!(!mounted([-31, -42, 70]));
         COLUMNS.with_borrow(|cols| assert!(cols.is_empty()));
     }
     #[test]

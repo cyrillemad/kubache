@@ -33,13 +33,16 @@ thread_local! {
     static SENT: RefCell<HashMap<u128, Option<Looked>>> = RefCell::new(HashMap::new());
     /// The track block each player's crosshair is on, as their client says (`H`).
     static HOVERS: RefCell<HashMap<u128, [i32; 3]>> = RefCell::new(HashMap::new());
+    static PICKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The client's: the track block it last told of.
     static TOLD: std::cell::Cell<Option<[i32; 3]>> = const { std::cell::Cell::new(None) };
     /// The client's preview: the wheels' places, front first, and whether the train fits.
     static PREVIEW: RefCell<Option<(Vec<[f64; 3]>, bool)>> = const { RefCell::new(None) };
 }
 
-/// The preview's channel, server to client: none (empty), or whether it fits and the points.
+/// Empty ends relocation. ACTIVE confirms the pick without preview geometry.
+/// Otherwise the first byte is the fit flag followed by the wheel positions.
+const ACTIVE: u8 = 2;
 pub const CHANNEL: &str = "create:train_relocation";
 
 pub fn forget() {
@@ -49,6 +52,7 @@ pub fn forget() {
 }
 
 pub fn client_reset() {
+    PICKING.set(false);
     PREVIEW.with_borrow_mut(|p| *p = None);
     TOLD.set(None);
 }
@@ -56,12 +60,18 @@ pub fn client_reset() {
 /// A client tick: with a wrench in hand, the track block under the crosshair is told to the
 /// server when it changes (`relocateClient` reads `mc.hitResult`; the server keeps the pick).
 pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
-    let wrench = host
+    if !PICKING.get() {
+        return;
+    }
+    if !host
         .local_player()
-        .and_then(|p| crate::glue::items::held(&*host, p, crate::platform::Hand::Main))
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+        .is_some_and(|p| super::controls::holding_wrench(host, p))
+    {
+        client_reset();
+        return;
+    }
     let track = match host.crosshair_target() {
-        Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) if wrench => {
+        Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) => {
             let is_track = super::super::client_state(&*host, state)
                 .is_some_and(|(b, _)| b == create_engine::Block::Track);
             is_track.then_some([pos.x, pos.y, pos.z])
@@ -83,6 +93,9 @@ pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
 
 /// A client's word: the track block its crosshair is on (`H`), or none.
 pub fn client_message(player: PlayerRef, data: &[u8]) {
+    if !picking(player) || !matches!(data.len(), 1 | 13) {
+        return;
+    }
     let Some((b'H', rest)) = data.split_first().map(|(k, r)| (*k, r)) else {
         return;
     };
@@ -115,6 +128,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
     });
     for uuid in gone {
         SENT.with_borrow_mut(|s| s.remove(&uuid));
+        HOVERS.with_borrow_mut(|h| h.remove(&uuid));
         if let Some(player) = lv.host.player(uuid) {
             crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
         }
@@ -133,6 +147,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         if !wrench {
             PICKS.with_borrow_mut(|p| p.remove(&uuid));
             SENT.with_borrow_mut(|s| s.remove(&uuid));
+            HOVERS.with_borrow_mut(|h| h.remove(&uuid));
             crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
             continue;
         }
@@ -172,16 +187,46 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
                 }
             }
         }
+        if m.is_empty() {
+            m.push(ACTIVE);
+        }
         crate::glue::net::send_to_player(lv.host, player, CHANNEL, &m);
     }
+}
+
+#[test]
+fn relocation_preview_needs_a_pick_and_clears_on_release() {
+    client_reset();
+    let mut geometry = vec![1];
+    geometry.extend([0; 24]);
+    server_message(&geometry);
+    assert!(!PICKING.get());
+    assert!(PREVIEW.with_borrow(Option::is_none));
+    server_message(&[ACTIVE]);
+    assert!(PICKING.get());
+    server_message(&geometry);
+    assert!(PREVIEW.with_borrow(Option::is_some));
+    server_message(&[ACTIVE]);
+    assert!(PICKING.get());
+    assert!(PREVIEW.with_borrow(Option::is_none));
+    server_message(&[]);
+    assert!(!PICKING.get());
 }
 
 /// The server's preview, for the client.
 pub fn server_message(data: &[u8]) {
     let Some((&ok, rest)) = data.split_first() else {
-        PREVIEW.with_borrow_mut(|p| *p = None);
+        client_reset();
         return;
     };
+    if data == [ACTIVE] {
+        PICKING.set(true);
+        PREVIEW.with_borrow_mut(|p| *p = None);
+        return;
+    }
+    if !PICKING.get() || ok > 1 || !rest.len().is_multiple_of(24) {
+        return;
+    }
     let points: Vec<[f64; 3]> = rest
         .as_chunks::<24>()
         .0
@@ -299,6 +344,8 @@ pub fn wrenched(
         return;
     }
     PICKS.with_borrow_mut(|p| p.insert(player.uuid(), Pick { dim, train, origin }));
+    // A new train needs fresh geometry even when looking at the same track.
+    SENT.with_borrow_mut(|s| s.remove(&player.uuid()));
     let name = if name.is_empty() {
         Text::translate("create.train.unnamed", Vec::new())
     } else {
