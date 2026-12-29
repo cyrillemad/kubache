@@ -190,6 +190,8 @@ pub fn publish(host: &dyn ReloadContext) {
         #[cfg(not(feature = "addons"))]
         ore_drilling: Vec::new(),
     };
+    #[cfg(feature = "math-shadow")]
+    crate::glue::factory::shadow::reset();
     RECIPES.with_borrow_mut(|r| *r = Some(next));
     // Drills and millstones coasting on the old recipes' lengths look again.
     crate::glue::world::with_world(|w| w.forget_coasts());

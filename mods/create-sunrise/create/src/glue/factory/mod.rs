@@ -15,6 +15,8 @@ pub(crate) mod ledger;
 pub mod net;
 pub mod persist;
 pub mod phase;
+#[cfg(feature = "math-shadow")]
+pub(crate) mod shadow;
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
@@ -156,6 +158,8 @@ impl Subsystem for Factory {
             net::world_closed();
             bridge::forget_all();
             ledger::forget_all();
+            #[cfg(feature = "math-shadow")]
+            shadow::reset();
         }
     }
 

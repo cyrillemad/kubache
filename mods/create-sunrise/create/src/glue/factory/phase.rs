@@ -88,6 +88,14 @@ pub fn run(lv: &mut ServerLevel<'_>) {
     // Stage 2: the same records go to the ledger and the network (F3); saving (F2) learns of
     // them through `marks` (`belt_inventory_changed` -> `save_belts` -> `persist::changed`).
     bridge::read_store(dim, |s| super::ledger::after_phase(dim, &records, s));
+    #[cfg(feature = "math-shadow")]
+    if super::shadow::enabled() {
+        with_world(|w| {
+            bridge::read_store(dim, |s| {
+                super::shadow::after_phase(dim, now, s, w, &records)
+            })
+        });
+    }
     {
         let _t = timer("factory.publish");
         publish(lv, &records);
@@ -210,6 +218,18 @@ pub(crate) fn sync<L: LineStore>(
     }
     woken.sort();
     woken.dedup();
+    #[cfg(feature = "math-shadow")]
+    if super::shadow::enabled() {
+        for c in woken.iter().copied().chain(
+            speeds
+                .iter()
+                .filter_map(|&[x, y, z]| controller_at(w, dim, [x, y - 2, z])),
+        ) {
+            if let Some(line) = s.line_of(c) {
+                super::shadow::invalidate(dim, line);
+            }
+        }
+    }
     for c in woken {
         s.wake(c);
     }

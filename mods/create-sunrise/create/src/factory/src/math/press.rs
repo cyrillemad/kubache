@@ -16,6 +16,24 @@ pub fn isolated_press(
     input: &str,
     output: &str,
 ) -> Result<Graph, Error> {
+    let start = if speed > 0.0 {
+        0.0
+    } else {
+        f32::from(shape.length)
+    };
+    isolated_press_at(shape, speed, segment, held_ticks, input, output, start)
+}
+
+/// As isolated_press, observed after an item entered and moved partway to the press.
+pub fn isolated_press_at(
+    shape: LineShape,
+    speed: f32,
+    segment: u8,
+    held_ticks: u32,
+    input: &str,
+    output: &str,
+    start: f32,
+) -> Result<Graph, Error> {
     if shape.slope != Slope::Horizontal
         || matches!(shape.facing, Dir::Up | Dir::Down)
         || shape.length > 20
@@ -27,7 +45,10 @@ pub fn isolated_press(
     let end = f32::from(shape.length);
     let centre = f32::from(segment) + 0.5;
     let forward = speed > 0.0;
-    let mut pos = if forward { 0.0 } else { end };
+    if !(0.0..=end).contains(&start) || (start - centre) * speed >= 0.0 {
+        return Err(Error::InvalidGraph);
+    }
+    let mut pos = start;
     // Compute once during compilation. Preserve Lines' f32 accumulation:
     // ceil(distance / speed) would be off by a tick at some RPMs.
     let mut arrival = 0;
