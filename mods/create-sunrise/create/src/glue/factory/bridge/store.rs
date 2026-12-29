@@ -618,6 +618,30 @@ impl<L: LineStore> Store<L> {
         self.settle();
     }
 
+    /// A projected belt can be between conversion and landing. A converted
+    /// output moves once before the adapter restores its lock via the tag.
+    #[cfg(feature = "math-shadow")]
+    pub(crate) fn attach_projected(&mut self, controller: Pos, items: Inventory) {
+        let pending = to_insert_of(&items);
+        self.attach(
+            controller,
+            Inventory::from_saved(items.items, items.positive),
+        );
+        let line = self.belts[&controller].line;
+        for i in pending {
+            if !i.locked {
+                self.queue_item(controller, i);
+                continue;
+            }
+            let id = self.interner.intern(&i.item);
+            let tag = self.next_tag;
+            self.next_tag = tag.wrapping_add(1).max(1);
+            self.lines
+                .queue_insert(line, new_item(id, &i, tag), &mut self.journal);
+            self.tagged.insert(tag, (line, id, i));
+        }
+    }
+
     /// The belt at `controller` stopped being live: its items.
     pub fn detach(&mut self, controller: Pos) -> Option<Inventory> {
         let items = self.export(controller)?;

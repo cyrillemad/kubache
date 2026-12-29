@@ -30,6 +30,8 @@
 //! integrator. `belt_entity_loaded`, `changed` and `journal_changed` are the hooks the
 //! integrator wires in (the plan's H2 and H3).
 
+#[cfg(feature = "math-shadow")]
+use super::shadow::chests::offline::checkpoint;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, CodecContext, Compound,
@@ -55,6 +57,8 @@ const INVENTORY: &str = "Inventory";
 pub enum ColumnBelts {
     /// The lines as read from disk, until the column changes.
     Saved(Vec<SavedLine>),
+    #[cfg(feature = "math-shadow")]
+    Timed(Vec<SavedLine>, Vec<Tag>),
     /// The column of level `dim` changed since it was read: the save reads the world. `disk`
     /// is the form it replaced, written instead if the world cannot be read at the save.
     Live {
@@ -149,6 +153,12 @@ fn encode(v: &ColumnBelts, _: &CodecContext) -> Result<Option<Compound>, Attachm
     // The stand's belt time counts this as the new core's share of saving (stage 2).
     let _t = crate::glue::probe::timer("factory.persist.encode");
     match v {
+        #[cfg(feature = "math-shadow")]
+        ColumnBelts::Timed(lines, tags) => {
+            let mut out = to_compound(save::encode(lines));
+            out.insert(checkpoint::KEY.into(), Tag::List(tags.clone()));
+            Ok(Some(out))
+        }
         ColumnBelts::Saved(lines) if lines.is_empty() => Ok(None),
         ColumnBelts::Saved(lines) => Ok(Some(to_compound(save::encode(lines)))),
         ColumnBelts::Live { dim, chunk, disk } => match column_lines(*dim, *chunk) {
@@ -158,7 +168,13 @@ fn encode(v: &ColumnBelts, _: &CodecContext) -> Result<Option<Compound>, Attachm
                     let at = format!("chunk={},{}", chunk[0], chunk[1]);
                     log_totals("encode", *dim, at, save::totals(&lines).into_iter());
                 }
-                Ok((!lines.is_empty()).then(|| to_compound(save::encode(&lines))))
+                Ok((!lines.is_empty()).then(|| {
+                    #[allow(unused_mut)]
+                    let mut out = to_compound(save::encode(&lines));
+                    #[cfg(feature = "math-shadow")]
+                    checkpoint::write(*dim, *chunk, &lines, &mut out);
+                    out
+                }))
             }
             None => {
                 crate::create_log!(
@@ -177,10 +193,21 @@ fn encode(v: &ColumnBelts, _: &CodecContext) -> Result<Option<Compound>, Attachm
 fn decode(c: &Compound, _: &CodecContext) -> Result<ColumnBelts, AttachmentError> {
     match (c.get(&FORMAT.into()), c.get(&LINES.into())) {
         (Some(Tag::Int(f)), Some(Tag::ByteArray(bytes))) if *f == i32::from(save::FORMAT) => {
-            save::decode(bytes).map(ColumnBelts::Saved).map_err(|e| {
-                crate::create_log!("[factory-save] a saved belt column was refused: {e:?}");
-                AttachmentError::Decode
-            })
+            save::decode(bytes)
+                .map(|lines| {
+                    #[cfg(feature = "math-shadow")]
+                    if let Some(Tag::List(tags)) = c.get(&checkpoint::KEY.into())
+                        && !tags.is_empty()
+                        && tags.len() <= lines.len()
+                    {
+                        return ColumnBelts::Timed(lines, tags.clone());
+                    }
+                    ColumnBelts::Saved(lines)
+                })
+                .map_err(|e| {
+                    crate::create_log!("[factory-save] a saved belt column was refused: {e:?}");
+                    AttachmentError::Decode
+                })
         }
         _ => Err(AttachmentError::Decode),
     }
@@ -315,6 +342,13 @@ fn load_with(new_core: bool, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         return;
     };
     let read = key.get_existing(&mut *lv.host, Holder::Chunk(chunk), |v| match v {
+        #[cfg(feature = "math-shadow")]
+        Some(ColumnBelts::Timed(lines, tags)) => {
+            if new_core && super::shadow::enabled() {
+                checkpoint::read(dim, chunk, lines, tags);
+            }
+            Some(lines.clone())
+        }
         Some(ColumnBelts::Saved(lines)) => Some(lines.clone()),
         _ => None,
     });
@@ -467,6 +501,27 @@ pub fn changed(lv: &mut ServerLevel<'_>, controller: [i32; 3]) {
     }
 }
 
+/// Before an offline exchange, require a live attachment without stale
+/// fallback inventory. Refuse publication if this holder cannot be marked.
+#[cfg(feature = "math-shadow")]
+pub(crate) fn prepare_exchange(lv: &mut ServerLevel<'_>, c: Pos) -> Option<()> {
+    let dim = lv.dim;
+    let chunk = chunk_of(c);
+    key()?
+        .set(
+            &mut *lv.host,
+            Holder::Chunk(chunk),
+            ColumnBelts::Live {
+                dim,
+                chunk,
+                disk: None,
+            },
+        )
+        .ok()?;
+    MARKED.with_borrow_mut(|m| m.insert((dim, chunk)));
+    Some(())
+}
+
 /// The lines a tick's journal changed (`records`) mark their controllers' columns (H3, from the
 /// belts' phase). `controller_of` names a line's controller; a line it does not know is skipped.
 #[allow(dead_code)] // Called by the belts' phase once F1 and F4 land (stage 2).
@@ -483,4 +538,4 @@ pub fn journal_changed(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

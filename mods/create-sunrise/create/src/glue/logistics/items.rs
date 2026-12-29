@@ -308,7 +308,7 @@ pub fn items_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Option<Direction>
 
 /// `ItemHandlerHelper.insertItemStacked` into `to`, in `tx`: onto the same items first, then
 /// into empty indices. How much went in.
-fn insert_stacked(
+pub(crate) fn insert_stacked(
     host: &mut dyn ServerHost,
     tx: &crate::platform::TransactionContext,
     to: &Items,
@@ -497,7 +497,11 @@ pub fn drop_stack(
     stack: ItemStack,
     pickup_delay: u32,
 ) {
-    let _ = lv.level.spawn_item_with_motion(
+    #[cfg(feature = "math-shadow")]
+    crate::glue::factory::shadow::flight::observe(lv, at, motion);
+    #[cfg(feature = "math-shadow")]
+    let witness = crate::glue::factory::shadow::chests::graph::launch(lv, at, &stack);
+    let _spawned = lv.level.spawn_item_with_motion(
         &mut *lv.host,
         at[0],
         at[1],
@@ -506,6 +510,10 @@ pub fn drop_stack(
         motion,
         pickup_delay as i32,
     );
+    #[cfg(feature = "math-shadow")]
+    if let Ok(Some(entity)) = _spawned {
+        crate::glue::factory::shadow::chests::graph::spawned(entity.id(), witness);
+    }
 }
 
 /// The same for `count` of item `id`.

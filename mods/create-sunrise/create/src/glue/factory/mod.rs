@@ -15,6 +15,8 @@ pub(crate) mod ledger;
 pub mod net;
 pub mod persist;
 pub mod phase;
+#[cfg(feature = "math-shadow")]
+pub(crate) mod shadow;
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
@@ -45,14 +47,19 @@ fn tick_with(enabled: bool, lv: &mut ServerLevel<'_>) {
     if !enabled {
         return;
     }
+    ensure_port(lv);
+    if with_world(|w| w.has_belt_items_port(lv.dim)) == Some(true) {
+        phase::run(lv);
+    }
+}
+
+// A restored line can resume before Factory's first level_tick.
+fn ensure_port(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     if with_world(|w| w.has_belt_items_port(dim)) == Some(false)
         && let Some(port) = bridge::make_port(lv)
     {
         with_world(|w| w.install_belt_items(dim, port));
-    }
-    if with_world(|w| w.has_belt_items_port(dim)) == Some(true) {
-        phase::run(lv);
     }
 }
 
@@ -71,6 +78,10 @@ impl Subsystem for Factory {
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         // Both modes (F2, H1).
         persist::chunk_load(lv, chunk, data);
+        #[cfg(feature = "math-shadow")]
+        if enabled() && shadow::enabled() {
+            shadow::chests::offline::loaded(lv.dim, chunk);
+        }
     }
 
     fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
@@ -156,6 +167,8 @@ impl Subsystem for Factory {
             net::world_closed();
             bridge::forget_all();
             ledger::forget_all();
+            #[cfg(feature = "math-shadow")]
+            shadow::reset();
         }
     }
 

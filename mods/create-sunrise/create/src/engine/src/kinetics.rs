@@ -1250,6 +1250,13 @@ impl Kinetics {
         Some(self.networks.totals(net, &self.nodes))
     }
 
+    /// All active generators in stable order. Partial saved networks do
+    /// not identify the sources behind their unloaded capacity.
+    pub fn loaded_sources(&self, pos: [i32; 3]) -> Option<Vec<[i32; 3]>> {
+        let net = self.nodes[*self.at.get(&pos)? as usize].state.net?;
+        self.networks.loaded_sources(net, &self.nodes)
+    }
+
     /// The members of a part's network that `KineticNetwork.calculateStress` would prune, those
     /// no longer the level's block entity, counted without changing the registry.
     pub fn network_stale_members(&self, pos: [i32; 3]) -> Option<u32> {
@@ -2613,6 +2620,19 @@ mod tests {
     }
 
     #[test]
+    fn loaded_sources_include_both_generators_once() {
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], motor(Dir::West, -16.0));
+        solve(&mut k);
+        assert_eq!(
+            k.loaded_sources([1, 0, 0]),
+            Some(vec![[0, 0, 0], [2, 0, 0]])
+        );
+    }
+
+    #[test]
     fn restored_member_motors_keep_sources_in_either_load_order() {
         let mut original = Kinetics::new();
         let parts = [
@@ -2677,6 +2697,8 @@ mod tests {
         );
         loaded.restore_state([-16, 3, 18], saved);
         solve(&mut loaded);
+        assert_eq!(loaded.loaded_sources([-16, 3, 18]), None);
+        assert_eq!(original.loaded_sources([-16, 3, 18]), Some(vec![[-17, 3, 18]]));
         assert_eq!(
             loaded.saved_state([-16, 3, 18]).unwrap().network,
             saved.network

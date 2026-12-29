@@ -329,6 +329,13 @@ impl Lines {
         self.at.get(&controller).copied()
     }
 
+    /// Only facts already obtained by the live tick. Never probes the world.
+    #[cfg(feature = "math")]
+    pub fn observed_points(&self, line: LineId) -> Option<(Points, Option<Ending>)> {
+        let i = self.index(line)?;
+        Some((self.points[i]?, self.ending[i]))
+    }
+
     /// The shape of `line`. Panics for a line that is gone.
     pub fn shape(&self, line: LineId) -> LineShape {
         self.shape[self.live_index(line, "shape")]

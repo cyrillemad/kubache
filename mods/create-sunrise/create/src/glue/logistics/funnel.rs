@@ -714,6 +714,10 @@ fn push_onto_belt(
         create_engine::belt::Item::new(&id, count, random_angle(lv, pos), upright(&*lv.host, &id));
     item.progress = progress;
     let left = insert_into_from(lv, below, facing, &item, false).unwrap_or(count);
+    #[cfg(feature = "math-shadow")]
+    if left == 0 {
+        crate::glue::factory::shadow::chests::fed(lv, c, pos, index, side, &item);
+    }
     if left > 0 {
         // The belt took less after all: the rest goes back where it came from.
         if let Some(back) = items::with_count(&stack, u32::from(left))
@@ -783,6 +787,10 @@ pub fn collect_inside(lv: &mut ServerLevel<'_>) {
         if !took {
             continue;
         }
+        #[cfg(feature = "math-shadow")]
+        crate::glue::factory::shadow::chests::graph::received(
+            lv, id, &d.stack, left.as_ref().map_or(0, |s| s.count() as u32), pos, behind,
+        );
         lv.set_dropped(&d, left, d.velocity);
         super::flaps::funnel(lv, pos, true);
         crate::glue::redstone::detectors::funnel_transfer(lv, pos, &d.stack);

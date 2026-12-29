@@ -14,6 +14,8 @@ pub enum Mode {
     Admin,
     /// Every chunk holding a Create machine works always.
     Create,
+    /// All discovered machine chunks, including startup seeds, without a cap or idle timeout.
+    AlwaysActive,
     /// SIM-S3 (CHUNKLOAD-02): a factory works while it works. A group of touching machine chunks is
     /// held whole while any of its chunks did work in the last `idle_minutes`, and let go after.
     Active,
@@ -25,9 +27,14 @@ impl Mode {
             "standard" => Some(Mode::Standard),
             "admin" => Some(Mode::Admin),
             "create" => Some(Mode::Create),
+            "always-active" => Some(Mode::AlwaysActive),
             "active" => Some(Mode::Active),
             _ => None,
         }
+    }
+
+    pub fn holds_machines(self) -> bool {
+        matches!(self, Self::Create | Self::Active | Self::AlwaysActive)
     }
 
     pub fn name(self) -> &'static str {
@@ -35,6 +42,7 @@ impl Mode {
             Mode::Standard => "standard",
             Mode::Admin => "admin",
             Mode::Create => "create",
+            Mode::AlwaysActive => "always-active",
             Mode::Active => "active",
         }
     }
@@ -55,7 +63,8 @@ pub const MAX_RECT: usize = 256;
 pub const DEFAULT_FILE: &str = "\
 # Create: which chunks keep working with no player near (docs/create-port/chunkload.md).
 # mode: standard (only near players), admin (chunks selected with /create_chunkload add),
-#       create (every chunk with a Create machine),
+#       create (every chunk with a Create machine, capped),
+#       always-active (uncapped, optional world/create/always-active.txt startup list),
 #       active (every factory that works: held whole while it works, let go after idle_minutes).
 # A dedicated server with an older core also needs pause-when-empty-seconds=0 in server.properties.
 mode = standard
@@ -95,6 +104,22 @@ fn content(line: &str) -> &str {
 }
 
 impl Config {
+    pub fn machine_room(self, held: usize, candidates: usize) -> usize {
+        if self.mode == Mode::AlwaysActive {
+            candidates
+        } else {
+            self.max_chunks.saturating_sub(held)
+        }
+    }
+
+    pub fn excess(self, held: usize) -> usize {
+        if self.mode == Mode::AlwaysActive {
+            0
+        } else {
+            held.saturating_sub(self.max_chunks)
+        }
+    }
+
     /// The config in `text`; a bad line is skipped and keeps the default.
     pub fn parse(text: &str) -> (Config, Vec<Bad>) {
         let mut config = Config::default();
@@ -117,7 +142,7 @@ impl Config {
                     Some(m) => config.mode = m,
                     None => bad.push(Bad {
                         line: line_no,
-                        why: "mode is standard, admin, create or active",
+                        why: "mode is standard, admin, create, always-active or active",
                     }),
                 },
                 "max_chunks" => match value.trim().parse::<usize>() {
@@ -487,6 +512,35 @@ mod tests {
 
     fn set(cs: &[[i32; 2]]) -> BTreeSet<[i32; 2]> {
         cs.iter().copied().collect()
+    }
+
+    #[test]
+    fn always_active_covers_all_machines_and_drops_stale_seeds() {
+        let (config, errors) = Config::parse("mode = always-active\nmax_chunks = 1");
+        assert!(errors.is_empty());
+        assert_eq!(config.mode.name(), "always-active");
+        assert!(config.mode.holds_machines());
+        let mut keeper = Keeper::default();
+        let mut cols: BTreeSet<_> = (0..4100).map(|x| [x, -2]).collect();
+        let first = keeper.sweep(&cols, |_| false, config.machine_room(0, cols.len()));
+        assert_eq!(config.excess(4100), 0);
+        let capped = Config {
+            mode: Mode::Create,
+            ..config
+        };
+        assert_eq!(capped.machine_room(0, cols.len()), 1);
+        assert_eq!(capped.excess(4100), 4099);
+        assert_eq!((first.hold.len(), first.waiting), (4100, 0));
+        cols.remove(&[0, -2]);
+        assert!(
+            keeper
+                .sweep(&cols, |_| false, cols.len())
+                .release
+                .is_empty()
+        );
+        assert!(keeper.sweep(&cols, |_| true, cols.len()).release.is_empty());
+        assert_eq!(keeper.sweep(&cols, |_| true, cols.len()).release, [[0, -2]]);
+        assert_eq!(keeper.drain().len(), 4099);
     }
 
     #[test]

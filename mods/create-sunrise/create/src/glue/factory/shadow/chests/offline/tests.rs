@@ -1,0 +1,528 @@
+use super::*;
+use crate::{
+    glue::world::with_test_world,
+    platform::{HostTransaction, testing::FakeHost},
+};
+use factory::{Dir as Facing, Slope};
+
+#[test]
+fn projected_exchange_spans_debited_and_credited_columns() {
+    let mut t = sample();
+    t.route.target = [0, 9, 16];
+    let r = t.project(600).unwrap();
+    assert!(r.taken > 0 && r.given > 0);
+    let b = t.preview_exchange(600, &r).unwrap().encode().unwrap();
+    let x = factory::math::exchange::Exchange::decode(&b, "preview").unwrap();
+    assert_eq!(x.columns().collect::<Vec<_>>(), [[0, -1], [0, 0], [0, 1]]);
+}
+
+fn sample() -> Ticket {
+    let c = [0, 8, 0];
+    let mut item = belt::Item::new("iron", 1, 0, false);
+    item.position = 0.2;
+    item.inserted_from = Some(Dir::South);
+    Ticket {
+        at: 1,
+        shape: LineShape {
+            controller: c,
+            facing: Facing::South,
+            slope: Slope::Horizontal,
+            length: 5,
+        },
+        segment: 2,
+        moving: Dir::South,
+        speed: 0.2,
+        rpm: 96.0,
+        route: Route {
+            source: [0, 9, -1],
+            target: [0, 9, 5],
+            extended: false,
+        },
+        inlet_pos: [0, 9, 0],
+        press_pos: [0, 10, 2],
+        belt: Inventory::from_saved(vec![item], true),
+        press: Press::default(),
+        cooldown: 8,
+        input: "iron".into(),
+        output: "sheet".into(),
+        supply: 1727,
+        space: 1728,
+        period: 25,
+        next_exit: 43,
+    }
+}
+
+#[test]
+fn long_absence_drains_or_stops_without_spinning() {
+    let mut t = sample();
+    assert!(t.project(0).is_none() && t.project(1).is_none());
+    t.next_exit += 1;
+    assert!(t.project(43).is_none());
+    t.next_exit -= 1;
+    let last = 43 + 1727 * 25;
+    let r = t.project(last - 1).unwrap();
+    assert_eq!((r.taken, r.given), (1727, 1727));
+    assert_eq!(r.belt.to_save().items.len(), 1);
+    let r = t.project(1_000_000_000).unwrap();
+    assert_eq!((r.taken, r.given), (1727, 1728));
+    assert!(r.belt.is_empty() && !r.press.running);
+    println!("full batch steps={} delivered={}", r.steps, r.given);
+    assert!(r.steps < 300, "steps {}", r.steps);
+    t.space = 5;
+    let stalled = t.project(1_000_000_000).unwrap();
+    let early = t.project(600).unwrap();
+    assert_eq!(stalled.given, 5);
+    assert_eq!(stalled.taken, early.taken);
+    assert!(stalled.belt.saved_eq(&early.belt));
+    assert_eq!(stalled.press, early.press);
+    assert!(stalled.steps < 600);
+    t.supply = 0;
+    t.space = 0;
+    let one = t.project(10000).unwrap();
+    assert_eq!(one.belt.to_save().items[0].item, "sheet");
+    assert!(one.steps < 100);
+}
+
+#[test]
+fn compose_across_impact_landing_and_release() {
+    for at in [10, 13, 22, 23, 24, 34, 35, 43, 120] {
+        let mut t = sample();
+        let mut end = t.project(321).unwrap();
+        let mid = t.project(at).unwrap();
+        t.belt = mid.belt;
+        t.supply -= mid.taken;
+        t.space -= mid.given;
+        t.press = mid.press;
+        t.cooldown = mid.cooldown;
+        t.at = at;
+        t.next_exit += u64::from(mid.given) * t.period;
+        let mut r = t.project(321).unwrap_or_else(|| panic!("at {at}"));
+        assert_eq!(
+            (mid.taken + r.taken, mid.given + r.given),
+            (end.taken, end.given),
+            "at {at}"
+        );
+        assert_eq!((r.press, r.cooldown), (end.press, end.cooldown), "at {at}");
+        for i in r.belt.items.iter_mut().chain(&mut end.belt.items) {
+            i.side_offset = 0.0;
+        }
+        assert!(r.belt.saved_eq(&end.belt), "at {at}");
+    }
+}
+
+#[test]
+fn load_consumes_once_and_reset_drops_parked_work() {
+    reset();
+    let park = || {
+        STATE.with_borrow_mut(|s| {
+            s.owners
+                .entry(4)
+                .or_default()
+                .insert(sample(), Some([0, 0]))
+        })
+    };
+    park();
+    loaded(5, [0, 0]);
+    loaded(4, [0, 0]);
+    loaded(4, [0, 0]);
+    STATE.with_borrow_mut(|s| assert_eq!(s.owners.get_mut(&4).unwrap().take().len(), 1));
+    park();
+    reset();
+    loaded(4, [0, 0]);
+    STATE.with_borrow(|s| assert!(s.owners.is_empty()));
+}
+
+#[test]
+fn host_abort_restores_live_belt_press_and_funnel_then_one_commit() {
+    let mut w = bridge::parity::long_belt_world(5, 96);
+    let mut t = sample();
+    let c = t.shape.controller;
+    // Use the fixture's powered motor to supply the press speed check.
+    t.press_pos = [-1, 8, 0];
+    t.rpm = w.speed(0, t.press_pos).unwrap();
+    t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
+    assert_eq!(t.speed.abs(), 0.2);
+    w.install_belt_items(0, bridge::new_port(0));
+    w.read_belt_items(0, c, t.belt.clone());
+    w.dims[0].presses.insert(t.press_pos, t.press);
+    w.dims[0].funnels.insert(t.inlet_pos, 9);
+    let r = sample().project(19).unwrap();
+    let check = |w: &mut CreateWorld| {
+        assert!(t.matches(w, 0));
+        assert_eq!(w.dims[0].funnels[&t.inlet_pos], 9);
+        assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&t.belt));
+    };
+    with_test_world(w, || {
+        let mut host = FakeHost::new();
+        with_world(check).unwrap();
+        let rollback = host.transaction(|h, tx| {
+            t.install(h, tx, 0, 27, &r).unwrap();
+            with_world(|w| {
+                assert_eq!(w.dims[0].presses[&t.press_pos], r.press);
+                assert_eq!(w.dims[0].funnels[&t.inlet_pos], 27);
+                assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&t.belt));
+            });
+            Err::<(), _>(())
+        });
+        assert!(rollback.is_err());
+        with_world(check).unwrap();
+        host.transaction(|h, tx| t.install(h, tx, 0, 27, &r))
+            .unwrap();
+        assert!(
+            host.transaction(|h, tx| t.install(h, tx, 0, 27, &r))
+                .is_err()
+        );
+        with_world(|w| {
+            assert_eq!(w.dims[0].presses[&t.press_pos], r.press);
+            assert_eq!(w.dims[0].funnels[&t.inlet_pos], 27);
+            assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&r.belt));
+        })
+        .unwrap();
+    });
+    bridge::forget_all();
+}
+
+#[test]
+fn chest_refusal_and_stale_belt_abort_all_writes() {
+    crate::glue::factory::persist::tests::with_key(|_| {
+        use crate::platform::{Identifier, Tag};
+        let mut t = sample();
+        t.input = "minecraft:iron_ingot".into();
+        t.output = "create:iron_sheet".into();
+        t.belt.items[0].item = t.input.clone();
+        t.supply = 65;
+        let r = t.project(5000).unwrap();
+        assert_eq!((r.taken, r.given), (65, 66));
+        let c = t.shape.controller;
+        let mut w = bridge::parity::long_belt_world(5, 96);
+        t.press_pos = c;
+        t.route.source = [1, 9, 0];
+        t.rpm = w.speed(0, t.press_pos).unwrap();
+        t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
+        w.install_belt_items(0, bridge::new_port(0));
+        w.read_belt_items(0, c, t.belt.clone());
+        w.dims[0].presses.insert(t.press_pos, t.press);
+        w.dims[0].funnels.insert(t.inlet_pos, 9);
+        with_test_world(w, || {
+            let mut h = FakeHost::new();
+            let names = [t.input.as_str(), t.output.as_str()];
+            h.registries
+                .resolve_items(names.map(|id| Identifier::parse(id).unwrap()))
+                .unwrap();
+            for name in names {
+                h.registries
+                    .item_component(name, "minecraft:max_stack_size", Tag::Int(64));
+            }
+            let source = t.route.source;
+            let target = t.route.target;
+            let ingots = items::stack_of(&h, &t.input, 64).unwrap();
+            let single = items::stack_of(&h, &t.input, 1).unwrap();
+            let sheets = items::stack_of(&h, &t.output, 63).unwrap();
+            let src = h
+                .level
+                .block_entity(source)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap();
+            src.slots[0] = Some(ingots);
+            src.slots[1] = Some(single);
+            h.level
+                .block_entity(target)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap()
+                .slots[0] = Some(sheets);
+            let counts = |h: &FakeHost| {
+                let at = |p, key: &str| {
+                    h.level
+                        .block_entity_at(p)
+                        .unwrap()
+                        .items
+                        .as_ref()
+                        .unwrap()
+                        .count(key)
+                };
+                (at(source, &t.input), at(target, &t.output))
+            };
+            let attempt = |h: &mut FakeHost| {
+                let mut lv = ServerLevel {
+                    level: h.level.level(),
+                    host: h,
+                    dim: 0,
+                    dimension: "minecraft:overworld",
+                };
+                let src = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
+                t.commit(&mut lv, &src, 5000, &r)
+            };
+            // Enough room to insert a few sheets, but not the entire batch.
+            h.level.block_entity(target).items.as_mut().unwrap().limit = 1;
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (65, 63));
+            h.level.block_entity(target).items.as_mut().unwrap().limit = 64;
+            with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 12);
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (65, 63));
+            with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 0);
+            attempt(&mut h).unwrap();
+            assert_eq!(counts(&h), (0, 129));
+            assert!(with_world(|w| w.column_belts(0, 0, 0)[0].1.is_empty()).unwrap());
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (0, 129));
+        });
+        bridge::forget_all();
+    });
+}
+
+pub(in crate::glue::factory::shadow::chests) fn reference(
+    speed: f32,
+    extended: bool,
+    b: &factory::math::Batch,
+    initial: Inventory,
+) -> impl Fn(u64, u64, u64, Press, &Inventory) + use<> {
+    let mut t = sample();
+    t.supply = 11;
+    t.space = 5;
+    t.belt = initial;
+    t.moving = if speed > 0.0 { Dir::South } else { Dir::North };
+    t.speed = speed;
+    t.route.extended = extended;
+    t.period = b.period();
+    t.next_exit = b.attempt(0).unwrap();
+    move |at, supply, delivered, press, inv| {
+        let r = t
+            .project(at)
+            .unwrap_or_else(|| panic!("at {at} speed {speed} extended {extended}"));
+        assert_eq!(
+            (12 - supply, delivered, press),
+            (u64::from(r.taken) + 1, u64::from(r.given), r.press)
+        );
+        let mut a = inv.clone();
+        let mut b = r.belt.to_save();
+        for i in a.items.iter_mut().chain(&mut b.items) {
+            i.side_offset = 0.0;
+        }
+        assert!(
+            a.saved_eq(&b),
+            "at {at} speed {speed} extended {extended} {a:?} {b:?}"
+        );
+    }
+}
+
+#[test]
+fn repeated_restart_from_the_column_preserves_partial_strokes() {
+    use crate::glue::factory::persist;
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let end = t.project(5000).unwrap();
+    let mut taken = 0;
+    let mut given = 0;
+    for tick in [10, 13, 22, 23, 24, 34, 35, 43, 120, 1000, 3200, 5000] {
+        let r = t.project(tick).unwrap();
+        taken += r.taken;
+        given += r.given;
+        t.advance(tick, r).unwrap();
+        let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+        let meta = t.metadata(&line).unwrap();
+        let (lines, tags) = persist::tests::round_trip_clock(line, meta);
+        reset();
+        checkpoint::read(3, [0, 0], &lines, &tags);
+        loaded(3, [0, 0]);
+        loaded(3, [0, 0]);
+        t = STATE.with_borrow_mut(|s| {
+            let mut work = s.owners.get_mut(&3).unwrap().take();
+            assert_eq!(work.len(), 1);
+            work.pop().unwrap().0
+        });
+        assert!(t.project(tick - 1).is_none());
+        assert_eq!(t.at, tick);
+        assert_eq!(t.supply + t.belt.to_save().items.len() as u32 + given, 1728);
+    }
+    assert_eq!(
+        (taken, given, t.press, t.cooldown),
+        (end.taken, end.given, end.press, end.cooldown)
+    );
+    let mut actual = t.belt.to_save();
+    let mut expected = end.belt.to_save();
+    for i in actual.items.iter_mut().chain(&mut expected.items) {
+        i.side_offset = 0.0;
+    }
+    assert!(actual.saved_eq(&expected));
+    reset();
+}
+
+#[test]
+fn invalid_clock_cannot_supply_an_inventory() {
+    use crate::{glue::factory::persist, platform::Tag};
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let l = persist::to_saved(t.shape.controller, &t.belt.to_save());
+    let tag = t.metadata(&l).unwrap();
+    let lines = std::slice::from_ref(&l);
+    assert!(Ticket::decode(&tag, [0, 0], &[]).is_none());
+    assert!(Ticket::decode(&tag, [1, 0], lines).is_none());
+    let Tag::Compound(mut map) = tag else {
+        panic!()
+    };
+    map.insert("tick".into(), Tag::Long(-1));
+    assert!(Ticket::decode(&Tag::Compound(map), [0, 0], lines).is_none());
+    let old = t.metadata(&l).unwrap();
+    reset();
+    checkpoint::read(0, [0, 0], lines, &[old.clone(), old]);
+    assert!(STATE.with_borrow(|s| s.owners.is_empty()));
+    assert_eq!(persist::to_inventory(&l).items.len(), 1);
+}
+
+#[test]
+fn second_checkpoint_requires_the_live_belt_to_match() {
+    reset();
+    let mut w = bridge::parity::long_belt_world(5, 96);
+    let mut t = sample();
+    let c = t.shape.controller;
+    t.press_pos = [-1, 8, 0];
+    t.rpm = w.speed(0, t.press_pos).unwrap();
+    t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
+    if t.speed < 0.0 {
+        t.moving = Dir::North;
+        t.belt.positive = false;
+        t.belt.items[0].position = 4.8;
+        t.belt.items[0].inserted_from = Some(t.moving);
+        t.belt.items[0].inserted_at = 4;
+    }
+    let partial = t.project(19).unwrap();
+    t.advance(19, partial).unwrap();
+    let live = t.project(35).unwrap();
+    w.install_belt_items(0, bridge::new_port(0));
+    w.read_belt_items(0, c, live.belt.clone());
+    w.dims[0].presses.insert(t.press_pos, live.press);
+    w.dims[0]
+        .funnels
+        .insert(t.inlet_pos, 36 + u64::from(live.cooldown));
+    with_test_world(w, || {
+        completed(0, 35);
+        remember(0, t);
+        let work = snapshot(0, [0, 0]);
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].at, 35);
+        assert_eq!(work[0].project(43).unwrap().given, 1);
+        with_world(|w| w.read_belt_items(0, c, Inventory::default()));
+        assert!(snapshot(0, [0, 0]).is_empty());
+    });
+    bridge::forget_all();
+    reset();
+}
+
+#[test]
+fn three_columns_one_owner_all_load_orders() {
+    let mut t = sample();
+    t.shape.controller = [0, 8, 14];
+    t.shape.length = 20;
+    t.route.source = [0, 9, 13];
+    t.route.target = [0, 9, 34];
+    t.inlet_pos = [0, 9, 14];
+    t.press_pos = [0, 10, 16];
+    let [a, b, c] = [[0, 0], [0, 1], [0, 2]];
+    let orders = [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+    ];
+    for off in orders {
+        for on in orders {
+            let mut owners = parking::Owners::default();
+            for k in off {
+                owners.unload(k, vec![t.clone()]);
+            }
+            assert!(!owners.insert(t.clone(), Some(a)));
+            for k in &on[..2] {
+                owners.loaded(*k);
+                owners.loaded(*k);
+                assert!(owners.take().is_empty());
+            }
+            owners.loaded(on[2]);
+            owners.unload(on[0], vec![]);
+            assert!(owners.take().is_empty());
+            owners.loaded(on[0]);
+            assert_eq!(owners.take().len(), 1);
+            for k in on {
+                owners.loaded(k);
+            }
+            assert!(owners.take().is_empty());
+            assert!(owners.insert(t.clone(), None));
+        }
+    }
+}
+
+#[test]
+fn negative_column_and_shared_storage_are_not_independent() {
+    let mut t = sample();
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(t.clone(), Some([0, -1])));
+    let mut other = t.clone();
+    other.shape.controller = [2, 8, 0];
+    other.press_pos = [2, 10, 2];
+    other.inlet_pos = [2, 9, 0];
+    other.route.target = [2, 9, 5];
+    assert!(!owners.insert(other, Some([0, 0])));
+    assert!(!t.local_writes(1, 1));
+    assert!(t.local_writes(0, 1));
+    t.route.target = [0, 9, 16];
+    assert!(!t.local_writes(0, 1));
+    t.press_pos = [0, 10, 16];
+    assert!(!t.local_writes(0, 0));
+}
+
+#[test]
+fn only_a_continuously_absent_controller_can_publish() {
+    let mut t = sample();
+    t.route.source = [0, 9, 1];
+    t.route.target = [0, 9, 16];
+    let home = [0, 0];
+    let far = [0, 1];
+    for (first, last, allowed) in [
+        (home, home, true),
+        (far, home, false),
+        (home, far, false),
+        (far, far, false),
+    ] {
+        let other = |k| if k == home { far } else { home };
+        let mut owners = parking::Owners::default();
+        owners.unload(first, vec![t.clone()]);
+        owners.unload(other(first), vec![]);
+        owners.loaded(other(last));
+        assert!(owners.take().is_empty());
+        owners.loaded(last);
+        let (ticket, frozen) = owners.take().pop().unwrap();
+        assert_eq!(frozen, allowed);
+        let partial = ticket.project(19).unwrap();
+        assert!(ticket.local_writes(partial.taken, partial.given));
+        let delivered = ticket.project(43).unwrap();
+        assert!(!ticket.local_writes(delivered.taken, delivered.given));
+    }
+}
+
+#[test]
+fn detached_end_keeps_inventory_only_at_controller() {
+    let mut w = bridge::parity::long_belt_world(20, 96);
+    let c = [0, 8, 0];
+    w.install_belt_items(0, bridge::new_port(0));
+    let inv = sample().belt;
+    w.read_belt_items(0, c, inv.clone());
+    w.column_unloaded(0, 0, 1);
+    assert!(!w.dims[0].belts.contains_key(&c));
+    assert!(w.column_belts(0, 0, 1).is_empty());
+    assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&inv));
+    w.column_loaded(0, 0, 1);
+    for z in 16..20 {
+        w.block_loaded(0, [0, 8, z], if z == 19 { 13 } else { 12 });
+    }
+    bridge::parity::transport_walk(&mut w);
+    assert_eq!(w.dims[0].belts[&c].chain.len(), 20);
+    assert!(w.column_belts(0, 0, 1).is_empty());
+    assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&inv));
+    bridge::forget_all();
+}

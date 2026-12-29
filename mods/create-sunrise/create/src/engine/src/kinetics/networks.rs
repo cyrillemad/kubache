@@ -312,6 +312,29 @@ impl TorquePropagator {
     ) -> Option<NetworkSync> {
         self.networks.get_mut(&id?)?.update_network(nodes)
     }
+    pub(super) fn loaded_sources(&self, id: i64, nodes: &[Node]) -> Option<Vec<[i32; 3]>> {
+        let n = self.networks.get(&id)?;
+        if n.unloaded_members != 0
+            || n.unloaded_capacity != 0.0
+            || n.unloaded_stress != 0.0
+            || n.members.iter().any(|(entity, m)| !m.live(nodes, entity))
+        {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (entity, source) in &n.sources {
+            let node = &nodes[source.node as usize];
+            if !source.live(nodes, entity) || node.state.net != Some(id) {
+                return None;
+            }
+            if node.part.generated != 0.0 {
+                out.push(node.pos);
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
     pub(super) fn members<'a>(
         &'a self,
         id: Option<i64>,

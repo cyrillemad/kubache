@@ -32,6 +32,7 @@ fn table(belt_facing: &str, motor: bool) -> CreateWorld {
         names.push(belt("start"));
         names.push(belt("middle"));
         names.push(belt("end"));
+        names.push(("create:mechanical_press", vec![("facing", "east")]));
     } else {
         names.push(belt("start"));
         names.push(belt("end"));

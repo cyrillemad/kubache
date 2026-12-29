@@ -23,3 +23,6 @@ pub use journal::{Journal, Record, RemoveReason};
 pub use ledger::Ledger;
 pub use lines::{ItemView, LineShape, Lines, NewItem};
 pub use surroundings::{Ending, FunnelOnBelt, Points, Process, Surroundings, TunnelStep};
+
+#[cfg(any(test, feature = "math"))]
+pub mod math;
