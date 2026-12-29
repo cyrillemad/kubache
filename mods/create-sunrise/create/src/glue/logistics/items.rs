@@ -497,6 +497,8 @@ pub fn drop_stack(
     stack: ItemStack,
     pickup_delay: u32,
 ) {
+    #[cfg(feature = "math-shadow")]
+    crate::glue::factory::shadow::flight::observe(lv, at, motion);
     let _ = lv.level.spawn_item_with_motion(
         &mut *lv.host,
         at[0],

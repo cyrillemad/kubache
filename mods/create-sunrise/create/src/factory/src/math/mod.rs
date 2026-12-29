@@ -6,6 +6,7 @@ pub mod air;
 mod batch;
 pub use batch::{Batch, Stroke};
 mod checkpoint;
+pub mod closure;
 mod cycles;
 mod detached;
 pub mod exchange;

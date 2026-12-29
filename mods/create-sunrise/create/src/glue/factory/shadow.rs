@@ -14,6 +14,7 @@ use std::{
 #[cfg(test)]
 mod air_tests;
 pub(crate) mod chests;
+pub(crate) mod flight;
 #[cfg(test)]
 mod tests;
 

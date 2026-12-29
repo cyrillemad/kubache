@@ -1,5 +1,4 @@
-//! Conditional forecast only. Following the driver does not prove that
-//! every other contributor to network capacity will remain available.
+//! Conditional on unchanged network, throttle and surroundings.
 use super::{CreateWorld, Pos};
 use create_engine::{
     Block, contraption,
@@ -41,62 +40,99 @@ fn depletion(mut e: Engine, until: u64) -> Option<u64> {
     None
 }
 
-fn trace(w: &CreateWorld, dim: usize, mut p: Pos, until: u64) -> Option<Drive> {
-    let d = w.dims.get(dim)?;
-    let k = &d.kinetics;
-    let net = k.network_membership(p)?.0;
-    if k.network_stale_members(p)? != 0 {
-        return None;
-    }
-    let mut seen = HashSet::new();
-    loop {
-        let (rpm, stress, capacity, over) = k.network(p)?;
-        let s = k.saved_state(p)?;
-        if !seen.insert(p)
-            || k.network_membership(p)?.0 != net
-            || s.needs_speed_update
-            || s.sequence.is_some()
-            || !stable(rpm, stress, capacity, over)
-        {
-            return None;
+fn sources(w: &CreateWorld, dim: usize, parts: [Pos; 2]) -> Option<Vec<Pos>> {
+    let k = &w.dims.get(dim)?.kinetics;
+    let mut networks = HashSet::new();
+    let mut roots = std::collections::BTreeSet::new();
+    for mut p in parts {
+        let net = k.network_membership(p)?.0;
+        if networks.insert(net) {
+            let (_, stress, capacity, _) = k.network(p)?;
+            if k.network_totals(p)? != (stress, capacity) {
+                return None;
+            }
+            let sources = k.loaded_sources(p)?;
+            if sources.is_empty() {
+                return None;
+            }
+            for source in sources {
+                if k.saved_state(source)?.source.is_some() {
+                    return None;
+                }
+                roots.insert(source);
+            }
         }
-        if let Some(q) = s.source {
-            p = q;
-            continue;
-        }
-        if k.generated(p)? != rpm {
-            return None;
-        }
-        if let Some(m) = d.windmills.get(&p) {
-            return (contraption::windmill_speed(m.sails, m.clockwise) == rpm)
-                .then_some(Drive::Wind);
-        }
-        if let Some(e) = d.diesel.engines.get(&p) {
-            if e.kind != Kind::Normal
-                || !e.settled()
-                || e.over
-                || e.last.speed != rpm
-                || e.tank?.1 == 0
-                || !(0.0..1.0).contains(&e.debt)
+        let mut seen = HashSet::new();
+        loop {
+            let (rpm, stress, capacity, over) = k.network(p)?;
+            let s = k.saved_state(p)?;
+            if !seen.insert(p)
+                || k.network_membership(p)?.0 != net
+                || s.needs_speed_update
+                || s.sequence.is_some()
+                || !stable(rpm, stress, capacity, over)
             {
                 return None;
             }
-            return Some(Drive::Diesel(depletion(e.clone(), until)));
+            if let Some(q) = s.source {
+                p = q;
+                continue;
+            }
+            if !roots.contains(&p) {
+                return None;
+            }
+            break;
         }
-        let size = match w.table.get(w.state_at(dim, p)?)?.0 {
-            Block::WaterWheel => 1,
-            Block::LargeWaterWheel => 2,
-            _ => return None,
-        };
-        return (waterwheel::generated_speed(w.wheel_flow(dim, p)?.into(), size) == rpm)
-            .then_some(Drive::Water);
     }
+    Some(roots.into_iter().collect())
+}
+
+fn trace(w: &CreateWorld, dim: usize, p: Pos, until: u64) -> Option<Drive> {
+    let d = w.dims.get(dim)?;
+    let k = &d.kinetics;
+    let (rpm, stress, capacity, over) = k.network(p)?;
+    let s = k.saved_state(p)?;
+    if !stable(rpm, stress, capacity, over) || s.needs_speed_update || s.sequence.is_some() {
+        return None;
+    }
+    if k.generated(p)? != rpm {
+        return None;
+    }
+    if let Some(m) = d.windmills.get(&p) {
+        return (contraption::windmill_speed(m.sails, m.clockwise) == rpm).then_some(Drive::Wind);
+    }
+    if let Some(e) = d.diesel.engines.get(&p) {
+        if e.kind != Kind::Normal
+            || !e.settled()
+            || e.over
+            || e.last.speed != rpm
+            || e.tank?.1 == 0
+            || !(0.0..1.0).contains(&e.debt)
+        {
+            return None;
+        }
+        return Some(Drive::Diesel(depletion(e.clone(), until)));
+    }
+    let size = match w.table.get(w.state_at(dim, p)?)?.0 {
+        Block::WaterWheel => 1,
+        Block::LargeWaterWheel => 2,
+        _ => return None,
+    };
+    return (waterwheel::generated_speed(w.wheel_flow(dim, p)?.into(), size) == rpm)
+        .then_some(Drive::Water);
 }
 
 pub(super) fn observe(w: &CreateWorld, dim: usize, parts: [Pos; 2], until: u64, full: bool) {
     use crate::glue::probe::count;
     let mut first = None;
-    for p in parts {
+    if !crate::glue::probe::on() {
+        return;
+    }
+    let Some(roots) = sources(w, dim, parts) else {
+        count("factory.drive_unknown", 1);
+        return;
+    };
+    for p in roots {
         let key = match trace(w, dim, p, until) {
             Some(Drive::Water) => "factory.drive_water",
             Some(Drive::Wind) => "factory.drive_wind",

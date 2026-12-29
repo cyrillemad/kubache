@@ -393,6 +393,10 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     // Results thrown out past the facing side (`outPos`, `outSpeed`), tagged
                     // `BypassCrushingWheel`.
                     let (at, v) = crusher::output(pos, facing);
+                    #[cfg(feature = "math-shadow")]
+                    if !c.slots.is_empty() {
+                        crate::glue::factory::shadow::flight::observe(lv, at, v);
+                    }
                     for (item, count) in crusher::ejected(&mut c) {
                         let Some(stack) = stacks::stack(&*lv.host, &item, u32::from(count)) else {
                             continue;
