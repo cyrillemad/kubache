@@ -313,6 +313,8 @@ impl Subsystem for Kinetics {
     }
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
+        #[cfg(feature="math-shadow")]
+        super::factory::shadow::chests::offline::unload(dim,chunk);
         with_world(|w| w.column_unloaded(dim, chunk[0], chunk[1]));
     }
 
@@ -387,6 +389,8 @@ impl Subsystem for Kinetics {
     /// turning down, water wheels, split shafts following redstone, chain drives and sequenced
     /// gearshifts. The solve is `Solve`'s, later.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        #[cfg(feature="math-shadow")]
+        super::factory::shadow::chests::offline::resume(lv);
         tick_inputs(lv);
     }
 }

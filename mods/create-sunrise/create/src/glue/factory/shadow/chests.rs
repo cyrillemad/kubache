@@ -1,5 +1,6 @@
 //! Read-only taps at the two successful handoffs. Combine the chest receipts
 //! with the journal only after the belt releases its mutable store borrow.
+pub(crate) mod offline;
 mod run;
 use super::{Forecast, Stage, Store};
 use crate::glue::{
@@ -60,6 +61,7 @@ thread_local! {
 }
 
 pub(super) fn reset() {
+    offline::reset();
     EVENTS.with_borrow_mut(|e| e.clear());
     CHAINS.with_borrow_mut(|c| c.clear());
 }
@@ -78,7 +80,7 @@ fn enabled() -> bool {
 
 fn route(lv: &ServerLevel<'_>, c: Pos, pos: Pos, index: i32) -> Option<(Route, Dir)> {
     let f = funnel_at(lv, pos)?;
-    if f.brass || f.powered || f.belt.is_none() {
+    if f.brass || f.powered || f.belt? == BeltShape::Pulling {
         return None;
     }
     let far = with_world(|w| {
@@ -151,7 +153,7 @@ pub(crate) fn fed(
     let stock = if active {
         None
     } else {
-        run::stock(lv, route, out, &h, &item.item)
+        run::stock(lv, route, out, &h, &item.item).map(|(remaining, space)| (remaining + 1, space))
     };
     let empty = (0..size).all(|i| h.amount(&mut *lv.host, i) == 0);
     EVENTS.with_borrow_mut(|e| {
@@ -270,6 +272,7 @@ struct Chain {
 #[derive(Default)]
 struct Chains {
     batches: Stats,
+    columns: HashMap<[i32; 2], std::collections::BTreeSet<Pos>>,
     sites: HashMap<Pos, Chain>,
     controllers: HashMap<LineId, Pos>,
     deadlines: BTreeMap<u64, Vec<LineId>>,
@@ -287,6 +290,13 @@ struct Chains {
 impl Chains {
     fn remove(&mut self, line: LineId) -> Option<Chain> {
         let c = self.controllers.remove(&line)?;
+        let chunk = offline::column(c);
+        if let Some(sites) = self.columns.get_mut(&chunk) {
+            sites.remove(&c);
+            if sites.is_empty() {
+                self.columns.remove(&chunk);
+            }
+        }
         self.sites.remove(&c)
     }
 
@@ -357,6 +367,10 @@ impl Chains {
                 self.deadlines.entry(r.attempt()).or_default().push(line);
             }
             self.controllers.insert(line, c);
+            self.columns
+                .entry(offline::column(c))
+                .or_default()
+                .insert(c);
             slot.insert(Chain {
                 route: feed.route,
                 line,

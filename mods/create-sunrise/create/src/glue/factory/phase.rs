@@ -34,6 +34,11 @@ thread_local! {
     static PHASES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(feature = "math-shadow")]
+pub(crate) fn completed(dim: usize) -> u64 {
+    PHASES.with_borrow(|p| p.get(dim).copied().unwrap_or_default())
+}
+
 /// How often the positions of a line whose items only moved are marked for saving (design 4.5:
 /// `Moved` at most every 40 ticks). Counts are never deferred.
 const MOVED_SAVE_TICKS: u64 = 40;

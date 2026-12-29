@@ -141,6 +141,7 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
     );
     s.set_speed(C, speed);
     let mut observer = Chains::default();
+    let mut replay = None;
     let mut supply = if omit {
         1
     } else if five {
@@ -190,7 +191,7 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
         }
         rig.press.tick(96.0);
         s.tick(&mut rig);
-        if five && now < 180 {
+        if five && now < 180 && speed == 0.2 && !extended {
             let expected = match now {
                 43 | 68 | 93 | 118 | 143 => Some(Transfer::Delivered),
                 168..=179 => Some(Transfer::Full),
@@ -214,6 +215,23 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
             assert_eq!(observer.batches.changed, 1);
         }
         let inventory = s.export(C).unwrap().to_save();
+        if five && now == 1 {
+            let b = &observer.sites[&C].run.as_ref().unwrap().batch;
+            replay = Some(offline::tests::reference(
+                speed,
+                extended,
+                b,
+                inventory.clone(),
+            ));
+        }
+        if let Some(check) = &replay
+            && matches!(
+                now,
+                2 | 13 | 22 | 23 | 24 | 35 | 43 | 78 | 100 | 125 | 155 | 168 | 179
+            )
+        {
+            check(now, supply, rig.sheets, rig.press, &inventory);
+        }
         assert!(inventory.items.iter().all(|i| i.count == 1));
         assert_eq!(
             supply + inventory.items.len() as u64 + rig.sheets,
@@ -227,7 +245,9 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
     }
     assert!(s.is_empty(C));
     assert_eq!(rig.sheets, total);
-    assert!(observer.sites.is_empty() && observer.deadlines.is_empty());
+    assert!(
+        observer.sites.is_empty() && observer.deadlines.is_empty() && observer.columns.is_empty()
+    );
     observer
 }
 
@@ -251,6 +271,15 @@ fn removal_without_chest_receipt_never_counts_as_delivery() {
     let o = simulate(0.2, false, Scenario::MissingReceipt);
     assert_eq!((o.fed, o.delivered, o.mismatch), (1, 0, 1));
     assert_eq!((o.batches.verified, o.batches.changed), (0, 1));
+}
+
+#[test]
+fn projections_match_loaded_ticks_in_both_directions() {
+    for speed in [0.2, -0.2, 0.125, -0.125] {
+        for wide in [false, true] {
+            simulate(speed, wide, Scenario::FiveSlots);
+        }
+    }
 }
 
 #[test]

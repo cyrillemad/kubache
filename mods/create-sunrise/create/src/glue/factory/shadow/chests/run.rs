@@ -26,7 +26,7 @@ pub(super) fn stock(
     let input = ItemResource::of(&items::stack_of(&*lv.host, key, 1)?);
     let product = ItemResource::of(&items::stack_of(&*lv.host, &output, 1)?);
     let limit = u32::from(items::stack_limit(&*lv.host, &output).min(64));
-    let mut supply = 1; // already extracted
+    let mut supply = 0;
     let mut space = 0;
     for i in 0..27 {
         let n = source.amount(&mut *lv.host, i);
@@ -43,9 +43,11 @@ pub(super) fn stock(
 }
 
 pub(super) struct Run {
-    batch: Batch,
-    fed: u64,
-    delivered: u64,
+    pub(super) batch: Batch,
+    pub(super) supply: u64,
+    pub(super) space: u64,
+    pub(super) fed: u64,
+    pub(super) delivered: u64,
 }
 
 pub(super) enum Event {
@@ -102,6 +104,8 @@ impl Stats {
         }
         Some(Run {
             batch,
+            supply,
+            space,
             fed: 0,
             delivered: 0,
         })

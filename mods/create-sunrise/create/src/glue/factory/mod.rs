@@ -73,6 +73,10 @@ impl Subsystem for Factory {
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         // Both modes (F2, H1).
         persist::chunk_load(lv, chunk, data);
+        #[cfg(feature = "math-shadow")]
+        if enabled() && shadow::enabled() {
+            shadow::chests::offline::loaded(lv.dim, chunk);
+        }
     }
 
     fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
