@@ -110,6 +110,63 @@ enum Scenario {
     LateFeed,
 }
 
+#[test]
+fn build_graph_from_live_belt_points_and_remove_on_cancel() {
+    let mut w = crate::glue::factory::bridge::parity::long_belt_world(5, 96);
+    let c = [0, 8, 0];
+    let route = Route {
+        source: [0, 9, -1],
+        target: [0, 9, 5],
+        extended: false,
+    };
+    let mut rig = Rig {
+        moving: Dir::South,
+        route,
+        press: press::Press::default(),
+        space: 4,
+        sheets: 0,
+        receipt: None,
+    };
+    w.dims[0].presses.insert([0, 10, 2], rig.press);
+    let mut s = Store::default();
+    s.attach(c, Inventory::from_saved(Vec::new(), true));
+    s.set_shape(
+        c,
+        LineShape {
+            controller: c,
+            length: 5,
+            facing: factory::Dir::South,
+            slope: Slope::Horizontal,
+        },
+    );
+    s.set_speed(c, 0.2);
+    let mut item = Item::new("iron", 1, 0, false);
+    item.inserted_from = Some(Dir::South);
+    s.add_all(c, vec![item]);
+    let mut events = Events::default();
+    events.feeds.insert(
+        c,
+        Feed {
+            route,
+            key: "iron".into(),
+            empty: false,
+            stock: Some((4, 4)),
+        },
+    );
+    s.tick(&mut rig);
+    let mut chains = Chains::default();
+    let records = s.take_records();
+    chains.observe(1, &s, &records, &mut events, |_, _, _| {
+        Some((96.0, "sheet".into()))
+    });
+    let line = chains.sites[&c].line;
+    chains.graph.request(c);
+    chains.graph.update(&w, 0, &s, &chains.sites);
+    assert!(chains.graph.contains_route(c, route.source, route.target));
+    chains.cancel(line);
+    assert!(!chains.graph.contains_route(c, route.source, route.target));
+}
+
 fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
     let omit = scenario == Scenario::MissingReceipt;
     let five = scenario == Scenario::FiveSlots;

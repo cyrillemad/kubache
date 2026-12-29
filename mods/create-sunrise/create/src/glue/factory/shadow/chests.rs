@@ -1,5 +1,6 @@
 //! Read-only taps at the two successful handoffs. Combine the chest receipts
 //! with the journal only after the belt releases its mutable store borrow.
+pub(crate) mod graph;
 pub(crate) mod offline;
 mod run;
 use super::{Forecast, Stage, Store};
@@ -62,6 +63,7 @@ thread_local! {
 
 pub(super) fn reset() {
     offline::reset();
+    graph::reset();
     EVENTS.with_borrow_mut(|e| e.clear());
     CHAINS.with_borrow_mut(|c| c.clear());
 }
@@ -241,6 +243,7 @@ pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, reco
             chains.observe(now, s, records, events, |shape, segment, key| {
                 super::resolve(w, dim, shape, segment, key)
             });
+            chains.graph.update(w, dim, s, &chains.sites);
             events.feeds.clear();
             events.receipts.clear();
         })
@@ -272,6 +275,7 @@ struct Chain {
 
 #[derive(Default)]
 struct Chains {
+    graph: graph::Index,
     batches: Stats,
     columns: HashMap<[i32; 2], std::collections::BTreeSet<Pos>>,
     sites: HashMap<Pos, Chain>,
@@ -292,6 +296,7 @@ impl Chains {
     fn remove(&mut self, line: LineId) -> Option<Chain> {
         let c = self.controllers.remove(&line)?;
         let chain = self.sites.remove(&c)?;
+        self.graph.remove(c);
         for chunk in chain.route.columns() {
             if let Some(sites) = self.columns.get_mut(&chunk) {
                 sites.remove(&c);
@@ -373,6 +378,7 @@ impl Chains {
             for chunk in feed.route.columns() {
                 self.columns.entry(chunk).or_default().insert(c);
             }
+            self.graph.admit(c);
             slot.insert(Chain {
                 route: feed.route,
                 line,

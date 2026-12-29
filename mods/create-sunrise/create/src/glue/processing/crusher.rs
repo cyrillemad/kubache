@@ -176,6 +176,8 @@ pub(super) fn item_joined(host: &mut dyn ServerHost, event: &EntityJoinLevelEven
 }
 
 pub(super) fn item_left(entity: u32) {
+    #[cfg(feature = "math-shadow")]
+    crate::glue::factory::shadow::chests::graph::left(entity);
     BYPASSING.with_borrow_mut(|m| m.remove(&entity));
 }
 
@@ -401,6 +403,8 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                         let Some(stack) = stacks::stack(&*lv.host, &item, u32::from(count)) else {
                             continue;
                         };
+                        #[cfg(feature = "math-shadow")]
+                        let witness = crate::glue::factory::shadow::chests::graph::launch(lv, at, &stack);
                         if let Ok(Some(entity)) = lv.level.spawn_item_with_motion(
                             &mut *lv.host,
                             at[0],
@@ -410,6 +414,8 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                             v,
                             0,
                         ) {
+                            #[cfg(feature = "math-shadow")]
+                            crate::glue::factory::shadow::chests::graph::spawned(entity.id(), witness);
                             bypass(&mut *lv.host, entity.id(), pos);
                         }
                     }

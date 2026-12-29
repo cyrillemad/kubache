@@ -8,7 +8,7 @@ use create_engine::{
 use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
-enum Drive {
+pub(in crate::glue::factory::shadow::chests) enum Drive {
     Water,
     Wind,
     Diesel(Option<u64>),
@@ -40,7 +40,11 @@ fn depletion(mut e: Engine, until: u64) -> Option<u64> {
     None
 }
 
-fn sources(w: &CreateWorld, dim: usize, parts: [Pos; 2]) -> Option<Vec<Pos>> {
+pub(in crate::glue::factory::shadow::chests) fn sources(
+    w: &CreateWorld,
+    dim: usize,
+    parts: [Pos; 2],
+) -> Option<Vec<Pos>> {
     let k = &w.dims.get(dim)?.kinetics;
     let mut networks = HashSet::new();
     let mut roots = std::collections::BTreeSet::new();
@@ -87,7 +91,12 @@ fn sources(w: &CreateWorld, dim: usize, parts: [Pos; 2]) -> Option<Vec<Pos>> {
     Some(roots.into_iter().collect())
 }
 
-fn trace(w: &CreateWorld, dim: usize, p: Pos, until: u64) -> Option<Drive> {
+pub(in crate::glue::factory::shadow::chests) fn trace(
+    w: &CreateWorld,
+    dim: usize,
+    p: Pos,
+    until: u64,
+) -> Option<Drive> {
     let d = w.dims.get(dim)?;
     let k = &d.kinetics;
     let (rpm, stress, capacity, over) = k.network(p)?;

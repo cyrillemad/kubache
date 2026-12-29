@@ -499,7 +499,9 @@ pub fn drop_stack(
 ) {
     #[cfg(feature = "math-shadow")]
     crate::glue::factory::shadow::flight::observe(lv, at, motion);
-    let _ = lv.level.spawn_item_with_motion(
+    #[cfg(feature = "math-shadow")]
+    let witness = crate::glue::factory::shadow::chests::graph::launch(lv, at, &stack);
+    let _spawned = lv.level.spawn_item_with_motion(
         &mut *lv.host,
         at[0],
         at[1],
@@ -508,6 +510,10 @@ pub fn drop_stack(
         motion,
         pickup_delay as i32,
     );
+    #[cfg(feature = "math-shadow")]
+    if let Ok(Some(entity)) = _spawned {
+        crate::glue::factory::shadow::chests::graph::spawned(entity.id(), witness);
+    }
 }
 
 /// The same for `count` of item `id`.

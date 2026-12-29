@@ -2,7 +2,7 @@
 //! while parked. Revalidate once, after entity loads and before machine turns.
 pub(in crate::glue::factory) mod checkpoint;
 mod commit;
-mod drive;
+pub(super) mod drive;
 mod exchange;
 mod parking;
 mod simulate;
