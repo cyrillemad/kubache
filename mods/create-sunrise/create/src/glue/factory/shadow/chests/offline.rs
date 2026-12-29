@@ -2,6 +2,7 @@
 //! while parked. Revalidate once, after entity loads and before machine turns.
 pub(in crate::glue::factory) mod checkpoint;
 mod commit;
+mod parking;
 mod simulate;
 #[cfg(test)]
 pub(super) mod tests;
@@ -65,11 +66,6 @@ impl Ticket {
         let shape = s.lines.shape(chain.line);
         if b.chain.len() != usize::from(shape.length)
             || !b.passengers.is_empty()
-            || b.chain
-                .iter()
-                .copied()
-                .chain([chain.route.source, chain.route.target])
-                .any(|p| column(p) != column(c))
             || chain.input.contains('#')
             || chain.input == chain.output
         {
@@ -174,6 +170,15 @@ impl Ticket {
     fn try_resume(mut self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
         let c = self.shape.controller;
         let dim = lv.dim;
+        // Do not ask for capabilities across a missing boundary.
+        if self
+            .route
+            .columns()
+            .iter()
+            .any(|&[x, z]| !lv.is_loaded([x * 16, c[1], z * 16]))
+        {
+            return None;
+        }
         let (actual, out) = route(lv, c, self.inlet_pos, self.inlet())?;
         if actual != self.route
             || out != self.moving.opposite()
@@ -219,6 +224,13 @@ impl Ticket {
         } else {
             self.project(now)?
         };
+        // The host can roll back a transaction, but independent column
+        // saves cannot be rolled back together after a crash.
+        let local = self.local_writes(result.taken, result.given);
+        if apply && !local {
+            crate::glue::probe::count("factory.offline_cross_column_preview", 1);
+        }
+        let apply = apply && local;
         if apply {
             self.commit(lv, &source, game_tick, &result)?;
         }
@@ -248,9 +260,7 @@ impl Ticket {
 
 #[derive(Default)]
 struct Parking {
-    parked: HashMap<(usize, [i32; 2]), Vec<Ticket>>,
-    ready: HashMap<usize, Vec<Ticket>>,
-    continuing: HashMap<(usize, [i32; 2]), HashMap<Pos, Ticket>>,
+    owners: HashMap<usize, parking::Owners>,
     clock: HashMap<usize, u64>,
 }
 
@@ -266,12 +276,8 @@ pub(super) fn completed(dim: usize, clock: i64) {
 }
 
 fn remember(dim: usize, t: Ticket) {
-    let c = t.shape.controller;
     STATE.with_borrow_mut(|s| {
-        s.continuing
-            .entry((dim, column(c)))
-            .or_default()
-            .insert(c, t);
+        s.owners.entry(dim).or_default().insert(t, None);
     });
 }
 
@@ -328,7 +334,10 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
     let Some((now, mut prior)) = STATE.with_borrow(|s| {
         Some((
             *s.clock.get(&dim)?,
-            s.continuing.get(&(dim, chunk)).cloned().unwrap_or_default(),
+            s.owners
+                .get(&dim)
+                .map(|o| o.live(chunk))
+                .unwrap_or_default(),
         ))
     }) else {
         return Vec::new();
@@ -386,34 +395,14 @@ pub(crate) fn unload(dim: usize, chunk: [i32; 2]) {
         }
     });
     STATE.with_borrow_mut(|s| {
-        s.continuing.remove(&(dim, chunk));
-        let mut sites = sites;
-        // A column can leave before the next level tick gets to claim it.
-        if let Some(v) = s.ready.get_mut(&dim) {
-            v.retain(|t| {
-                if column(t.shape.controller) != chunk {
-                    return true;
-                }
-                if !sites
-                    .iter()
-                    .any(|a| a.shape.controller == t.shape.controller)
-                {
-                    sites.push(t.clone());
-                }
-                false
-            });
-        }
-        if !sites.is_empty() {
-            crate::glue::probe::count("factory.offline_parked", sites.len() as u64);
-            s.parked.insert((dim, chunk), sites);
-        }
+        s.owners.entry(dim).or_default().unload(chunk, sites);
     });
 }
 
 pub(crate) fn loaded(dim: usize, chunk: [i32; 2]) {
     STATE.with_borrow_mut(|s| {
-        if let Some(v) = s.parked.remove(&(dim, chunk)) {
-            s.ready.entry(dim).or_default().extend(v);
+        if let Some(o) = s.owners.get_mut(&dim) {
+            o.loaded(chunk);
         }
     });
 }
@@ -429,7 +418,7 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
     }
     let apply = applying();
     let pending = STATE
-        .with_borrow_mut(|s| s.ready.remove(&lv.dim))
+        .with_borrow_mut(|s| s.owners.get_mut(&lv.dim).map(parking::Owners::take))
         .unwrap_or_default();
     if !pending.is_empty() {
         crate::glue::factory::ensure_port(lv);

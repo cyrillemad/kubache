@@ -102,16 +102,23 @@ fn compose_across_impact_landing_and_release() {
 #[test]
 fn load_consumes_once_and_reset_drops_parked_work() {
     reset();
-    let park = || STATE.with_borrow_mut(|s| s.parked.insert((4, [0, 0]), vec![sample()]));
+    let park = || {
+        STATE.with_borrow_mut(|s| {
+            s.owners
+                .entry(4)
+                .or_default()
+                .insert(sample(), Some([0, 0]))
+        })
+    };
     park();
     loaded(5, [0, 0]);
     loaded(4, [0, 0]);
     loaded(4, [0, 0]);
-    STATE.with_borrow(|s| assert_eq!(s.ready[&4].len(), 1));
+    STATE.with_borrow_mut(|s| assert_eq!(s.owners.get_mut(&4).unwrap().take().len(), 1));
     park();
     reset();
     loaded(4, [0, 0]);
-    STATE.with_borrow(|s| assert!(s.ready.is_empty() && s.parked.is_empty()));
+    STATE.with_borrow(|s| assert!(s.owners.is_empty()));
 }
 
 #[test]
@@ -312,7 +319,7 @@ fn repeated_restart_from_the_column_preserves_partial_strokes() {
         loaded(3, [0, 0]);
         loaded(3, [0, 0]);
         t = STATE.with_borrow_mut(|s| {
-            let mut work = s.ready.remove(&3).unwrap();
+            let mut work = s.owners.get_mut(&3).unwrap().take();
             assert_eq!(work.len(), 1);
             work.pop().unwrap()
         });
@@ -351,7 +358,7 @@ fn invalid_clock_cannot_supply_an_inventory() {
     let old = t.metadata(&l).unwrap();
     reset();
     checkpoint::read(0, [0, 0], lines, &[old.clone(), old]);
-    assert!(STATE.with_borrow(|s| s.parked.is_empty()));
+    assert!(STATE.with_borrow(|s| s.owners.is_empty()));
     assert_eq!(persist::to_inventory(&l).items.len(), 1);
 }
 
@@ -392,4 +399,73 @@ fn second_checkpoint_requires_the_live_belt_to_match() {
     });
     bridge::forget_all();
     reset();
+}
+
+#[test]
+fn three_columns_one_owner_all_load_orders() {
+    let mut t = sample();
+    t.shape.controller = [0, 8, 15];
+    t.shape.length = 20;
+    t.route.source = [0, 9, 14];
+    t.route.target = [0, 9, 35];
+    t.inlet_pos = [0, 9, 15];
+    t.press_pos = [0, 10, 17];
+    // Move the entire line one block so it spans three columns.
+    t.shape.controller[2] = 14;
+    t.route.source[2] = 13;
+    t.route.target[2] = 34;
+    t.inlet_pos[2] = 14;
+    t.press_pos[2] = 16;
+    let [a, b, c] = [[0, 0], [0, 1], [0, 2]];
+    let orders = [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+    ];
+    for off in orders {
+        for on in orders {
+            let mut owners = parking::Owners::default();
+            for k in off {
+                owners.unload(k, vec![t.clone()]);
+            }
+            assert!(!owners.insert(t.clone(), Some(a)));
+            for k in &on[..2] {
+                owners.loaded(*k);
+                owners.loaded(*k);
+                assert!(owners.take().is_empty());
+            }
+            owners.loaded(on[2]);
+            owners.unload(on[0], vec![]);
+            assert!(owners.take().is_empty());
+            owners.loaded(on[0]);
+            assert_eq!(owners.take().len(), 1);
+            for k in on {
+                owners.loaded(k);
+            }
+            assert!(owners.take().is_empty());
+            assert!(owners.insert(t.clone(), None));
+        }
+    }
+}
+
+#[test]
+fn negative_column_and_shared_storage_are_not_independent() {
+    let mut t = sample();
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(t.clone(), Some([0, -1])));
+    let mut other = t.clone();
+    other.shape.controller = [2, 8, 0];
+    other.press_pos = [2, 10, 2];
+    other.inlet_pos = [2, 9, 0];
+    other.route.target = [2, 9, 5];
+    assert!(!owners.insert(other, Some([0, 0])));
+    assert!(!t.local_writes(1, 1));
+    assert!(t.local_writes(0, 1));
+    t.route.target = [0, 9, 16];
+    assert!(!t.local_writes(0, 1));
+    t.press_pos = [0, 10, 16];
+    assert!(!t.local_writes(0, 0));
 }

@@ -291,14 +291,16 @@ struct Chains {
 impl Chains {
     fn remove(&mut self, line: LineId) -> Option<Chain> {
         let c = self.controllers.remove(&line)?;
-        let chunk = offline::column(c);
-        if let Some(sites) = self.columns.get_mut(&chunk) {
-            sites.remove(&c);
-            if sites.is_empty() {
-                self.columns.remove(&chunk);
+        let chain = self.sites.remove(&c)?;
+        for chunk in chain.route.columns() {
+            if let Some(sites) = self.columns.get_mut(&chunk) {
+                sites.remove(&c);
+                if sites.is_empty() {
+                    self.columns.remove(&chunk);
+                }
             }
         }
-        self.sites.remove(&c)
+        Some(chain)
     }
 
     fn cancel(&mut self, line: LineId) {
@@ -368,10 +370,9 @@ impl Chains {
                 self.deadlines.entry(r.attempt()).or_default().push(line);
             }
             self.controllers.insert(line, c);
-            self.columns
-                .entry(offline::column(c))
-                .or_default()
-                .insert(c);
+            for chunk in feed.route.columns() {
+                self.columns.entry(chunk).or_default().insert(c);
+            }
             slot.insert(Chain {
                 route: feed.route,
                 line,

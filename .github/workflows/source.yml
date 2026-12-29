@@ -50,11 +50,18 @@ jobs:
           - tools/create-fuzz/rust
           - create
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/mods/create-sunrise/${{ matrix.project }}/target
       CARGO_PROFILE_FAST_INHERITS: dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "mods/create-sunrise/${{ matrix.project }}"
+          shared-key: "create-${{ matrix.project }}"
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: >-
           cargo test --locked --profile fast --no-fail-fast
           --manifest-path mods/create-sunrise/${{ matrix.project }}/Cargo.toml
@@ -67,6 +74,12 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/setup_dev.py
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> core/target"
+          shared-key: "builtin-tests"
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: cargo test --locked --profile fast --no-fail-fast -p create
 
   distribution:
@@ -78,4 +91,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "distribution -> ../core/target"
+          shared-key: "distribution-tests"
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: cargo test --locked --profile fast --no-fail-fast --workspace --manifest-path distribution/Cargo.toml

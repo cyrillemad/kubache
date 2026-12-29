@@ -199,6 +199,7 @@ pub(crate) fn write(dim: usize, chunk: [i32; 2], lines: &[SavedLine], out: &mut 
     }
     let tags: Vec<_> = snapshot(dim, chunk)
         .iter()
+        .filter(|t| t.route.columns().len() == 1)
         .filter_map(|t| t.metadata(lines.iter().find(|l| l.controller == t.shape.controller)?))
         .collect();
     if !tags.is_empty() {
@@ -226,7 +227,9 @@ pub(crate) fn read(dim: usize, chunk: [i32; 2], lines: &[SavedLine], tags: &[Tag
     }
     if !tickets.is_empty() {
         STATE.with_borrow_mut(|s| {
-            s.parked.entry((dim, chunk)).or_insert(tickets);
+            for t in tickets {
+                s.owners.entry(dim).or_default().insert(t, Some(chunk));
+            }
         });
     }
 }
