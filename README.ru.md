@@ -5,6 +5,11 @@
 <p align="center"><strong>Нет предела совершенству</strong></p>
 
 <p align="center">
+  <a href="https://t.me/kubache_app"><img src="https://img.shields.io/badge/Telegram-26A5E4?style=for-the-badge&amp;logo=telegram&amp;logoColor=white" alt="Telegram"></a>
+  <a href="https://discord.gg/CaGkWHPpbw"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/cyrillemad/kubache/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache build"></a>
   <a href="https://github.com/cyrillemad/kubache/actions/workflows/source.yml"><img src="https://github.com/cyrillemad/kubache/actions/workflows/source.yml/badge.svg?branch=main" alt="Kubache tests"></a>
   <a href="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml"><img src="https://github.com/cyrillemad/kubache-mods/actions/workflows/build.yml/badge.svg?branch=main" alt="Kubache Mods build"></a>
