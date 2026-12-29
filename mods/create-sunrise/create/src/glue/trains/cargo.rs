@@ -619,6 +619,58 @@ mod tests {
     }
 
     #[test]
+    fn carriage_click_updates_both_door_halves_and_keeps_cargo() {
+        use super::super::{
+            car_id, carriage_blocks, doors,
+            test_server::{TestServer, isolated_assembly},
+        };
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            "glue::trains::cargo::tests::carriage_click_updates_both_door_halves_and_keeps_cargo",
+            || {
+                let (mut s, mut w) = TestServer::with_carts(&[], |_| {});
+                s.tag_block(
+                    "minecraft:wooden_doors",
+                    "minecraft:oak_door[half=lower,open=false]",
+                );
+                let blocks = [
+                    (
+                        [0, 0, 0],
+                        s.state("minecraft:oak_door[half=lower,open=false]"),
+                    ),
+                    (
+                        [0, 1, 0],
+                        s.state("minecraft:oak_door[half=upper,open=false]"),
+                    ),
+                    ([1, 0, 0], s.state("minecraft:chest")),
+                ];
+                let mut t = train_on_track(1);
+                t.cars
+                    .push(blocks.iter().map(|(p, s)| (*p, car_id(*s))).collect());
+                w.railway.trains.push(t);
+                with_test_world(w, || {
+                    let target = create_engine::train_controls::Target {
+                        train: 1,
+                        car: 0,
+                        local: [0, 1, 0],
+                    };
+                    assert!(doors::interact(&mut s.level(), target, &blocks, [0.; 3]));
+                    let after = carriage_blocks(1, 0).unwrap();
+                    assert_eq!(
+                        after[0].1,
+                        car_id(s.state("minecraft:oak_door[half=lower,open=true]"))
+                    );
+                    assert_eq!(
+                        after[1].1,
+                        car_id(s.state("minecraft:oak_door[half=upper,open=true]"))
+                    );
+                    assert_eq!(after[2].1, car_id(blocks[2].1));
+                });
+            },
+        );
+    }
+
+    #[test]
     fn keys_round_trip_and_reject_what_is_no_train() {
         assert_eq!(key(7, 3), [i32::MIN, 7, 3]);
         assert_eq!(train_of(key(7, 3)), Some(7));

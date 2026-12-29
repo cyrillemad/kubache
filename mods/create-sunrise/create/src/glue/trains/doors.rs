@@ -15,6 +15,72 @@ use crate::platform::{Compound, LevelRef, ServerHost, Tag};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
 
+/// Apply all halves together in the stored carriage, including paired sliding doors.
+pub(super) fn interact(
+    lv: &mut ServerLevel<'_>,
+    at: create_engine::train_controls::Target,
+    blocks: &[([i32; 3], crate::platform::BlockState)],
+    world: [f64; 3],
+) -> bool {
+    let Some(action) = crate::glue::contraptions::draw::simple_click(&*lv.host, at.local, blocks)
+    else {
+        return false;
+    };
+    let car = usize::from(at.car);
+    let mut updates = Vec::new();
+    for flip in action.flips {
+        let Some((_, state)) = blocks.iter().find(|(p, _)| *p == flip.at) else {
+            return false;
+        };
+        let value = if flip.value { "true" } else { "false" };
+        let mut props = vec![(flip.property, value)];
+        if flip.property == "open" && super::property(&*lv.host, *state, "visible").is_some() {
+            props.push(("visible", if flip.value { "false" } else { "true" }));
+        }
+        let Some(next) = super::with_props(&*lv.host, *state, &props) else {
+            return false;
+        };
+        updates.push((flip.at, super::car_id(next)));
+    }
+    if with_world(|w| {
+        let t = w.railway.trains.iter_mut().find(|t| t.id == at.train)?;
+        let body = t.cars.get_mut(car)?;
+        for (pos, id) in body {
+            if let Some((_, new)) = updates.iter().find(|(p, _)| p == pos) {
+                *id = *new;
+            }
+        }
+        Some(())
+    })
+    .flatten()
+    .is_none()
+    {
+        return false;
+    }
+    super::railway_data::mark_unsaved();
+    super::structure_renderer::refresh(at.train, car);
+    if let Some((id, pitch)) = action.sound {
+        let _ = lv.level.play_sound(
+            lv.host,
+            id,
+            world,
+            crate::platform::SoundSource::Blocks,
+            create_engine::moving_use::VOLUME,
+            pitch.value(0.5),
+            None,
+        );
+    }
+    true
+}
+
+type DoorCommands = std::collections::HashMap<(u32, usize, [i32; 3]), bool>;
+thread_local! {
+    static COMMANDS:std::cell::RefCell<std::collections::HashMap<usize,DoorCommands>>=Default::default();
+}
+pub(super) fn forget() {
+    COMMANDS.with_borrow_mut(|m| m.clear());
+}
+
 /// `DoorControlBehaviour`'s data key.
 pub const KEY: &str = "DoorControl";
 
@@ -138,6 +204,10 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .collect()
     })
     .unwrap_or_default();
+    let previous = COMMANDS
+        .with_borrow_mut(|m| m.remove(&dim))
+        .unwrap_or_default();
+    let mut commands = DoorCommands::new();
     let mut changes: Vec<Change> = Vec::new();
     for (id, station, cars) in trains {
         // The station's block entity is in the station's own level.
@@ -170,7 +240,10 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     continue;
                 };
                 let should = mode.is_some_and(|m| matches(m, world));
-                if should == open {
+                // SlidingDoorMovementBehaviour.shouldUpdate only acts on a
+                // new station command. A manual click survives subsequent ticks.
+                commands.insert((id, c, o), should);
+                if should == open || previous.get(&(id, c, o)) == Some(&should) {
                     continue;
                 }
                 let r = create_engine::contraption::rotate([o[0], 0, o[2]], quarter, Axis::Y);
@@ -183,6 +256,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             }
         }
     }
+    COMMANDS.with_borrow_mut(|m| m.insert(dim, commands));
     if changes.is_empty() {
         return;
     }

@@ -1483,6 +1483,24 @@ pub(crate) fn carry_storage(
     let mut failed = HashSet::new();
     let mut stored = Vec::new();
     let mut held = Vec::new();
+    // Snapshot membership before removing even the first controller. Adjacent
+    // tanks and vaults can be distinct multiblocks despite matching states.
+    let groups = with_world(|w| {
+        let d = &w.dims[dim];
+        blocks
+            .iter()
+            .filter_map(|(o, _)| {
+                let p = add(origin, *o);
+                let group = d
+                    .vaults
+                    .controller_of(p)
+                    .map(|c| (Block::ItemVault, c))
+                    .or_else(|| d.tanks.get(p).map(|(c, _)| (Block::FluidTank, c)))?;
+                Some((*o, group))
+            })
+            .collect::<HashMap<_, _>>()
+    })
+    .unwrap_or_default();
     begin_carry(lv, origin, blocks.iter().map(|(o, _)| *o));
     for (o, _) in blocks {
         let p = add(origin, *o);
@@ -1504,6 +1522,33 @@ pub(crate) fn carry_storage(
             }
         } else if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
             held.push((*o, d));
+        } else if lv.block_name(p).is_some_and(|name| portable_machine(&name)) {
+            failed.insert(p);
+        }
+    }
+    if !groups.is_empty() {
+        let mut indices: HashMap<_, _> = held
+            .iter()
+            .enumerate()
+            .map(|(i, (at, _))| (*at, i))
+            .collect();
+        for (&o, &(block, _)) in &groups {
+            if failed.contains(&add(origin, o)) {
+                continue;
+            }
+            let mask = group_mask(&groups, o);
+            if mask == 1 << 13 {
+                continue;
+            }
+            let i = *indices.entry(o).or_insert_with(|| {
+                held.push((o, BlockData::default()));
+                held.len() - 1
+            });
+            let data = &mut held[i].1;
+            data.block = Some(block);
+            data.engine
+                .get_or_insert_with(Compound::new)
+                .insert("ConnectionMask".into(), Tag::Int(mask));
         }
     }
     if !stored.is_empty() {
@@ -1535,9 +1580,42 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
 /// One carried block entity's shown data: a Create block's own fields, its slots (`Items`) and
 /// what the engine kept for it (`Carried`); another's whole saved data and the type its renderer
 /// is found by (`id`).
+#[test]
+fn connected_faces_exclude_other_controllers() {
+    let group = (Block::ItemVault, [0; 3]);
+    let groups = HashMap::from([
+        ([0; 3], group),
+        ([1, 0, 0], group),
+        ([1, 1, 0], group),
+        ([0, 0, 1], (Block::ItemVault, [0, 0, 1])),
+    ]);
+    assert_eq!(
+        group_mask(&groups, [0; 3]),
+        (1 << 13) | (1 << 14) | (1 << 17)
+    );
+    assert_eq!(group_mask(&groups, [0, 0, 1]), 1 << 13);
+}
+
+fn group_mask(groups: &HashMap<[i32; 3], (Block, [i32; 3])>, at: [i32; 3]) -> i32 {
+    let Some(group) = groups.get(&at) else {
+        return 0;
+    };
+    let mut mask = 0;
+    for bit in 0..27 {
+        let n = add(at, [bit % 3 - 1, (bit / 3) % 3 - 1, bit / 9 - 1]);
+        if groups.get(&n) == Some(group) {
+            mask |= 1 << bit;
+        }
+    }
+    mask
+}
+
 fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
     if d.block.is_none() {
         let mut c = d.data.clone().unwrap_or_default();
+        if d.entity_kind.as_deref().is_some_and(portable_machine) {
+            c.remove(&"Items".into());
+        }
         if let Some(kind) = &d.entity_kind {
             c.insert("id".into(), Tag::String(kind.as_str().into()));
         }
@@ -1748,6 +1826,16 @@ fn begin_carry(
     }
 }
 
+pub(crate) fn portable_machine(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:furnace"
+            | "minecraft:smoker"
+            | "minecraft:blast_furnace"
+            | "minecraft:brewing_stand"
+    )
+}
+
 /// What the block entity at `pos` held, taken out of it and the engine's tables before its
 /// block leaves (so nothing drops as it goes): its item slots or saved data, a deployer's
 /// state, a tank's part of its tank (the tank block itself is recorded in `taken_parts`). None
@@ -1820,7 +1908,12 @@ fn take_block_data(
         {
             // Emptied, so its block leaving spills nothing (`removeBlocksFromWorld` clears
             // containers first).
-            let _ = e.replace_data(&mut *lv.host, Compound::new());
+            let cleared = e.replace_data(&mut *lv.host, Compound::new()).ok()?;
+            if !cleared
+                && matches!(data.get(&"Items".into()),Some(Tag::List(items)) if !items.is_empty())
+            {
+                return None;
+            }
             out.data = Some(data);
             out.entity_kind = entity_kind(lv, e);
         }
@@ -5245,6 +5338,48 @@ pub(crate) fn interact_deployer(
     changed
 }
 
+/// Swap the hand and the mounted depot slot, regardless of carrier type.
+pub(crate) fn interact_depot(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> bool {
+    let hand = crate::platform::Hand::Main;
+    let held = crate::glue::items::held(&*lv.host, player, hand);
+    let dim = lv.dim;
+    let on_depot = with_held(dim, key, local, |data| {
+        data.slots.first().cloned().flatten()
+    })
+    .flatten();
+    if !create_engine::moving_use::depot_swaps(on_depot.is_none(), held.is_none()) {
+        return false;
+    }
+    if !crate::glue::items::set_held(&mut *lv.host, player, hand, on_depot) {
+        return false;
+    }
+    let put = held.clone();
+    let kept = with_held(dim, key, local, |data| {
+        if data.slots.is_empty() {
+            data.slots.push(None);
+        }
+        data.slots[0] = put.clone();
+    });
+    if kept.is_none() {
+        HELD.with_borrow_mut(|m| {
+            m.entry(home(dim, key)).or_default().push((
+                local,
+                BlockData {
+                    slots: vec![put],
+                    block: Some(Block::Depot),
+                    ..BlockData::default()
+                },
+            ));
+        });
+    }
+    true
+}
+
 /// `MountedDepotInteractionBehaviour` on the depot at offset `local` of the structure
 /// `clicked`: its stack and the player's swap (none when both are empty), and it plops where
 /// the depot is now.
@@ -5254,40 +5389,8 @@ fn click_depot(
     clicked: Clicked,
     local: [i32; 3],
 ) -> bool {
-    let hand = crate::platform::Hand::Main;
-    let held = crate::glue::items::held(&*lv.host, player, hand);
     let swapped = with_clicked_held(lv, clicked, |lv, key| {
-        let dim = lv.dim;
-        let on_depot = with_held(dim, key, local, |data| {
-            data.slots.first().cloned().flatten()
-        })
-        .flatten();
-        if !create_engine::moving_use::depot_swaps(on_depot.is_none(), held.is_none()) {
-            return false;
-        }
-        if !crate::glue::items::set_held(&mut *lv.host, player, hand, on_depot) {
-            return false;
-        }
-        let put = held.clone();
-        let kept = with_held(dim, key, local, |data| {
-            if data.slots.is_empty() {
-                data.slots.push(None);
-            }
-            data.slots[0] = put.clone();
-        });
-        if kept.is_none() {
-            HELD.with_borrow_mut(|m| {
-                m.entry(home(dim, key)).or_default().push((
-                    local,
-                    BlockData {
-                        slots: vec![put],
-                        block: Some(Block::Depot),
-                        ..BlockData::default()
-                    },
-                ));
-            });
-        }
-        true
+        interact_depot(lv, player, key, local)
     })
     .unwrap_or(false);
     if swapped && let Some((holder, carried, place)) = take_carried(lv, clicked.key()) {

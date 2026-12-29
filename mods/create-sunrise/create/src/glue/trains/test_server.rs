@@ -134,7 +134,13 @@ pub(in crate::glue) const SAPLING_READY: &str = "minecraft:oak_sapling[stage=1]"
 /// A dead crop of another mod, and what is planted in its place.
 pub(in crate::glue) const DEAD_CROP: &str = "test:dead_crop[crop=wheat]";
 pub(in crate::glue) const YOUNG_CROP: &str = "minecraft:wheat[age=0]";
-const CART_STATES: [(&str, u16); 69] = [
+const CART_STATES: [(&str, u16); 75] = [
+    ("minecraft:furnace", 0),
+    ("minecraft:chest", 0),
+    ("minecraft:oak_door[half=lower,open=false]", 0),
+    ("minecraft:oak_door[half=lower,open=true]", 1),
+    ("minecraft:oak_door[half=upper,open=false]", 2),
+    ("minecraft:oak_door[half=upper,open=true]", 3),
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -222,6 +228,9 @@ impl Hooks for CartRegistration {
         (self.attachments)(r);
         for name in [
             AIR,
+            "minecraft:furnace",
+            "minecraft:chest",
+            "minecraft:oak_door",
             BARREL,
             STONE,
             SLIME,
@@ -437,6 +446,7 @@ impl TestServer {
             AIR,
             "create:shaft",
             "create:belt_connector",
+            "create:wrench",
             PACKAGE,
         ]
         .map(|id| Identifier::parse(id).unwrap());

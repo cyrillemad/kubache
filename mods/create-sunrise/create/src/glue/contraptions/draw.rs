@@ -1036,7 +1036,19 @@ pub(crate) fn draw_blocks(
         {
             animated |= draw_carried(host, draw, anchor, b, block, entity);
         }
-        draw.block(b.state);
+        let members = b
+            .entity
+            .as_ref()
+            .and_then(|e| e.get(&super::actors::SHOWN_CARRIED.into()))
+            .and_then(|t| match t {
+                Tag::Compound(c) => c.get(&"ConnectionMask".into()),
+                _ => None,
+            });
+        if let Some(Tag::Int(mask)) = members {
+            draw.connected_block(b.state, *mask as u32);
+        } else {
+            draw.block(b.state);
+        }
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|f| f.draws(block));
             draw_parts(host, draw, block, &info, &props, actor.is_some());

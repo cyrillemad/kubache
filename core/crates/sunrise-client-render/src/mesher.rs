@@ -962,6 +962,49 @@ fn world_tint(tint: Tint, tints: &mut Tints, [x, y, z]: [i32; 3]) -> Option<u32>
     })
 }
 impl MeshTables {
+    /// Resolve a standalone model face using terrain rules, with the group's
+    /// local neighbours instead of unrelated blocks under the moving model.
+    pub fn group_layer(
+        &self,
+        connected: &crate::connected::ConnectedTextures,
+        state: u32,
+        face: &BakedFace,
+        members: u32,
+    ) -> Option<u32> {
+        let member = |[x, y, z]: [i32; 3]| {
+            [x, y, z].iter().all(|v| (-1..=1).contains(v))
+                && members & (1 << (13 + x + 3 * y + 9 * z)) != 0
+        };
+        let q = &face.quad;
+        if q.cull
+            .and_then(|d| CtmFace::from_direction_index(d as u8))
+            .is_some_and(|d| member(d.normal()))
+        {
+            return None;
+        }
+        let direction = CtmFace::from_direction_index(q.facing as u8)?;
+        let pick = connected.pick_with(
+            &self.connect_masks,
+            state,
+            face.layer as u16,
+            direction,
+            [0; 3],
+            FaceNeighbours {
+                state: |offset| if member(offset) { state } else { 0 },
+                group: |offset| member(offset).then_some(1),
+                full_faces: |s| self.full_faces.get(s as usize).copied().unwrap_or_default(),
+                biome: || None,
+                texture: || CtmAxes::texture(&q.positions, &q.uv),
+            },
+            |_| {},
+        );
+        match pick {
+            Pick::Nothing => None,
+            Pick::Tile(TileLayer::Layer { layer, .. }) => Some(u32::from(layer)),
+            _ => Some(face.layer),
+        }
+    }
+
     /// Returns a copy of these mesh tables with any tables rebuilt after synced block tags change.
     pub fn with_tag_rules(
         &self,

@@ -124,25 +124,29 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let Some(player) = lv.host.player(uuid) else {
+            PICKS.with_borrow_mut(|p| p.remove(&uuid));
             continue;
         };
         let host = &*lv.host;
         let wrench = crate::glue::items::held(host, player, crate::platform::Hand::Main)
             .is_some_and(|s| s.item().name(host) == "create:wrench");
+        if !wrench {
+            PICKS.with_borrow_mut(|p| p.remove(&uuid));
+            SENT.with_borrow_mut(|s| s.remove(&uuid));
+            crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
+            continue;
+        }
         let entity = player.entity();
         let hovered = HOVERS.with_borrow(|h| h.get(&uuid).copied());
-        let aimed = wrench
-            .then(|| {
-                let block = hovered?;
-                let eye = entity.eye_position(host)?;
-                // The way `track_clicked` takes: from the eye to the block, flat.
-                let way = [
-                    f64::from(block[0]) + 0.5 - eye[0],
-                    f64::from(block[2]) + 0.5 - eye[2],
-                ];
-                Some((block, way))
-            })
-            .flatten();
+        let aimed = hovered.and_then(|block| {
+            let eye = entity.eye_position(host)?;
+            // The way `track_clicked` takes: from the eye to the block, flat.
+            let way = [
+                f64::from(block[0]) + 0.5 - eye[0],
+                f64::from(block[2]) + 0.5 - eye[2],
+            ];
+            Some((block, way))
+        });
         let key = aimed.map(|(b, w)| (b, w.map(|v| v.signum() as i32)));
         if SENT.with_borrow(|s| s.get(&uuid) == Some(&key)) {
             continue;

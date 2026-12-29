@@ -135,6 +135,13 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_, '_> {
         };
         self.game.native_draw_block(&mut *self.surface, id)
     }
+    fn connected_block(&mut self, state: BlockState, members: u32) -> bool {
+        let Ok(id) = state.try_into_engine(&()) else {
+            return false;
+        };
+        self.game
+            .native_draw_group_block(&mut *self.surface, id, members)
+    }
     #[inline]
     fn item(
         &mut self,

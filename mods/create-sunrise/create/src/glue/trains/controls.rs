@@ -16,7 +16,7 @@ use super::super::subsystem::Subsystem;
 use super::super::world::with_world;
 use super::client;
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedInventory as _;
+
 use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, Flow, Hand, Host, InteractionKey,
@@ -59,7 +59,7 @@ thread_local! {
     static PROMPT: RefCell<Option<(Text, bool)>> = const { RefCell::new(None) };
     /// The server's: clicks on carriages waiting for the level's tick (player, level, the
     /// block, a wrench in hand), every player's keys by level, and the controls held.
-    static CLICKS: RefCell<Vec<(u128, usize, Target, bool)>> = const { RefCell::new(Vec::new()) };
+    static CLICKS: RefCell<Vec<(u128, usize, Target)>> = const { RefCell::new(Vec::new()) };
     static INPUTS: RefCell<Vec<(usize, Inputs)>> = const { RefCell::new(Vec::new()) };
     static CONTROLLING: RefCell<Vec<Controlling>> = const { RefCell::new(Vec::new()) };
 }
@@ -213,6 +213,7 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
         Some(CrosshairTarget::Block { hit, .. }) => Some(hit.point),
         // An entity under the crosshair (a conductor on a carriage seat) is what is clicked:
         // it stands before the carriage's blocks behind it.
+        Some(CrosshairTarget::Entity { entity, .. }) if client::is_carrier(entity.id()) => None,
         Some(CrosshairTarget::Entity { .. }) => return Flow::Continue,
         _ => None,
     };
@@ -224,15 +225,17 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     let Some((at, _)) = client::carriage_hit(&*host, eye, target) else {
         return Flow::Continue;
     };
-    let wrench = player
-        .selected_slot(&*host)
-        .and_then(|slot| player.inventory(&*host)?.into_iter().nth(slot))
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+    let wrench = holding_wrench(&*host, player);
     let click = ToServer::Click { target: at, wrench };
     net::send_to_server(host, tc::CHANNEL, &click.encode());
     event.cancelled = true;
     event.swing_hand = false;
     Flow::Cancel
+}
+
+pub(super) fn holding_wrench(host: &dyn Host, p: PlayerRef) -> bool {
+    crate::glue::items::held(host, p, Hand::Main)
+        .is_some_and(|s| s.item().name(host) == "create:wrench")
 }
 
 /// `getTraceTarget`'s direction: yaw and pitch in degrees to a unit vector.
@@ -485,8 +488,8 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         return;
     };
     match message {
-        ToServer::Click { target, wrench } => {
-            CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target, wrench)));
+        ToServer::Click { target, .. } => {
+            CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target)));
         }
         ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
@@ -625,7 +628,7 @@ fn use_controls(
 /// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
 /// the carriage's block: its controls (not with a wrench), else a seat to sit on, else carried
 /// storage to open (`handlePlayerStorageInteraction`).
-fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
+fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
     let (host, dim) = (&mut *lv.host, lv.dim);
     let Some((player_dim, pos, spectator, creative)) = server_player(&*host, player) else {
         return;
@@ -638,19 +641,50 @@ fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
     if player_dim != dim || d2 > reach * reach {
         return;
     }
+    if spectator {
+        return;
+    }
+    let Some(p) = host.player(player) else { return };
+    let world = f.to_world(at.local.map(|n| f64::from(n) + 0.5));
+    let (eye, range) = eye_and_reach(pos, creative);
+    if (0..3).map(|i| (world[i] - eye[i]).powi(2)).sum::<f64>() > (range + 2.0).powi(2) {
+        return;
+    }
+    // The packet's prediction may be stale after switching slots.
+    if holding_wrench(&*host, p) {
+        super::relocate::wrenched(host, dim, p, at.train, f.pivot);
+        return;
+    }
     let car = usize::from(at.car);
     let block = state(id).map(|s| s.block());
-    if !spectator
-        && (block == Some(states::key(Block::ContraptionControls))
-            || block == Some(states::key(Block::Deployer)))
-    {
-        let Some(p) = host.player(player) else { return };
-        let world = f.to_world(at.local.map(|n| f64::from(n) + 0.5));
-        let (eye, range) = eye_and_reach(pos, creative);
-        // Check the clicked block itself, allowing for its half diagonal and a moving target.
-        if (0..3).map(|i| (world[i] - eye[i]).powi(2)).sum::<f64>() > (range + 2.0).powi(2) {
-            return;
+    if block == Some(states::key(Block::Depot)) {
+        if crate::glue::contraptions::actors::interact_depot(
+            lv,
+            p,
+            super::cargo::key(at.train, car),
+            at.local,
+        ) {
+            super::railway_data::mark_unsaved();
+            super::structure_renderer::refresh_actors(at.train, car);
+            let (sound, volume, pitch) = create_engine::moving_use::DEPOT_PLOP;
+            let _ = lv.level.play_sound(
+                lv.host,
+                sound,
+                world,
+                crate::platform::SoundSource::Blocks,
+                volume,
+                pitch,
+                None,
+            );
+            if let Some(l) = lv.host.living(p.entity()) {
+                let _ = l.swing(lv.host, Hand::Main, true);
+            }
         }
+        return;
+    }
+    if block == Some(states::key(Block::ContraptionControls))
+        || block == Some(states::key(Block::Deployer))
+    {
         let handled = if block == Some(states::key(Block::ContraptionControls)) {
             super::actors::switch_controls(
                 lv,
@@ -676,30 +710,20 @@ fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
         }
         return;
     }
-    // `handleSpecialInteractions`: the wrench picks the train to move (`carriageWrenched`).
-    if wrench {
-        if let Some(p) = host.player(player) {
-            super::relocate::wrenched(host, dim, p, at.train, f.pivot);
-        }
-        return;
-    }
-    let controls = state(id).is_some_and(|s| s.block() == states::key(Block::Controls));
-    if controls && !wrench {
+    if block == Some(states::key(Block::Controls)) {
         use_controls(host, dim, player, spectator, at, id);
         return;
     }
     // `handlePlayerInteraction`'s seat: the player sits on it (not a spectator).
-    if !spectator && state(id).is_some_and(|s| super::riding::is_seat(&*host, s)) {
+    if state(id).is_some_and(|s| super::riding::is_seat(&*host, s)) {
         super::riding::sit(host, dim, player, at);
         return;
     }
-    if !spectator {
-        open_storage(lv, player, at);
-    }
+    interact_block(lv, player, at, world);
 }
 
-/// A click on a carriage's carried storage block: its menu, the player swinging when it opened.
-fn open_storage(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
+/// Dispatch interactions in carriage-local coordinates.
+fn interact_block(lv: &mut ServerLevel<'_>, player: u128, at: Target, world: [f64; 3]) {
     use crate::glue::contraptions::colliders::{self, Owner};
     let (Some(p), Some(blocks)) = (
         lv.host.player(player),
@@ -707,15 +731,16 @@ fn open_storage(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
     ) else {
         return;
     };
-    let owner = Owner::Carriage(at.train, usize::from(at.car));
-    let Some(carrier) = colliders::carrier(lv.dim, owner) else {
-        return;
-    };
+
     let blocks: Vec<([i32; 3], BlockState)> = blocks
         .into_iter()
         .filter_map(|(o, s)| Some((o, super::car_state(s)?)))
         .collect();
-    if crate::glue::contraptions::open_carried(lv, p, owner, carrier, at.local, &blocks)
+    let owner = Owner::Carriage(at.train, usize::from(at.car));
+    if (super::doors::interact(lv, at, &blocks, world)
+        || colliders::carrier(lv.dim, owner).is_some_and(|carrier| {
+            crate::glue::contraptions::open_carried(lv, p, owner, carrier, at.local, &blocks)
+        }))
         && let Some(l) = lv.host.living(p.entity())
     {
         let _ = l.swing(&mut *lv.host, Hand::Main, true);
@@ -788,13 +813,13 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         return;
     }
     let dim = lv.dim;
-    let clicks: Vec<(u128, usize, Target, bool)> = CLICKS.with_borrow_mut(|c| {
+    let clicks: Vec<(u128, usize, Target)> = CLICKS.with_borrow_mut(|c| {
         let (here, rest) = std::mem::take(c).into_iter().partition(|c| c.1 == dim);
         *c = rest;
         here
     });
-    for (player, _, at, wrench) in clicks {
-        click(lv, player, at, wrench);
+    for (player, _, at) in clicks {
+        click(lv, player, at);
     }
     let Some(mut inputs) = INPUTS.with_borrow_mut(|all| {
         let i = all.iter().position(|(d, _)| *d == dim)?;
@@ -1163,6 +1188,75 @@ mod tests {
 
     /// A click looks where the player faces (`getTraceTarget`): yaw 0 is south (+z), 90 west
     /// (-x), pitch 90 straight down.
+    #[test]
+    fn mounted_depot_returns_the_stack_once() {
+        use crate::glue::contraptions::actors::interact_depot;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::controls::tests::mounted_depot_returns_the_stack_once",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                s.join(1);
+                s.standing.push((1, [0.; 3]));
+                let p = s.player(1).unwrap();
+                let item = s
+                    .item_key(&crate::platform::Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                s.fake
+                    .join(1, 100)
+                    .slots
+                    .insert(0, crate::platform::ItemStack::new(item, 3).unwrap());
+                let key = super::super::cargo::key(11, 0);
+                assert!(interact_depot(
+                    &mut TestServer::level(&mut s),
+                    p,
+                    key,
+                    [0; 3]
+                ));
+                assert!(s.fake.join(1, 100).main_hand().is_none());
+                assert!(!interact_depot(
+                    &mut TestServer::level(&mut s),
+                    p,
+                    key,
+                    [1, 0, 0]
+                ));
+                assert!(interact_depot(
+                    &mut TestServer::level(&mut s),
+                    p,
+                    key,
+                    [0; 3]
+                ));
+                assert_eq!(s.fake.join(1, 100).main_hand().unwrap().count(), 3);
+            },
+        );
+    }
+
+    #[test]
+    fn relocation_uses_actual_hand_with_gaps_in_hotbar() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::controls::tests::relocation_uses_actual_hand_with_gaps_in_hotbar",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                s.join(1);
+                s.standing.push((1, [0.; 3]));
+                let p = s.player(1).unwrap();
+                let key = s
+                    .item_key(&crate::platform::Identifier::parse("create:wrench").unwrap())
+                    .unwrap();
+                s.fake
+                    .join(1, 100)
+                    .slots
+                    .insert(7, crate::platform::ItemStack::new(key, 1).unwrap());
+                assert!(!holding_wrench(&s, p));
+                s.fake.join(1, 100).selected_slot = 7;
+                assert!(holding_wrench(&s, p));
+                s.fake.join(1, 100).selected_slot = 2;
+                assert!(!holding_wrench(&s, p));
+            },
+        );
+    }
+
     #[test]
     fn a_click_looks_where_the_player_faces() {
         let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);

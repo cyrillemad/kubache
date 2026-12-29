@@ -554,6 +554,11 @@ pub trait BlockEntityDrawContext {
     fn block(&mut self, state: BlockState) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_block")
     }
+    /// A block with a local connected-texture group. Bit x+1+3*(y+1)+9*(z+1)
+    /// denotes a group member at (x,y,z) in the surrounding 3x3x3 cube.
+    fn connected_block(&mut self, state: BlockState, _members: u32) -> bool {
+        self.block(state)
+    }
     /// Draws `stack` under `draw`'s pose as an item is drawn in the world
     /// (`ItemModelResolver.updateForTopItem` and `ItemStackRenderState.submit`), centred on the
     /// pose's origin, in its model's `display` transform: `Fixed` as a

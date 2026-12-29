@@ -48,6 +48,8 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
             e.kind(&*lv.host) != kinetics::kind()
                 && !(storage
                     && (crate::glue::contraptions::actors::is_storage_block(&*lv.host, &name, state)
+                    // These machines ride as opaque block data, not shared cargo.
+                    || (crate::glue::contraptions::actors::portable_machine(&name) && e.data(&*lv.host).is_some())
                     // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
                     || super::doors::is_sliding_door(&name)))
         });
@@ -228,6 +230,45 @@ mod tests {
     /// wheels) moves, and the train controls glued onto it go with it as one carriage
     /// (`CarriageContraption.assemble`). A bogey held for a foreign block entity was unmovable,
     /// and its carriage gathered nothing (`train_assembly.nothing_attached`).
+    #[test]
+    fn furnace_requires_readable_data_and_rides_outside_shared_storage() {
+        use crate::glue::contraptions::actors;
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::platform::{Compound, Tag};
+        isolated_assembly(
+            "glue::trains::structure::tests::furnace_requires_readable_data_and_rides_outside_shared_storage",
+            || {
+                let (mut s, w) = TestServer::with_carts(&[], |r| {
+                    r.block_entity_type("minecraft:furnace")
+                        .blocks(&["minecraft:furnace"])
+                        .build();
+                });
+                let p = [2, 64, 3];
+                s.place(p, "minecraft:furnace");
+                s.fake.level.block_entity(p).of_type("minecraft:furnace");
+                with_test_world(w, || {
+                    assert!(!found_carrying(&s.level(), p).unwrap().movable);
+                    let data = Compound::from([("BurnTime".into(), Tag::Int(123))]);
+                    s.entity_data.insert(p, data.clone());
+                    assert!(found_carrying(&s.level(), p).unwrap().movable);
+                    let key = super::super::cargo::key(9, 0);
+                    let id = super::super::car_id(s.state("minecraft:furnace"));
+                    let (_, failed) =
+                        actors::carry_storage(&mut s.level(), key, p, &[([0; 3], id)]);
+                    assert!(failed.is_empty());
+                    assert!(s.entity_data[&p].is_empty());
+                    assert!(actors::carried_storage(0, key).is_none());
+                    let saved = actors::storage_to_nbt(&s.level(), key).unwrap();
+                    actors::storage_from_nbt(&s.level(), key, Some(&saved));
+                    assert_eq!(
+                        actors::shown_entities(&s.level(), key)[&[0; 3]].get(&"BurnTime".into()),
+                        data.get(&"BurnTime".into())
+                    );
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_bogey_with_its_block_entity_carries_what_is_glued_onto_it() {
         use crate::glue::trains::test_server::{BOGEY_X, TRAIN_CONTROLS_EAST, isolated_assembly};

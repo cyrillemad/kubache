@@ -78,6 +78,7 @@ impl Subsystem for Trains {
 
     fn world_closed(&self) {
         super::fuel::forget();
+        super::doors::forget();
         tracks::forget();
         railway_data::forget();
         super::portal::forget();

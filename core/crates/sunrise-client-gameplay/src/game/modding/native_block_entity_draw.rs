@@ -3298,6 +3298,14 @@ impl crate::game::ClientGame<'_> {
         draw: &mut BlockEntityDraw,
         state: BlockStateId,
     ) -> bool {
+        self.native_draw_group_block(draw, state, 0)
+    }
+    pub(in crate::game) fn native_draw_group_block(
+        &self,
+        draw: &mut BlockEntityDraw,
+        state: BlockStateId,
+        members: u32,
+    ) -> bool {
         let geometry = &self.client.standalone_geometry;
         let Some(slots) = geometry.state_slots(state) else {
             return false;
@@ -3315,7 +3323,20 @@ impl crate::game::ClientGame<'_> {
             .filter_map(|&slot| catalog.model_by_slot(slot))
             .flat_map(|model| &model.faces)
             .filter_map(|face| {
-                let sprite = geometry.layer_sprite(face.layer)?;
+                let layer = if members == 0 {
+                    face.layer
+                } else {
+                    let pack = &self.client.client_pack;
+                    pack.context.mesh.tables.group_layer(
+                        &pack.render.connected,
+                        state.0,
+                        face,
+                        members,
+                    )?
+                };
+                let sprite = geometry
+                    .layer_sprite(layer)
+                    .or_else(|| geometry.layer_sprite(face.layer))?;
                 Some((
                     crate::game::client_side::minecarts_client::PreparedModelFace::new(
                         &face.quad, sprite,

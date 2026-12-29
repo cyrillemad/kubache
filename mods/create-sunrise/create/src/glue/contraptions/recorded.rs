@@ -72,6 +72,7 @@ enum Command {
         tint: u32,
     },
     Block(BlockState),
+    ConnectedBlock(BlockState, u32),
     Item {
         stack: ItemStack,
         display: ItemDisplayContext,
@@ -162,6 +163,9 @@ impl Recording {
                         })
                     });
                     draw.cube(*from, *to, faces, *tint);
+                }
+                Command::ConnectedBlock(state, members) => {
+                    draw.connected_block(*state, *members);
                 }
                 Command::Block(state) => {
                     draw.block(*state);
@@ -342,6 +346,10 @@ impl BlockEntityDrawContext for Recorder<'_> {
         });
         true
     }
+    fn connected_block(&mut self, state: BlockState, members: u32) -> bool {
+        self.commands.push(Command::ConnectedBlock(state, members));
+        true
+    }
     fn block(&mut self, state: BlockState) -> bool {
         self.commands.push(Command::Block(state));
         true
@@ -454,6 +462,7 @@ impl Command {
     /// The command and its plain arguments, for comparing recordings.
     fn describe(&self) -> String {
         match self {
+            Command::ConnectedBlock(_, members) => format!("connected {members}"),
             Command::Push => "push".into(),
             Command::Pop => "pop".into(),
             Command::Translate(by) => format!("translate {by:?}"),
@@ -511,6 +520,10 @@ mod tests {
         first.set_light(0x1020);
         first.level_light();
         first.unlit(true);
+        first.connected_block(
+            crate::platform::LevelHost::block_state(&host, [0; 3]).unwrap(),
+            24576,
+        );
         first.quad(
             "create:block/casing",
             [[0.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
@@ -552,6 +565,7 @@ mod tests {
             "light 0x1020",
             "level_light",
             "unlit true",
+            "connected 24576",
             "quad create:block/casing [0.0, 0.0, 16.0, 16.0] 0xffffff",
             "cube [0.0, 0.0, 0.0] [16.0, 16.0, 16.0] [Some((\"create:block/top\", Some([0.0, 0.0, 8.0, 8.0]))), None, Some((\"create:block/side\", None)), None, None, None] 0xff00",
             "spin [1.0, 0.0, 0.0] [0.5, 0.5, 0.5] 3 45",

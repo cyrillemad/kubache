@@ -416,6 +416,29 @@ fn dir(name: &str) -> Option<Dir> {
     })
 }
 
+/// Bind only this chest's slots in the carrier's combined item handler.
+fn menu_slots(halves: &[[i32; 3]], exposed: &[usize], storage: &Storage) -> Option<Vec<usize>> {
+    // Each half's slots in the handler, in menu order.
+    let mut slots = Vec::new();
+    for half in halves {
+        let mut base = 0;
+        let mut found = false;
+        for &b in exposed {
+            let (at, stored) = &storage[b];
+            if at == half {
+                slots.extend(base..base + stored.len());
+                found = true;
+                break;
+            }
+            base += stored.len();
+        }
+        if !found {
+            return None;
+        }
+    }
+    Some(slots)
+}
+
 /// `MountedItemStorage.handleInteraction`: `player` clicked the carried container at `local` of
 /// the structure `owner` carries (`carrier` its entity, `blocks` its blocks). True when a menu
 /// opened.
@@ -449,24 +472,9 @@ pub(crate) fn open(
     let halves = mm::halves(clicked, |at| {
         carried_blocks.iter().find(|b| b.at == at).copied()
     });
-    // Each half's slots in the handler, in menu order.
-    let mut slots = Vec::new();
-    for half in &halves {
-        let mut base = 0;
-        let mut found = false;
-        for &b in &exposed {
-            let (at, stored) = &storage[b];
-            if at == half {
-                slots.extend(base..base + stored.len());
-                found = true;
-                break;
-            }
-            base += stored.len();
-        }
-        if !found {
-            return false;
-        }
-    }
+    let Some(slots) = menu_slots(&halves, &exposed, &storage) else {
+        return false;
+    };
     let Some(shape) = kind.menu(slots.len()) else {
         return false;
     };
@@ -484,9 +492,6 @@ pub(crate) fn open(
         vec![Text::translate(format!("block.{block}"), Vec::new())],
     );
     let request = crate::platform::ModMenuOpen::new(key, title);
-    let Ok(Some(_)) = player.open_mod_menu(&mut *lv.host, request) else {
-        return false;
-    };
     let places: Vec<MenuSlotPlace> = slots
         .iter()
         .map(|&slot| MenuSlotPlace::EntityItems {
@@ -495,11 +500,8 @@ pub(crate) fn open(
         })
         .collect();
     let dim = lv.dim;
-    if let (Some(at), (Some((sound, volume, pitch)), _)) =
-        (centre(dim, owner, local), kind.sounds())
-    {
-        play(lv, sound, at, volume, pitch);
-    }
+    // The host can run player_container_open synchronously inside open_mod_menu
+    // or defer it. In either case the slots must already be waiting.
     let opening = Opening {
         uuid: player.uuid(),
         dimension: lv.dimension.to_owned(),
@@ -514,6 +516,15 @@ pub(crate) fn open(
         o.retain(|o| o.uuid != opening.uuid);
         o.push(opening);
     });
+    let Ok(Some(_)) = player.open_mod_menu(&mut *lv.host, request) else {
+        OPENING.with_borrow_mut(|o| o.retain(|pending| pending.uuid != player.uuid()));
+        return false;
+    };
+    if let (Some(at), (Some((sound, volume, pitch)), _)) =
+        (centre(dim, owner, local), kind.sounds())
+    {
+        play(lv, sound, at, volume, pitch);
+    }
     true
 }
 
@@ -837,6 +848,15 @@ mod tests {
             ([2, 0, 0], vec![None; 27].into()),
         ];
         let exposed = [0, 2];
+        assert_eq!(
+            menu_slots(&[[2, 0, 0]], &exposed, &storage).unwrap(),
+            (27..54).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            menu_slots(&[[2, 0, 0], [0, 0, 0]], &exposed, &storage).unwrap(),
+            (27..54).chain(0..27).collect::<Vec<_>>()
+        );
+        assert!(menu_slots(&[[1, 0, 0]], &exposed, &storage).is_none());
         assert_eq!(locate(&exposed, &storage, 0), Some((0, 0)));
         assert_eq!(locate(&exposed, &storage, 26), Some((0, 26)));
         assert_eq!(locate(&exposed, &storage, 27), Some((2, 0)));

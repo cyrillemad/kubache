@@ -61,8 +61,13 @@ thread_local! {
 /// The client left its world.
 pub fn reset() {
     trains().clear();
+    RUMBLE.with_borrow_mut(|voices| *voices = [None; 2]);
     carriers().clear();
     STATES.with_borrow_mut(HashMap::clear);
+}
+
+pub(super) fn is_carrier(id: u32) -> bool {
+    carriers().values().any(|e| *e == id)
 }
 
 fn carriers() -> MutexGuard<'static, BTreeMap<(u32, usize), u32>> {
@@ -94,8 +99,11 @@ fn now(host: &dyn ClientHost) -> f64 {
 
 /// A client tick: the clock the renderer glides from, and the bogeys' wheels turn.
 pub fn tick(host: &dyn ClientHost) {
-    *CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = now(host);
+    let time = now(host);
+    *CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = time;
     let mut trains = trains();
+    let listener = host.local_player().and_then(|p| p.entity().position(host));
+    let mut nearest = None;
     let seen = carriers();
     for (&train, t) in trains.iter_mut() {
         t.roll_wheels();
@@ -105,6 +113,14 @@ pub fn tick(host: &dyn ClientHost) {
                 *track = RailForecast::default();
                 continue;
             };
+            if let Some(me) = listener {
+                let speed = pose.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let at = frame(pose, t.heading, (time - t.since).clamp(0., 0.25)).pivot;
+                let d2 = (0..3).map(|k| (me[k] - at[k]).powi(2)).sum::<f64>();
+                if speed > 0.02 && d2 < 32. * 32. && nearest.is_none_or(|(d, _, _)| d2 < d) {
+                    nearest = Some((d2, at, speed));
+                }
+            }
             if *range != LocalRange::WHOLE || pose.yaw_rate != 0. || pose.pitch != 0. {
                 *track = RailForecast::default();
                 continue;
@@ -119,6 +135,47 @@ pub fn tick(host: &dyn ClientHost) {
             track.observe(id, at, pose.velocity);
         }
     }
+    drop(seen);
+    drop(trains);
+    rumble(host, nearest);
+}
+
+thread_local! {
+    static RUMBLE: RefCell<[Option<crate::platform::SoundRef>; 2]> = const { RefCell::new([None; 2]) };
+}
+
+/// Share the rolling and wheel loops across carriages, following the nearest moving one.
+fn rumble(host: &dyn ClientHost, nearest: Option<(f64, [f64; 3], f32)>) {
+    use crate::platform::{SoundPlay, SoundSource, SoundState};
+    RUMBLE.with_borrow_mut(|voices| {
+        for (voice, (id, gain)) in voices
+            .iter_mut()
+            .zip([("create:train", 0.48), ("create:train2", 0.65)])
+        {
+            let Some((_, at, speed)) = nearest else {
+                if let Some(s) = voice.take() {
+                    s.stop(host);
+                }
+                continue;
+            };
+            let factor = (speed / 16.).min(1.);
+            let pitch = 0.65 + 0.55 * factor;
+            let volume = gain * factor.sqrt();
+            if let Some(s) = *voice
+                && !matches!(s.state(host), None | Some(SoundState::Stopped))
+            {
+                s.move_to(host, at);
+                s.set_pitch(host, pitch);
+                s.fade(host, volume, 1);
+            } else {
+                let play = SoundPlay::at(id, SoundSource::Neutral, at)
+                    .with_pitch(pitch)
+                    .with_volume(volume)
+                    .looping(0);
+                *voice = host.play_local_sound(&play, 0);
+            }
+        }
+    });
 }
 
 /// The client's clock at its last tick, seconds.
