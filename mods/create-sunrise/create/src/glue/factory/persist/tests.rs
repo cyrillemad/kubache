@@ -60,7 +60,7 @@ fn iron_on_belts() -> u64 {
 }
 
 /// Runs `f` with this thread's `create:belts` key and no marks or claims.
-fn with_key<R>(f: impl FnOnce(&AttachmentKey<ColumnBelts>) -> R) -> R {
+pub(in crate::glue::factory) fn with_key<R>(f: impl FnOnce(&AttachmentKey<ColumnBelts>) -> R) -> R {
     let key = install_attachment_fixture("create", descriptor());
     TEST_KEY.set(Some(key.clone()));
     MARKED.with_borrow_mut(HashSet::clear);
@@ -486,4 +486,22 @@ fn a_staged_belt_broken_before_it_forms_is_not_saved() {
             assert_eq!(saved_now(&value(key, &mut host).unwrap()), None);
         });
     });
+}
+
+#[cfg(feature = "math-shadow")]
+pub(in crate::glue::factory) fn round_trip_clock(
+    line: SavedLine,
+    tag: Tag,
+) -> (Vec<SavedLine>, Vec<Tag>) {
+    let data = encode(&ColumnBelts::Timed(vec![line], vec![tag]), &cx())
+        .unwrap()
+        .unwrap();
+    let bytes = Tag::Compound(data).to_network_bytes().unwrap();
+    let (Tag::Compound(data), _) = Tag::from_network_bytes(&bytes, None).unwrap() else {
+        panic!()
+    };
+    let ColumnBelts::Timed(lines, tags) = decode(&data, &cx()).unwrap() else {
+        panic!()
+    };
+    (lines, tags)
 }

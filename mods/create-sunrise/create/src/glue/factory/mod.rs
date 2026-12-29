@@ -47,14 +47,19 @@ fn tick_with(enabled: bool, lv: &mut ServerLevel<'_>) {
     if !enabled {
         return;
     }
+    ensure_port(lv);
+    if with_world(|w| w.has_belt_items_port(lv.dim)) == Some(true) {
+        phase::run(lv);
+    }
+}
+
+// A restored line can resume before Factory's first level_tick.
+fn ensure_port(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     if with_world(|w| w.has_belt_items_port(dim)) == Some(false)
         && let Some(port) = bridge::make_port(lv)
     {
         with_world(|w| w.install_belt_items(dim, port));
-    }
-    if with_world(|w| w.has_belt_items_port(dim)) == Some(true) {
-        phase::run(lv);
     }
 }
 

@@ -1,5 +1,6 @@
 //! An unload ticket is evidence, never another inventory. No world access
 //! while parked. Revalidate once, after entity loads and before machine turns.
+pub(in crate::glue::factory) mod checkpoint;
 mod commit;
 mod simulate;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use create_engine::{
 use factory::{LineShape, Points, Pos};
 use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
+#[derive(Clone)]
 struct Ticket {
     at: u64,
     shape: LineShape,
@@ -49,7 +51,13 @@ pub(super) fn column(p: Pos) -> [i32; 2] {
 }
 
 impl Ticket {
-    fn capture(w: &CreateWorld, dim: usize, s: &Store, chain: &Chain) -> Option<Self> {
+    fn capture(
+        w: &CreateWorld,
+        dim: usize,
+        s: &Store,
+        chain: &Chain,
+        game_tick: u64,
+    ) -> Option<Self> {
         let r = chain.run.as_ref()?;
         let c = s.controller_of(chain.line)?;
         let d = &w.dims[dim];
@@ -114,7 +122,7 @@ impl Ticket {
             return None;
         }
         Some(Self {
-            at,
+            at: game_tick,
             shape,
             segment,
             moving,
@@ -131,7 +139,7 @@ impl Ticket {
             supply: r.supply.checked_sub(r.fed)?.try_into().ok()?,
             space: r.space.checked_sub(r.delivered)?.try_into().ok()?,
             period: r.batch.period(),
-            next_exit: r.batch.attempt(r.delivered)?,
+            next_exit: game_tick.checked_add(r.batch.attempt(r.delivered)?.checked_sub(at)?)?,
         })
     }
 
@@ -163,7 +171,7 @@ impl Ticket {
             == Some(true)
     }
 
-    fn try_resume(self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
+    fn try_resume(mut self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
         let c = self.shape.controller;
         let dim = lv.dim;
         let (actual, out) = route(lv, c, self.inlet_pos, self.inlet())?;
@@ -194,10 +202,24 @@ impl Ticket {
         {
             return None;
         }
-        let now = phase::completed(dim);
-        let result = self.project(now)?;
+        // The current tick will still run normally, including the inlet.
+        let game_tick = u64::try_from(lv.game_time()).ok()?;
+        let now = game_tick.checked_sub(1)?;
+        let result = if now == self.at {
+            // Disk flattens the queue. Even without elapsed time, restore
+            // the pending result before the first live tick moves it.
+            simulate::ResultLine {
+                belt: self.belt.clone(),
+                press: self.press,
+                cooldown: self.cooldown,
+                taken: 0,
+                given: 0,
+                steps: 0,
+            }
+        } else {
+            self.project(now)?
+        };
         if apply {
-            let game_tick = lv.game_time().max(0) as u64;
             self.commit(lv, &source, game_tick, &result)?;
         }
         crate::glue::probe::count(
@@ -216,6 +238,10 @@ impl Ticket {
             result.given,
             result.belt.to_save().items.len()
         );
+        if apply && !result.belt.is_empty() {
+            self.advance(now, result)?;
+            remember(dim, self);
+        }
         Some(())
     }
 }
@@ -224,6 +250,8 @@ impl Ticket {
 struct Parking {
     parked: HashMap<(usize, [i32; 2]), Vec<Ticket>>,
     ready: HashMap<usize, Vec<Ticket>>,
+    continuing: HashMap<(usize, [i32; 2]), HashMap<Pos, Ticket>>,
+    clock: HashMap<usize, u64>,
 }
 
 thread_local! { static STATE:RefCell<Parking>=RefCell::new(Parking::default()); }
@@ -231,38 +259,149 @@ pub(super) fn reset() {
     STATE.with_borrow_mut(|s| *s = Parking::default());
 }
 
+pub(super) fn completed(dim: usize, clock: i64) {
+    STATE.with_borrow_mut(|s| {
+        s.clock.insert(dim, clock.max(0) as u64);
+    });
+}
+
+fn remember(dim: usize, t: Ticket) {
+    let c = t.shape.controller;
+    STATE.with_borrow_mut(|s| {
+        s.continuing
+            .entry((dim, column(c)))
+            .or_default()
+            .insert(c, t);
+    });
+}
+
+impl Ticket {
+    fn advance(&mut self, now: u64, result: simulate::ResultLine) -> Option<()> {
+        self.next_exit = self
+            .next_exit
+            .checked_add(self.period.checked_mul(result.given.into())?)?;
+        self.supply = self.supply.checked_sub(result.taken)?;
+        self.space = self.space.checked_sub(result.given)?;
+        self.at = now;
+        self.cooldown = result.cooldown;
+        self.press = result.press;
+        self.belt = result.belt;
+        Some(())
+    }
+
+    // A resumed line has no new first admission. Prove continuity against
+    // the live belt before exporting another checkpoint. UIDs only affect
+    // lateral easing and the cosmetic rotation of an otherwise identical item.
+    fn continued(mut self, w: &CreateWorld, dim: usize, s: &Store, now: u64) -> Option<Self> {
+        let c = self.shape.controller;
+        let actual = s.export(c)?;
+        if actual.is_empty() {
+            return None;
+        }
+        if now != self.at {
+            let result = self.project(now)?;
+            self.advance(now, result)?;
+        }
+        let mut predicted = self.belt.to_save();
+        let mut observed = actual.to_save();
+        if self.belt.items.len() != actual.items.len() {
+            return None;
+        }
+        for i in predicted.items.iter_mut().chain(&mut observed.items) {
+            if i.held_externally || i.stalled {
+                return None;
+            }
+            i.side_offset = 0.0;
+            i.angle = 0;
+        }
+        if !predicted.saved_eq(&observed)
+            || funnel::cooldown(*w.dims[dim].funnels.get(&self.inlet_pos)?, now) != self.cooldown
+        {
+            return None;
+        }
+        self.belt = actual;
+        self.matches(w, dim).then_some(self)
+    }
+}
+
+fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
+    let Some((now, mut prior)) = STATE.with_borrow(|s| {
+        Some((
+            *s.clock.get(&dim)?,
+            s.continuing.get(&(dim, chunk)).cloned().unwrap_or_default(),
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let mut tickets = Vec::new();
+    let mut uses = HashMap::<Pos, usize>::new();
+    let mut count = |route: Route| {
+        for p in [route.source, route.target] {
+            *uses.entry(p).or_default() += 1;
+        }
+    };
+    crate::glue::world::try_with_world(|w| {
+        bridge::read_store(dim, |s| {
+            CHAINS.with_borrow(|map| {
+                if let Some(chains) = map.get(&dim)
+                    && let Some(sites) = chains.columns.get(&chunk)
+                {
+                    for c in sites {
+                        prior.remove(c);
+                        let Some(chain) = chains.sites.get(c) else {
+                            continue;
+                        };
+                        count(chain.route);
+                        if let Some(t) = Ticket::capture(w, dim, s, chain, now) {
+                            tickets.push(t);
+                        }
+                    }
+                }
+            });
+            for t in prior.into_values() {
+                count(t.route);
+                if let Some(t) = t.continued(w, dim, s, now) {
+                    tickets.push(t);
+                }
+            }
+        })
+    });
+    tickets.retain(|t| uses[&t.route.source] == 1 && uses[&t.route.target] == 1);
+    tickets.sort_by_key(|t| t.shape.controller);
+    tickets
+}
+
 pub(crate) fn unload(dim: usize, chunk: [i32; 2]) {
     if !crate::glue::factory::enabled() || !super::super::enabled() {
         return;
     }
-    let sites = CHAINS.with_borrow_mut(|map| {
-        let mut tickets = Vec::new();
+    let sites = snapshot(dim, chunk);
+    CHAINS.with_borrow_mut(|map| {
         if let Some(chains) = map.get_mut(&dim) {
-            let mut uses = HashMap::<Pos, usize>::new();
             for c in chains.columns.remove(&chunk).unwrap_or_default() {
-                let Some(chain) = chains.sites.get(&c) else {
-                    continue;
-                };
-                let id = chain.line;
-                for p in [chain.route.source, chain.route.target] {
-                    *uses.entry(p).or_default() += 1;
+                if let Some(chain) = chains.sites.get(&c) {
+                    chains.cancel(chain.line);
                 }
-                if let Some(t) =
-                    with_world(|w| bridge::read_store(dim, |s| Ticket::capture(w, dim, s, chain)))
-                        .flatten()
-                        .flatten()
-                {
-                    tickets.push(t);
-                }
-                chains.cancel(id);
             }
-            tickets.retain(|t| uses[&t.route.source] == 1 && uses[&t.route.target] == 1);
         }
-        tickets
     });
     STATE.with_borrow_mut(|s| {
+        s.continuing.remove(&(dim, chunk));
+        let mut sites = sites;
+        // A column can leave before the next level tick gets to claim it.
         if let Some(v) = s.ready.get_mut(&dim) {
-            v.retain(|t| column(t.shape.controller) != chunk);
+            v.retain(|t| {
+                if column(t.shape.controller) != chunk {
+                    return true;
+                }
+                if !sites
+                    .iter()
+                    .any(|a| a.shape.controller == t.shape.controller)
+                {
+                    sites.push(t.clone());
+                }
+                false
+            });
         }
         if !sites.is_empty() {
             crate::glue::probe::count("factory.offline_parked", sites.len() as u64);
@@ -279,16 +418,22 @@ pub(crate) fn loaded(dim: usize, chunk: [i32; 2]) {
     });
 }
 
+fn applying() -> bool {
+    static APPLY: OnceLock<bool> = OnceLock::new();
+    *APPLY.get_or_init(|| std::env::var("KUBACHE_MATH_OFFLINE").is_ok_and(|v| v == "closed"))
+}
+
 pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
     if !crate::glue::factory::enabled() || !super::super::enabled() {
         return;
     }
-    static APPLY: OnceLock<bool> = OnceLock::new();
-    let apply =
-        *APPLY.get_or_init(|| std::env::var("KUBACHE_MATH_OFFLINE").is_ok_and(|v| v == "closed"));
+    let apply = applying();
     let pending = STATE
         .with_borrow_mut(|s| s.ready.remove(&lv.dim))
         .unwrap_or_default();
+    if !pending.is_empty() {
+        crate::glue::factory::ensure_port(lv);
+    }
     for ticket in pending {
         if ticket.try_resume(lv, apply).is_none() {
             crate::glue::probe::count("factory.offline_rejected", 1);

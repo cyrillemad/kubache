@@ -233,6 +233,7 @@ pub(crate) fn received(
 }
 
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {
+    offline::completed(dim, w.dims[dim].clock);
     EVENTS.with_borrow_mut(|events| {
         CHAINS.with_borrow_mut(|levels| {
             let events = events.entry(dim).or_default();

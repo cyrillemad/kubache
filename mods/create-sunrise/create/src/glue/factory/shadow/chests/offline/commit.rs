@@ -96,6 +96,7 @@ impl Ticket {
         let output = ItemResource::of(&items::stack_of(&*lv.host, &self.output, 1)?);
         let limit = u32::from(items::stack_limit(&*lv.host, &self.output).min(64));
         let due = game_tick.checked_add(r.cooldown.into())?;
+        factory::persist::prepare_exchange(lv, self.shape.controller)?;
         lv.host
             .transaction(|host, tx| {
                 let mut left = r.taken;

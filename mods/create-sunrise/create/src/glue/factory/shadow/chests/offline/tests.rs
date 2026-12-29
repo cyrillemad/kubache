@@ -166,92 +166,94 @@ fn host_abort_restores_live_belt_press_and_funnel_then_one_commit() {
 
 #[test]
 fn chest_refusal_and_stale_belt_abort_all_writes() {
-    use crate::platform::{Identifier, Tag};
-    let mut t = sample();
-    t.input = "minecraft:iron_ingot".into();
-    t.output = "create:iron_sheet".into();
-    t.belt.items[0].item = t.input.clone();
-    t.supply = 65;
-    let r = t.project(5000).unwrap();
-    assert_eq!((r.taken, r.given), (65, 66));
-    let c = t.shape.controller;
-    let mut w = bridge::parity::long_belt_world(5, 96);
-    t.press_pos = [-1, 8, 0];
-    t.rpm = w.speed(0, t.press_pos).unwrap();
-    t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
-    w.install_belt_items(0, bridge::new_port(0));
-    w.read_belt_items(0, c, t.belt.clone());
-    w.dims[0].presses.insert(t.press_pos, t.press);
-    w.dims[0].funnels.insert(t.inlet_pos, 9);
-    with_test_world(w, || {
-        let mut h = FakeHost::new();
-        let names = [t.input.as_str(), t.output.as_str()];
-        h.registries
-            .resolve_items(names.map(|id| Identifier::parse(id).unwrap()))
-            .unwrap();
-        for name in names {
+    crate::glue::factory::persist::tests::with_key(|_| {
+        use crate::platform::{Identifier, Tag};
+        let mut t = sample();
+        t.input = "minecraft:iron_ingot".into();
+        t.output = "create:iron_sheet".into();
+        t.belt.items[0].item = t.input.clone();
+        t.supply = 65;
+        let r = t.project(5000).unwrap();
+        assert_eq!((r.taken, r.given), (65, 66));
+        let c = t.shape.controller;
+        let mut w = bridge::parity::long_belt_world(5, 96);
+        t.press_pos = [-1, 8, 0];
+        t.rpm = w.speed(0, t.press_pos).unwrap();
+        t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
+        w.install_belt_items(0, bridge::new_port(0));
+        w.read_belt_items(0, c, t.belt.clone());
+        w.dims[0].presses.insert(t.press_pos, t.press);
+        w.dims[0].funnels.insert(t.inlet_pos, 9);
+        with_test_world(w, || {
+            let mut h = FakeHost::new();
+            let names = [t.input.as_str(), t.output.as_str()];
             h.registries
-                .item_component(name, "minecraft:max_stack_size", Tag::Int(64));
-        }
-        let source = t.route.source;
-        let target = t.route.target;
-        let ingots = items::stack_of(&h, &t.input, 64).unwrap();
-        let single = items::stack_of(&h, &t.input, 1).unwrap();
-        let sheets = items::stack_of(&h, &t.output, 63).unwrap();
-        let src = h
-            .level
-            .block_entity(source)
-            .with_items(27)
-            .items
-            .as_mut()
-            .unwrap();
-        src.slots[0] = Some(ingots);
-        src.slots[1] = Some(single);
-        h.level
-            .block_entity(target)
-            .with_items(27)
-            .items
-            .as_mut()
-            .unwrap()
-            .slots[0] = Some(sheets);
-        let counts = |h: &FakeHost| {
-            let at = |p, key: &str| {
-                h.level
-                    .block_entity_at(p)
-                    .unwrap()
-                    .items
-                    .as_ref()
-                    .unwrap()
-                    .count(key)
+                .resolve_items(names.map(|id| Identifier::parse(id).unwrap()))
+                .unwrap();
+            for name in names {
+                h.registries
+                    .item_component(name, "minecraft:max_stack_size", Tag::Int(64));
+            }
+            let source = t.route.source;
+            let target = t.route.target;
+            let ingots = items::stack_of(&h, &t.input, 64).unwrap();
+            let single = items::stack_of(&h, &t.input, 1).unwrap();
+            let sheets = items::stack_of(&h, &t.output, 63).unwrap();
+            let src = h
+                .level
+                .block_entity(source)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap();
+            src.slots[0] = Some(ingots);
+            src.slots[1] = Some(single);
+            h.level
+                .block_entity(target)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap()
+                .slots[0] = Some(sheets);
+            let counts = |h: &FakeHost| {
+                let at = |p, key: &str| {
+                    h.level
+                        .block_entity_at(p)
+                        .unwrap()
+                        .items
+                        .as_ref()
+                        .unwrap()
+                        .count(key)
+                };
+                (at(source, &t.input), at(target, &t.output))
             };
-            (at(source, &t.input), at(target, &t.output))
-        };
-        let attempt = |h: &mut FakeHost| {
-            let mut lv = ServerLevel {
-                level: h.level.level(),
-                host: h,
-                dim: 0,
-                dimension: "minecraft:overworld",
+            let attempt = |h: &mut FakeHost| {
+                let mut lv = ServerLevel {
+                    level: h.level.level(),
+                    host: h,
+                    dim: 0,
+                    dimension: "minecraft:overworld",
+                };
+                let src = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
+                t.commit(&mut lv, &src, 5000, &r)
             };
-            let src = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
-            t.commit(&mut lv, &src, 5000, &r)
-        };
-        // Enough room to insert a few sheets, but not the entire batch.
-        h.level.block_entity(target).items.as_mut().unwrap().limit = 1;
-        assert!(attempt(&mut h).is_none());
-        assert_eq!(counts(&h), (65, 63));
-        h.level.block_entity(target).items.as_mut().unwrap().limit = 64;
-        with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 12);
-        assert!(attempt(&mut h).is_none());
-        assert_eq!(counts(&h), (65, 63));
-        with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 0);
-        attempt(&mut h).unwrap();
-        assert_eq!(counts(&h), (0, 129));
-        assert!(with_world(|w| w.column_belts(0, 0, 0)[0].1.is_empty()).unwrap());
-        assert!(attempt(&mut h).is_none());
-        assert_eq!(counts(&h), (0, 129));
+            // Enough room to insert a few sheets, but not the entire batch.
+            h.level.block_entity(target).items.as_mut().unwrap().limit = 1;
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (65, 63));
+            h.level.block_entity(target).items.as_mut().unwrap().limit = 64;
+            with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 12);
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (65, 63));
+            with_world(|w| w.dims[0].presses.get_mut(&t.press_pos).unwrap().ticks = 0);
+            attempt(&mut h).unwrap();
+            assert_eq!(counts(&h), (0, 129));
+            assert!(with_world(|w| w.column_belts(0, 0, 0)[0].1.is_empty()).unwrap());
+            assert!(attempt(&mut h).is_none());
+            assert_eq!(counts(&h), (0, 129));
+        });
+        bridge::forget_all();
     });
-    bridge::forget_all();
 }
 
 pub(in crate::glue::factory::shadow::chests) fn reference(
@@ -287,4 +289,107 @@ pub(in crate::glue::factory::shadow::chests) fn reference(
             "at {at} speed {speed} extended {extended} {a:?} {b:?}"
         );
     }
+}
+
+#[test]
+fn repeated_restart_from_the_column_preserves_partial_strokes() {
+    use crate::glue::factory::persist;
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let end = t.project(5000).unwrap();
+    let mut taken = 0;
+    let mut given = 0;
+    for tick in [10, 13, 22, 23, 24, 34, 35, 43, 120, 1000, 3200, 5000] {
+        let r = t.project(tick).unwrap();
+        taken += r.taken;
+        given += r.given;
+        t.advance(tick, r).unwrap();
+        let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+        let meta = t.metadata(&line).unwrap();
+        let (lines, tags) = persist::tests::round_trip_clock(line, meta);
+        reset();
+        checkpoint::read(3, [0, 0], &lines, &tags);
+        loaded(3, [0, 0]);
+        loaded(3, [0, 0]);
+        t = STATE.with_borrow_mut(|s| {
+            let mut work = s.ready.remove(&3).unwrap();
+            assert_eq!(work.len(), 1);
+            work.pop().unwrap()
+        });
+        assert!(t.project(tick - 1).is_none());
+        assert_eq!(t.at, tick);
+        assert_eq!(t.supply + t.belt.to_save().items.len() as u32 + given, 1728);
+    }
+    assert_eq!(
+        (taken, given, t.press, t.cooldown),
+        (end.taken, end.given, end.press, end.cooldown)
+    );
+    let mut actual = t.belt.to_save();
+    let mut expected = end.belt.to_save();
+    for i in actual.items.iter_mut().chain(&mut expected.items) {
+        i.side_offset = 0.0;
+    }
+    assert!(actual.saved_eq(&expected));
+    reset();
+}
+
+#[test]
+fn invalid_clock_cannot_supply_an_inventory() {
+    use crate::{glue::factory::persist, platform::Tag};
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let l = persist::to_saved(t.shape.controller, &t.belt.to_save());
+    let tag = t.metadata(&l).unwrap();
+    let lines = std::slice::from_ref(&l);
+    assert!(Ticket::decode(&tag, [0, 0], &[]).is_none());
+    assert!(Ticket::decode(&tag, [1, 0], lines).is_none());
+    let Tag::Compound(mut map) = tag else {
+        panic!()
+    };
+    map.insert("tick".into(), Tag::Long(-1));
+    assert!(Ticket::decode(&Tag::Compound(map), [0, 0], lines).is_none());
+    let old = t.metadata(&l).unwrap();
+    reset();
+    checkpoint::read(0, [0, 0], lines, &[old.clone(), old]);
+    assert!(STATE.with_borrow(|s| s.parked.is_empty()));
+    assert_eq!(persist::to_inventory(&l).items.len(), 1);
+}
+
+#[test]
+fn second_checkpoint_requires_the_live_belt_to_match() {
+    reset();
+    let mut w = bridge::parity::long_belt_world(5, 96);
+    let mut t = sample();
+    let c = t.shape.controller;
+    t.press_pos = [-1, 8, 0];
+    t.rpm = w.speed(0, t.press_pos).unwrap();
+    t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
+    if t.speed < 0.0 {
+        t.moving = Dir::North;
+        t.belt.positive = false;
+        t.belt.items[0].position = 4.8;
+        t.belt.items[0].inserted_from = Some(t.moving);
+        t.belt.items[0].inserted_at = 4;
+    }
+    let partial = t.project(19).unwrap();
+    t.advance(19, partial).unwrap();
+    let live = t.project(35).unwrap();
+    w.install_belt_items(0, bridge::new_port(0));
+    w.read_belt_items(0, c, live.belt.clone());
+    w.dims[0].presses.insert(t.press_pos, live.press);
+    w.dims[0]
+        .funnels
+        .insert(t.inlet_pos, 36 + u64::from(live.cooldown));
+    with_test_world(w, || {
+        completed(0, 35);
+        remember(0, t);
+        let work = snapshot(0, [0, 0]);
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].at, 35);
+        assert_eq!(work[0].project(43).unwrap().given, 1);
+        with_world(|w| w.read_belt_items(0, c, Inventory::default()));
+        assert!(snapshot(0, [0, 0]).is_empty());
+    });
+    bridge::forget_all();
+    reset();
 }
