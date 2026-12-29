@@ -635,6 +635,9 @@ pub fn client_tick(host: &dyn ClientHost) {
                     .into_iter()
                     .filter_map(|b| {
                         match range.slice(block_coord(heading, b.at.map(|v| v as i32))) {
+                            Slice::Shown if matches!(p.shown.subject, Subject::Carriage { .. }) => {
+                                Some(draw::carriage_model(host, b))
+                            }
                             Slice::Shown => Some(b),
                             Slice::Seam => draw::seam_block(host, b.at),
                             Slice::Hidden => None,

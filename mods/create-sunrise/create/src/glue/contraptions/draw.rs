@@ -515,6 +515,16 @@ pub(crate) struct Drawn {
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
 }
 
+/// ControlsBlock.updateShape opens the housing in a carriage. Change only the
+/// cached client model. The closed state is still needed for disassembly.
+pub(crate) fn carriage_model(host: &dyn Host, mut b: Drawn) -> Drawn {
+    if b.create.is_some_and(|(block, _)| block == Block::Controls) {
+        b.state =
+            super::super::trains::with_props(host, b.state, &[("open", "true")]).unwrap_or(b.state);
+    }
+    b
+}
+
 /// The state of `b` and what it carried, when it is a display board.
 pub(crate) fn carried_board(b: &Drawn) -> Option<(BlockState, &Compound)> {
     if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
@@ -2786,6 +2796,34 @@ impl BlockEntityPart for StructurePart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn train_controls_open_only_in_the_carriage_model() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::contraptions::draw::tests::train_controls_open_only_in_the_carriage_model",
+            || {
+                let (s, _) = TestServer::with_carts(&[], |_| {});
+                let closed = s.state(
+                    "create:controls[facing=east,open=false,virtual=false,waterlogged=false]",
+                );
+                let b = Drawn {
+                    at: [0.; 3],
+                    state: closed,
+                    entity: None,
+                    block: closed.block(),
+                    props: vec![],
+                    create: Some((Block::Controls, Default::default())),
+                };
+                assert_eq!(
+                    carriage_model(&s, b).state,
+                    s.state(
+                        "create:controls[facing=east,open=true,virtual=false,waterlogged=false]"
+                    )
+                );
+            },
+        );
+    }
 
     #[test]
     fn pumpjack_swing_carries_the_fixed_well_and_accepts_old_arms() {

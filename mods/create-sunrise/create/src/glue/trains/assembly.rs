@@ -1023,6 +1023,54 @@ mod tests {
         car0_glue: Glue,
     }
 
+    #[test]
+    fn station_assembles_separately_glued_carriages() {
+        use super::super::test_server::{BOGEY_X, TRAIN_CONTROLS_EAST, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::assembly::tests::station_assembles_separately_glued_carriages",
+            || {
+                let _guard = AssemblyState::new();
+                let (mut s, mut w) = TestServer::with_carts(&[], |_| {});
+                for x in 10..=30 {
+                    w.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
+                }
+                let station = at(TARGET.station);
+                w.railway.add_station(station);
+                w.ensure_railway();
+                w.railway.assembling.insert(station, TARGET.direction);
+                for (i, (_, b, _)) in BOGEYS.into_iter().enumerate() {
+                    let top = [b[0], b[1] + 1, b[2]];
+                    s.place(b, BOGEY_X);
+                    s.place(
+                        top,
+                        if i == 0 {
+                            TRAIN_CONTROLS_EAST
+                        } else {
+                            "minecraft:barrel"
+                        },
+                    );
+                    w.dims[0].glue.push(Glue::span(b, top));
+                }
+                with_test_world(w, || {
+                    let mut lv = s.level();
+                    assert_eq!(assembly_track(&lv, TARGET.station).unwrap().1.len(), 2);
+                    assert!(
+                        assemble(&mut lv, TARGET.station, None),
+                        "{:?}",
+                        failure(0, TARGET.station)
+                    );
+                    with_world(|w| {
+                        assert_eq!(w.railway.trains.len(), 1);
+                        let t = &w.railway.trains[0];
+                        assert_eq!(t.train.carriages.len(), 2);
+                        assert_eq!(t.cars.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+                    })
+                    .unwrap();
+                });
+            },
+        );
+    }
+
     fn assembly_fixture() -> AssemblyFixture {
         let mut world = CreateWorld::new(StateTable::new(
             states::FIRST,

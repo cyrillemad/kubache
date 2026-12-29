@@ -134,7 +134,7 @@ pub(in crate::glue) const SAPLING_READY: &str = "minecraft:oak_sapling[stage=1]"
 /// A dead crop of another mod, and what is planted in its place.
 pub(in crate::glue) const DEAD_CROP: &str = "test:dead_crop[crop=wheat]";
 pub(in crate::glue) const YOUNG_CROP: &str = "minecraft:wheat[age=0]";
-const CART_STATES: [(&str, u16); 68] = [
+const CART_STATES: [(&str, u16); 69] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -199,6 +199,10 @@ const CART_STATES: [(&str, u16); 68] = [
     (DISPENSER, 0),
     (BOGEY_X, 0),
     (TRAIN_CONTROLS_EAST, 0),
+    (
+        "create:controls[facing=east,open=true,virtual=false,waterlogged=false]",
+        1,
+    ),
     (SAPLING, 0),
     (SAPLING_READY, 1),
     (DEAD_CROP, 0),
