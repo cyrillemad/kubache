@@ -535,6 +535,46 @@ fn screen_packet(mode: u8, l: &Lock, nonce: u64) -> [u8; 12] {
     msg[4..].copy_from_slice(&nonce.to_le_bytes());
     msg
 }
+#[derive(Debug, PartialEq, Eq)]
+enum LockClick {
+    Use,
+    Tab,
+    Manage,
+    Prompt(u8),
+    Wait(u8),
+}
+
+// A matching item follows the same timed grant as the manual prompt. Never
+// renew an active grant on use or replace a PIN manager's grant with card access.
+fn lock_click(
+    sessions: &mut Sessions,
+    player: u128,
+    lock: &Lock,
+    time: u64,
+    held: Option<u64>,
+    empty: bool,
+    sneaking: bool,
+) -> LockClick {
+    let remaining = sessions.remaining(player, lock, time);
+    if remaining > 0 {
+        return LockClick::Wait(remaining as u8);
+    }
+    if !lock.configured() {
+        return LockClick::Prompt(SETUP);
+    }
+    let matching = held.is_some_and(|n| lock.tokens.contains(&n));
+    if matching && sessions.access(player, lock, time).is_none() {
+        sessions.authorize(player, lock, time, &[], held);
+    }
+    let settings = sneaking && (empty || matching);
+    match sessions.access(player, lock, time) {
+        Some(Access::Manage) if settings => LockClick::Manage,
+        Some(Access::Manage) => LockClick::Tab,
+        Some(Access::Use) if !settings => LockClick::Use,
+        _ => LockClick::Prompt(AUTH),
+    }
+}
+
 pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> bool {
     let c = e.click;
     let Some(p) = h.player(c.player) else {
@@ -557,45 +597,50 @@ pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> boo
     };
     let mut managed = None;
     for pos in [Some(at), other].into_iter().flatten() {
-        let Some((lock, access, remaining)) = STATE.with_borrow(|s| {
-            let l = s.columns.get(&column(lv.dim, pos))?.get(&pos)?;
-            Some((
-                l.clone(),
-                s.sessions.access(p.uuid(), l, now()),
-                s.sessions.remaining(p.uuid(), l, now()),
-            ))
-        }) else {
+        let Some(lock) =
+            STATE.with_borrow(|s| s.columns.get(&column(lv.dim, pos))?.get(&pos).cloned())
+        else {
             continue;
         };
         if p.is_spectator(lv.host) != Some(false) || p.may_interact_at(lv.host, c.pos) != Some(true)
         {
             return true;
         }
-        if remaining > 0 {
-            request(&mut lv, p, pos, c.pos, &lock, AUTH);
-            net::send_to_player(lv.host, p, CHANNEL, &[WAIT, remaining as u8]);
-            return true;
-        }
-        // A card holder can still enter the PIN to manage this lock.
-        if access.is_none()
-            || (access == Some(Access::Use) && items::sneaking(lv.host, p) && c.stack.is_none())
-        {
-            request(
-                &mut lv,
-                p,
-                pos,
-                c.pos,
+        let held = items::held(lv.host, p, c.hand);
+        let token = held
+            .as_ref()
+            .and_then(|st| credential(lv.host, st, lock.kind));
+        let sneaking = items::sneaking(lv.host, p);
+        let action = STATE.with_borrow_mut(|s| {
+            lock_click(
+                &mut s.sessions,
+                p.uuid(),
                 &lock,
-                if lock.configured() { AUTH } else { SETUP },
-            );
-            return true;
-        }
-        if access == Some(Access::Manage) && managed.is_none() {
-            managed = Some((pos, lock))
+                now(),
+                token,
+                held.is_none(),
+                sneaking,
+            )
+        });
+        match action {
+            LockClick::Wait(seconds) => {
+                request(&mut lv, p, pos, c.pos, &lock, AUTH);
+                net::send_to_player(lv.host, p, CHANNEL, &[WAIT, seconds]);
+                return true;
+            }
+            LockClick::Prompt(mode) => {
+                request(&mut lv, p, pos, c.pos, &lock, mode);
+                return true;
+            }
+            // Check both halves before opening either inventory or settings.
+            LockClick::Manage if !matches!(managed, Some((_, _, true))) => {
+                managed = Some((pos, lock, true));
+            }
+            LockClick::Tab if managed.is_none() => managed = Some((pos, lock, false)),
+            _ => {}
         }
     }
-    if let Some((pos, l)) = managed {
-        let manage = items::sneaking(lv.host, p) && c.stack.is_none();
+    if let Some((pos, l, manage)) = managed {
         if !manage
             && (id.ends_with("_door")
                 || id.ends_with("_trapdoor")
@@ -931,6 +976,81 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn matching_hand_opens_and_shift_checks_management() {
+        use crate::platform::{Identifier, testing::FakeHost};
+        let mut host = FakeHost::new();
+        host.registries
+            .resolve_items([KEY, CARD].map(|id| Identifier::parse(id).unwrap()))
+            .unwrap();
+        let mut key_lock = Lock::new(Kind::Key, 1);
+        let mut reader = Lock::new(Kind::Reader, 2);
+        assert!(key_lock.configure(&[], Some(71)));
+        assert!(reader.configure(&[1, 2, 3, 4], Some(72)));
+        let mut sessions = Sessions::default();
+        for (lock, item, id, normal, shift) in [
+            (&key_lock, KEY, 71, LockClick::Tab, LockClick::Manage),
+            (&reader, CARD, 72, LockClick::Use, LockClick::Prompt(AUTH)),
+        ] {
+            let stack = marked(&host, item, id).unwrap();
+            let held = credential(&host, &stack, lock.kind);
+            assert_eq!(
+                lock_click(&mut sessions, 1, lock, 10, held, false, false),
+                normal
+            );
+            assert_eq!(
+                lock_click(&mut sessions, 2, lock, 10, held, false, true),
+                shift
+            );
+            assert_eq!(
+                lock_click(&mut sessions, 3, lock, 10, Some(99), false, false),
+                LockClick::Prompt(AUTH)
+            );
+            assert_eq!(sessions.access(3, lock, 10), None);
+            assert_eq!(credential(&host, &stack, lock.kind), Some(id));
+            assert_eq!(stack.count(), 1);
+        }
+        assert_eq!(sessions.access(1, &reader, 11), Some(Access::Use));
+        assert!(sessions.authorize(1, &reader, 12, &[1, 2, 3, 4], None));
+        assert_eq!(
+            lock_click(&mut sessions, 1, &reader, 13, Some(72), false, true),
+            LockClick::Manage
+        );
+        assert_eq!(
+            lock_click(&mut sessions, 1, &reader, 14, None, true, true),
+            LockClick::Manage
+        );
+        assert_eq!(sessions.access(1, &reader, 312), None);
+    }
+
+    #[test]
+    fn held_items_respect_setup_cooldowns_and_independent_locks() {
+        let mut s = Sessions::default();
+        let mut reader = Lock::new(Kind::Reader, 1);
+        assert_eq!(
+            lock_click(&mut s, 1, &reader, 0, Some(7), false, false),
+            LockClick::Prompt(SETUP)
+        );
+        assert!(reader.configure(&[0; 4], Some(7)));
+        for _ in 0..5 {
+            assert!(!s.authorize(1, &reader, 10, &[1; 4], None));
+        }
+        assert_eq!(
+            lock_click(&mut s, 1, &reader, 11, Some(7), false, false),
+            LockClick::Wait(29)
+        );
+        assert_eq!(
+            lock_click(&mut s, 1, &reader, 40, Some(7), false, false),
+            LockClick::Use
+        );
+        let mut other = Lock::new(Kind::Reader, 2);
+        assert!(other.configure(&[0; 4], Some(8)));
+        assert_eq!(
+            lock_click(&mut s, 1, &other, 40, Some(7), false, false),
+            LockClick::Prompt(AUTH)
+        );
+    }
+
     #[test]
     fn only_marked_credentials_of_the_right_kind_work() {
         use crate::platform::{Identifier, testing::FakeHost};
