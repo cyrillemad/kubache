@@ -7,7 +7,7 @@ mod cycles;
 mod detached;
 pub use detached::Detached;
 mod press;
-pub use press::{isolated_press, isolated_press_at};
+pub use press::{isolated_press, isolated_press_at, press_path};
 #[cfg(test)]
 mod tests;
 

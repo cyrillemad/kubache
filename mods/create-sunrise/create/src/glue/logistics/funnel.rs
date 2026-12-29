@@ -714,6 +714,10 @@ fn push_onto_belt(
         create_engine::belt::Item::new(&id, count, random_angle(lv, pos), upright(&*lv.host, &id));
     item.progress = progress;
     let left = insert_into_from(lv, below, facing, &item, false).unwrap_or(count);
+    #[cfg(feature = "math-shadow")]
+    if left == 0 {
+        crate::glue::factory::shadow::chests::fed(lv, c, pos, index, side, &item);
+    }
     if left > 0 {
         // The belt took less after all: the rest goes back where it came from.
         if let Some(back) = items::with_count(&stack, u32::from(left))

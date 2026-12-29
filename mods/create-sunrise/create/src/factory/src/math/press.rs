@@ -34,6 +34,29 @@ pub fn isolated_press_at(
     output: &str,
     start: f32,
 ) -> Result<Graph, Error> {
+    press_path(
+        shape,
+        speed,
+        segment,
+        held_ticks,
+        [input, output],
+        start,
+        None,
+    )
+}
+
+/// Stop at the opposing funnel on the last segment, before the belt end.
+/// A funnel takes on the first strict crossing of its entry point.
+pub fn press_path(
+    shape: LineShape,
+    speed: f32,
+    segment: u8,
+    held_ticks: u32,
+    keys: [&str; 2],
+    start: f32,
+    extended: Option<bool>,
+) -> Result<Graph, Error> {
+    let [input, output] = keys;
     if shape.slope != Slope::Horizontal
         || matches!(shape.facing, Dir::Up | Dir::Down)
         || shape.length > 20
@@ -60,10 +83,18 @@ pub fn isolated_press_at(
     // consumes the movement, so ejection requires the next attempt.
     let mut exit = 1;
     pos = crate::lines::held_position(i32::from(segment), !forward);
-    while if forward {
-        end - pos >= speed
-    } else {
-        -pos <= speed
+    let entry = extended.map(|wide| {
+        let middle = if forward { end - 0.5 } else { 0.5 };
+        middle - if wide { speed.signum() * 0.499 } else { 0.0 }
+    });
+    if entry.is_some_and(|at| (at - pos) * speed <= 0.0) {
+        return Err(Error::InvalidGraph);
+    }
+    while match entry {
+        Some(at) if forward => pos + speed <= at,
+        Some(at) => pos + speed >= at,
+        None if forward => end - pos >= speed,
+        None => -pos <= speed,
     } {
         pos += speed;
         exit += 1;

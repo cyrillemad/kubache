@@ -1838,6 +1838,12 @@ impl belt::Surroundings for BeltSide<'_, '_> {
             stack = part;
         }
         let left = items::insert_item(self.lv, behind, face(f.facing), stack);
+        #[cfg(feature = "math-shadow")]
+        if !f.brass {
+            crate::glue::factory::shadow::chests::received(
+                self.lv, self.controller, behind, f.facing, item, left.as_ref(),
+            );
+        }
         let left = left.map_or(0, |l| l.count().min(255) as u8) + kept;
         if left != item.count {
             super::flaps::funnel(self.lv, pos, true);

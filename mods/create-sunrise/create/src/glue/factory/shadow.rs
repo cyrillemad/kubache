@@ -4,13 +4,14 @@
 use super::bridge::store::Store;
 use crate::glue::processing::recipes;
 use create_engine::{belt, press, processing::Book, sequenced, world::CreateWorld};
-use factory::{Ending, LineId, LineShape, Pos, Record, RemoveReason, Uid, math::isolated_press_at};
+use factory::{Ending, LineId, LineShape, Pos, Record, RemoveReason, Uid, math::press_path};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
 };
 
+pub(crate) mod chests;
 #[cfg(test)]
 mod tests;
 
@@ -25,13 +26,15 @@ thread_local! {
 
 pub(crate) fn reset() {
     LEVELS.with_borrow_mut(|levels| levels.clear());
+    chests::reset();
 }
 
 pub(super) fn invalidate(dim: usize, line: LineId) {
     if enabled() {
+        chests::invalidate(dim, line);
         LEVELS.with_borrow_mut(|levels| {
             if let Some(o) = levels.get_mut(&dim) {
-                o.cancel(line)
+                o.cancel(line);
             }
         });
     }
@@ -76,6 +79,7 @@ fn resolve(
 }
 
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {
+    chests::after_phase(dim, now, s, w, records);
     LEVELS.with_borrow_mut(|levels| {
         let o = levels.entry(dim).or_default();
         o.observe(dim, now, s, records, |shape, segment, key| {
@@ -111,13 +115,23 @@ impl Forecast {
         s: &Store,
         line: LineId,
         uid: Uid,
+        endpoint: Option<bool>,
         resolve: impl FnOnce(LineShape, u8, &str) -> Option<(f32, String)>,
     ) -> Option<Self> {
         let (points, end) = s.lines.observed_points(line)?;
+        let shape = s.lines.shape(line);
+        let mask = if endpoint.is_some() {
+            if !(4..=20).contains(&shape.length) {
+                return None;
+            }
+            1 | (1 << (shape.length - 1))
+        } else {
+            0
+        };
         if points.machines.count_ones() != 1
-            || points.funnels != 0
+            || points.funnels != mask
             || points.tunnels != 0
-            || matches!(end, Some(Ending::Insert | Ending::Blocked))
+            || (endpoint.is_none() && matches!(end, Some(Ending::Insert | Ending::Blocked)))
         {
             return None;
         }
@@ -130,7 +144,6 @@ impl Forecast {
         if item.is_empty() || item.progress.is_some() || item.held_externally || item.stalled {
             return None;
         }
-        let shape = s.lines.shape(line);
         let speed = s.lines.speed(line);
         // The freshly landed product must still be under the same press
         // when the bridge restores its lock after its first movement.
@@ -138,6 +151,17 @@ impl Forecast {
             return None;
         }
         let segment = points.machines.trailing_zeros() as u8;
+        if endpoint.is_some()
+            && (segment == 0
+                || segment >= shape.length - 1
+                || (if speed > 0.0 {
+                    shape.length - 1 - segment
+                } else {
+                    segment
+                }) < 2)
+        {
+            return None;
+        }
         let (rpm, output) = resolve(shape, segment, &item.item)?;
         if !rpm.is_finite() || rpm == 0.0 {
             return None;
@@ -145,9 +169,17 @@ impl Forecast {
         let rate = press::tick_speed(rpm) as u32;
         let half = (press::CYCLE / 2) as u32;
         let hit = half.div_ceil(rate);
-        let mut p = isolated_press_at(shape, speed, segment, hit, &item.item, &output, v.pos)
-            .ok()?
-            .start(now);
+        let mut p = press_path(
+            shape,
+            speed,
+            segment,
+            hit,
+            [&item.item, &output],
+            v.pos,
+            endpoint,
+        )
+        .ok()?
+        .start(now);
         p.insert(0, 1).ok()?;
         let mut completion = |i: usize| -> Option<u64> {
             while p.jobs()[i].finished == 0 {
@@ -236,7 +268,7 @@ impl Observer {
                     tag: 0,
                     ..
                 } = *r
-                    && let Some(f) = Forecast::start(now, s, line, uid, &resolve)
+                    && let Some(f) = Forecast::start(now, s, line, uid, None, &resolve)
                 {
                     self.alarms.entry(f.deadline()).or_default().push(line);
                     self.active.insert(line, f);
