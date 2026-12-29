@@ -627,6 +627,23 @@ impl Dimension {
             .collect()
     }
 
+    /// A railway crossing the map should not keep its entire route ticking.
+    /// Stations, signals and all other stateful mechanisms still qualify.
+    pub fn production_columns(&self, table: &StateTable) -> std::collections::BTreeSet<[i32; 2]> {
+        self.columns
+            .iter()
+            .filter(|(_, list)| {
+                list.iter().any(|pos| {
+                    self.states
+                        .get(pos)
+                        .and_then(|&state| table.get(state))
+                        .is_some_and(|(block, _)| block != Block::Track)
+                })
+            })
+            .map(|(&(x, z), _)| [x, z])
+            .collect()
+    }
+
     /// Takes the live belt at `controller` out of `belts`, with its items: a port hands them
     /// back into the record.
     fn remove_belt(&mut self, controller: &[i32; 3]) -> Option<Belt> {
@@ -15595,6 +15612,22 @@ pub(crate) mod tests {
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, [0, 1, 0]), Some(64.0));
         assert_eq!(w.column_settings(0, 0, 0), [([0, 0, 0], 64)]);
+    }
+
+    #[test]
+    fn production_ignores_plain_track_until_a_mechanism_appears() {
+        let names = ["create:track", "create:shaft"];
+        let table = StateTable::new(2, names.into_iter().map(|n| (n, std::iter::empty())));
+        let mut w = CreateWorld::new(table);
+        let shaft = [-1, 65, 16];
+        w.block_changed(0, [-1, 64, 16], 0, 2);
+        let cols = |w: &CreateWorld| w.dims[0].production_columns(&w.table);
+        assert!(w.dims[0].machine_columns().contains(&[-1, 1]));
+        assert!(cols(&w).is_empty());
+        w.block_changed(0, shaft, 0, 3);
+        assert!(cols(&w).contains(&[-1, 1]));
+        w.block_changed(0, shaft, 3, 0);
+        assert!(cols(&w).is_empty());
     }
 
     #[test]

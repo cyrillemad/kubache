@@ -46,6 +46,7 @@ const FILE: &str = "chunkload.cfg";
 const MAX_FILE: u64 = 16 * 1024;
 /// The world's folder of Create's data, and the selection's file in it.
 const WORLD_DIR: &str = "create";
+const SEED_FILE: &str = "always-active.txt";
 const SELECTION_FILE: &str = "chunkload.txt";
 /// A selection file longer than this is not read.
 const MAX_SELECTION_FILE: u64 = 4 * 1024 * 1024;
@@ -69,6 +70,7 @@ static SNAPSHOT: RwLock<Option<(Config, Selection)>> = RwLock::new(None);
 struct LevelState {
     /// What this level holds was read from the game at its first tick.
     synced: bool,
+    seeded: bool,
     admin_held: BTreeSet<[i32; 2]>,
     machines: Keeper,
     /// This level's ticks since the world opened.
@@ -89,6 +91,7 @@ struct Show {
 struct State {
     config: Config,
     selection: Selection,
+    seeds: Selection,
     world_dir: Option<PathBuf>,
     levels: Vec<LevelState>,
     shows: Vec<Show>,
@@ -208,7 +211,11 @@ fn write_config(instance: &Path, config: Config) -> std::io::Result<()> {
 
 /// The selection kept in `world`, with a line per problem.
 fn read_selection(world: &Path) -> (Selection, Vec<String>) {
-    let path = world.join(WORLD_DIR).join(SELECTION_FILE);
+    read_list(world, SELECTION_FILE)
+}
+
+fn read_list(world: &Path, file_name: &str) -> (Selection, Vec<String>) {
+    let path = world.join(WORLD_DIR).join(file_name);
     let text = (|| -> std::io::Result<Option<String>> {
         let file = match std::fs::File::open(&path) {
             Ok(f) => f,
@@ -228,15 +235,13 @@ fn read_selection(world: &Path) -> (Selection, Vec<String>) {
             let (sel, bad) = Selection::parse(&text);
             let lines = bad
                 .iter()
-                .map(|b| format!("{SELECTION_FILE} line {}: {} (skipped)", b.line, b.why))
+                .map(|b| format!("{file_name} line {}: {} (skipped)", b.line, b.why))
                 .collect();
             (sel, lines)
         }
         Err(e) => (
             Selection::default(),
-            vec![format!(
-                "{SELECTION_FILE} not read ({e}): nothing is selected"
-            )],
+            vec![format!("{file_name} not read ({e}): nothing is selected")],
         ),
     }
 }
@@ -292,10 +297,19 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
             l.machines.held = m;
         });
     }
-    let machine_columns = if sweep {
-        with_world(|w| w.dims.get(dim).map(|d| d.machine_columns()))
-            .flatten()
-            .unwrap_or_default()
+    let mut machine_columns = if sweep {
+        let production = with_state(|s| s.config.mode == Mode::AlwaysActive).unwrap_or(false);
+        with_world(|w| {
+            w.dims.get(dim).map(|d| {
+                if production {
+                    d.production_columns(&w.table)
+                } else {
+                    d.machine_columns()
+                }
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
     } else {
         BTreeSet::new()
     };
@@ -325,13 +339,21 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
                 admin_plan = rules::admin_plan(&want, &mut l.admin_held);
             }
         }
-        let room = config.max_chunks.saturating_sub(s.held_total());
+        if sweep && config.mode == Mode::AlwaysActive && !s.level(dim).seeded {
+            machine_columns.extend(
+                s.seeds
+                    .in_dim(dimension)
+                    .filter(|c| c.iter().all(|v| (-1875000..1875000).contains(v))),
+            );
+            s.level(dim).seeded = true;
+        }
+        let room = config.machine_room(s.held_total(), machine_columns.len());
         let l = s.level(dim);
-        if !matches!(config.mode, Mode::Create | Mode::Active) {
+        if !config.mode.holds_machines() {
             machine_plan.release = l.machines.drain();
             l.waiting = 0;
             l.work.clear();
-        } else if sweep && config.mode == Mode::Create {
+        } else if sweep && matches!(config.mode, Mode::Create | Mode::AlwaysActive) {
             machine_plan = l.machines.sweep(&machine_columns, loaded, room);
             l.waiting = machine_plan.waiting;
         } else if sweep {
@@ -343,7 +365,7 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
             l.waiting = machine_plan.waiting;
         }
         // Over the cap (it was lowered): let go of this level's last machine chunks.
-        let over = s.held_total().saturating_sub(config.max_chunks);
+        let over = config.excess(s.held_total());
         if over > 0 {
             let l = s.level(dim);
             let extra: Vec<[i32; 2]> = l.machines.held.iter().rev().take(over).copied().collect();
@@ -379,7 +401,7 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
 /// Mode `create`: the held and waiting chunks to the log when they changed.
 fn report() {
     let line = with_state(|s| {
-        if !matches!(s.config.mode, Mode::Create | Mode::Active) {
+        if !s.config.mode.holds_machines() {
             return None;
         }
         let now = (s.held_total(), s.waiting_total());
@@ -388,7 +410,9 @@ fn report() {
         }
         s.reported = now;
         let factories: usize = s.levels.iter().map(|l| l.machines.factories).sum();
-        Some(if s.config.mode == Mode::Active {
+        Some(if s.config.mode == Mode::AlwaysActive {
+            format!("chunkload holds {} machine chunks (uncapped)", now.0)
+        } else if s.config.mode == Mode::Active {
             format!(
                 "chunkload holds {} of max {} chunks of {factories} working factories, {} wait",
                 now.0, s.config.max_chunks, now.1
@@ -439,7 +463,7 @@ fn validate_admin(host: &mut dyn ServerHost, level: LevelRef, tickets: &mut dyn 
 fn validate_machines(_: &mut dyn ServerHost, _: LevelRef, tickets: &mut dyn TicketValidation) {
     let on = matches!(
         SNAPSHOT.read().ok().as_deref(),
-        Some(Some((config, _))) if matches!(config.mode, Mode::Create | Mode::Active)
+        Some(Some((config, _))) if config.mode.holds_machines()
     );
     keep_only(tickets, |_| on);
 }
@@ -481,12 +505,20 @@ impl Subsystem for ChunkLoad {
             note!("{p}");
         }
         note!(
-            "chunkload mode {}, max {} chunks, {} selected",
+            "chunkload mode {}, configured max {} (ignored in always-active), {} selected",
             config.mode.name(),
             config.max_chunks,
             selection.len()
         );
+        let (seeds, problems) = world_dir
+            .as_deref()
+            .map(|world| read_list(world, SEED_FILE))
+            .unwrap_or_default();
+        for p in &problems {
+            note!("{p}");
+        }
         let state = State {
+            seeds,
             config,
             selection,
             world_dir,
@@ -518,7 +550,8 @@ impl Subsystem for ChunkLoad {
         }) else {
             return;
         };
-        let sweep = ticks % SWEEP_EVERY == 0;
+        let sweep = ticks % SWEEP_EVERY == 0
+            || (first && with_state(|s| s.config.mode == Mode::AlwaysActive).unwrap_or(false));
         if first || sweep {
             let dimension = lv.dimension.to_owned();
             reconcile(&mut *lv.host, lv.level, &dimension, dim, sweep);
@@ -574,7 +607,10 @@ impl Subsystem for ChunkLoad {
                 ("info", _) => info(),
                 ("mode", _) => match cmd.argument("mode") {
                     Some(CommandArgumentValue::String(m)) => set_mode(host, m),
-                    _ => vec!["usage: create_chunkload mode <standard|admin|create|active>".into()],
+                    _ => vec![
+                        "usage: create_chunkload mode <standard|admin|create|active|always-active>"
+                            .into(),
+                    ],
                 },
                 ("reload", _) => reload(host),
                 ("add" | "remove", Some(dimension)) => match area {
@@ -598,12 +634,12 @@ impl Subsystem for ChunkLoad {
 
 fn info() -> Vec<String> {
     with_state(|s| {
-        let mut lines = vec![format!(
+        let mut lines = if s.config.mode==Mode::AlwaysActive {vec![format!("Chunk loading: mode always-active, holding {} chunks (uncapped), {} startup entries",s.held_total(),s.seeds.len())]}else{vec![format!(
             "Chunk loading: mode {}, holding {} of max {} chunks",
             s.config.mode.name(),
             s.held_total(),
             s.config.max_chunks
-        )];
+        )]};
         for (dim, l) in s.levels.iter().enumerate() {
             let held = l.admin_held.len() + l.machines.held.len();
             if held > 0 || l.waiting > 0 {
@@ -618,7 +654,7 @@ fn info() -> Vec<String> {
                 s.config.idle_minutes
             ));
         }
-        if matches!(s.config.mode, Mode::Create | Mode::Active) && s.waiting_total() > 0 {
+        if s.config.mode.holds_machines() && s.waiting_total() > 0 {
             lines.push(format!(
                 "  {} machine chunks are over the cap (max_chunks in {FILE})",
                 s.waiting_total()
@@ -632,9 +668,14 @@ fn info() -> Vec<String> {
 
 fn set_mode(host: &mut dyn ServerHost, name: &str) -> Vec<String> {
     let Some(mode) = Mode::parse(name) else {
-        return vec!["Modes: standard, admin, create, active".into()];
+        return vec!["Modes: standard, admin, create, active, always-active".into()];
     };
     let Some(config) = with_state(|s| {
+        if mode != s.config.mode {
+            for l in &mut s.levels {
+                l.seeded = false;
+            }
+        }
         s.config.mode = mode;
         s.reported = (usize::MAX, usize::MAX);
         s.publish();
@@ -656,12 +697,22 @@ fn set_mode(host: &mut dyn ServerHost, name: &str) -> Vec<String> {
 fn reload(host: &mut dyn ServerHost) -> Vec<String> {
     let (config, _, mut lines) = read_config(&host.instance_dir());
     with_state(|s| {
+        if config.mode == Mode::AlwaysActive {
+            if let Some(world) = &s.world_dir {
+                let (seeds, problems) = read_list(world, SEED_FILE);
+                s.seeds = seeds;
+                lines.extend(problems);
+            }
+        }
+        for l in &mut s.levels {
+            l.seeded = false;
+        }
         s.config = config;
         s.publish();
     });
     reconcile_all(host);
     lines.push(format!(
-        "{FILE} read: mode {}, max {} chunks",
+        "{FILE} read: mode {}, configured max {} (ignored in always-active)",
         config.mode.name(),
         config.max_chunks
     ));
