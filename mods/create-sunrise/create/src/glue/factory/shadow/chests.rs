@@ -1,5 +1,6 @@
 //! Read-only taps at the two successful handoffs. Combine the chest receipts
 //! with the journal only after the belt releases its mutable store borrow.
+mod run;
 use super::{Forecast, Stage, Store};
 use crate::glue::{
     logistics::{funnel_at, items},
@@ -14,6 +15,7 @@ use create_engine::{
     world::CreateWorld,
 };
 use factory::{LineId, LineShape, Pos, Record, RemoveReason, Uid};
+use run::{Event, Run, Stats};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, VecDeque},
@@ -30,6 +32,7 @@ struct Feed {
     route: Route,
     key: String,
     empty: bool,
+    stock: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +76,7 @@ fn enabled() -> bool {
     crate::glue::factory::enabled() && super::enabled()
 }
 
-fn route(lv: &ServerLevel<'_>, c: Pos, pos: Pos, index: i32) -> Option<Route> {
+fn route(lv: &ServerLevel<'_>, c: Pos, pos: Pos, index: i32) -> Option<(Route, Dir)> {
     let f = funnel_at(lv, pos)?;
     if f.brass || f.powered || f.belt.is_none() {
         return None;
@@ -108,11 +111,14 @@ fn route(lv: &ServerLevel<'_>, c: Pos, pos: Pos, index: i32) -> Option<Route> {
     {
         return None;
     }
-    Some(Route {
-        source,
-        target,
-        extended: out.belt == Some(BeltShape::Extended),
-    })
+    Some((
+        Route {
+            source,
+            target,
+            extended: out.belt == Some(BeltShape::Extended),
+        },
+        out.facing,
+    ))
 }
 
 /// Called only after the original extraction and the belt insertion both succeeded.
@@ -127,7 +133,7 @@ pub(crate) fn fed(
     if !enabled() || item.count != 1 || item.progress.is_some() {
         return;
     }
-    let Some(route) = route(lv, c, pos, index) else {
+    let Some((route, out)) = route(lv, c, pos, index) else {
         return;
     };
     let Some(h) = items::items_at(lv, route.source, Some(side)) else {
@@ -137,6 +143,16 @@ pub(crate) fn fed(
     if size != 27 {
         return;
     }
+    let active = CHAINS.with_borrow(|levels| {
+        levels
+            .get(&lv.dim)
+            .is_some_and(|level| level.sites.contains_key(&c))
+    });
+    let stock = if active {
+        None
+    } else {
+        run::stock(lv, route, out, &h, &item.item)
+    };
     let empty = (0..size).all(|i| h.amount(&mut *lv.host, i) == 0);
     EVENTS.with_borrow_mut(|e| {
         e.entry(lv.dim).or_default().feeds.insert(
@@ -145,6 +161,7 @@ pub(crate) fn fed(
                 route,
                 key: item.item.clone(),
                 empty,
+                stock,
             },
         );
     });
@@ -247,10 +264,12 @@ struct Chain {
     flight: u64,
     queue: VecDeque<Unit>,
     blocked: bool,
+    run: Option<Run>,
 }
 
 #[derive(Default)]
 struct Chains {
+    batches: Stats,
     sites: HashMap<Pos, Chain>,
     controllers: HashMap<LineId, Pos>,
     deadlines: BTreeMap<u64, Vec<LineId>>,
@@ -273,7 +292,8 @@ impl Chains {
 
     fn cancel(&mut self, line: LineId) {
         self.drained.remove(&line);
-        if let Some(chain) = self.remove(line) {
+        if let Some(mut chain) = self.remove(line) {
+            self.batches.cancel(&mut chain.run);
             let count = chain.queue.len() as u64;
             self.cancelled += count;
             crate::glue::probe::count("factory.chest_cancelled", count);
@@ -320,6 +340,22 @@ impl Chains {
             if exit < release {
                 return;
             }
+            let run = feed.stock.and_then(|stock| {
+                self.batches.start(
+                    s,
+                    line,
+                    factory::math::Stroke {
+                        feed: now,
+                        capture: first,
+                        release,
+                        exit,
+                    },
+                    stock,
+                )
+            });
+            if let Some(r) = &run {
+                self.deadlines.entry(r.attempt()).or_default().push(line);
+            }
             self.controllers.insert(line, c);
             slot.insert(Chain {
                 route: feed.route,
@@ -332,12 +368,19 @@ impl Chains {
                 flight: exit - release,
                 queue: VecDeque::new(),
                 blocked: false,
+                run,
             });
         }
         let chain = self.sites.get_mut(&c).unwrap();
         if chain.route != feed.route || chain.input != feed.key || chain.line != line {
             self.cancel(line);
             return;
+        }
+        if let Some(t) =
+            self.batches
+                .observe(&mut chain.run, now, Event::Feed { empty: feed.empty })
+        {
+            self.deadlines.entry(t).or_default().push(line);
         }
         let due = chain.queue.is_empty().then_some(now + chain.first);
         chain.queue.push_back(Unit {
@@ -487,6 +530,12 @@ impl Chains {
                         self.fail(line, now, "missing chest transfer");
                         continue;
                     }
+                    if let Some(t) =
+                        self.batches
+                            .observe(&mut chain.run, now, Event::Attempt { full: false })
+                    {
+                        self.deadlines.entry(t).or_default().push(line);
+                    }
                     if chain.blocked {
                         self.resumed += 1;
                         crate::glue::probe::count("factory.chest_resumed", 1);
@@ -545,6 +594,8 @@ impl Chains {
             }
             u.due = None;
             if !chain.blocked {
+                self.batches
+                    .observe(&mut chain.run, now, Event::Attempt { full: true });
                 chain.blocked = true;
                 self.full += 1;
                 crate::glue::probe::count("factory.chest_full", 1);
@@ -554,12 +605,17 @@ impl Chains {
             && t <= now
         {
             for line in self.deadlines.remove(&t).unwrap_or_default() {
-                if self
+                let Some(chain) = self
                     .controllers
                     .get(&line)
-                    .and_then(|c| self.sites.get(c))
-                    .is_some_and(|chain| chain.queue.iter().any(|u| u.due == Some(t)))
-                {
+                    .and_then(|c| self.sites.get_mut(c))
+                else {
+                    continue;
+                };
+                if chain.run.as_ref().is_some_and(|r| r.missed(t)) {
+                    self.batches.cancel(&mut chain.run);
+                }
+                if chain.queue.iter().any(|u| u.due == Some(t)) {
                     self.fail(line, now, "missing event");
                 }
             }

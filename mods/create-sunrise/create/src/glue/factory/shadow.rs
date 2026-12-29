@@ -68,14 +68,17 @@ fn resolve(
         return None;
     }
     let rpm = w.speed(dim, at)?;
+    Some((rpm, product(key)?))
+}
+
+fn product(key: &str) -> Option<String> {
     let input = create_engine::arm::item_id(key);
-    let output = recipes::with(|r| {
+    recipes::with(|r| {
         if sequenced::step_for(&r.sequenced, input, None, "create:pressing").is_some() {
             return None;
         }
         result(&r.pressing, input)
-    })??;
-    Some((rpm, output))
+    })?
 }
 
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {

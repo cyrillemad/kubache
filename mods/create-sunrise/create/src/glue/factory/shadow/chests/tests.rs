@@ -101,7 +101,18 @@ impl OldWorld for Rig {
     }
 }
 
-fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Resume,
+    MissingReceipt,
+    FiveSlots,
+    Restock,
+    LateFeed,
+}
+
+fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
+    let omit = scenario == Scenario::MissingReceipt;
+    let five = scenario == Scenario::FiveSlots;
     let forward = speed > 0.0;
     let moving = if forward { Dir::South } else { Dir::North };
     let route = Route {
@@ -113,7 +124,7 @@ fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
         moving,
         route,
         press: press::Press::default(),
-        space: 0,
+        space: if five { 5 } else { u8::from(omit) },
         sheets: 0,
         receipt: None,
     };
@@ -130,21 +141,34 @@ fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
     );
     s.set_speed(C, speed);
     let mut observer = Chains::default();
-    let mut supply = if omit { 1 } else { 3 };
+    let mut supply = if omit {
+        1
+    } else if five {
+        12
+    } else {
+        3
+    };
     let mut total = supply;
     let mut next = 1;
     let segment = if forward { 0 } else { 4 };
     for now in 1..=1400 {
         let mut events = Events::default();
+        if now == 5 && scenario == Scenario::Restock {
+            supply += 1;
+            total += 1;
+        }
         if now == 180 {
             rig.space = 1;
         }
         if now == 280 {
             rig.space = 32;
         }
-        if now == 600 && !omit {
+        if now == 600 && scenario == Scenario::Resume {
             supply = 4;
             total += supply;
+        }
+        if now == 10 && scenario == Scenario::LateFeed {
+            next = 11;
         }
         if now >= next && supply > 0 && s.can_insert_at_from_side(C, segment, moving, moving) {
             let mut item = Item::new("iron", 1, 0, false);
@@ -159,12 +183,24 @@ fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
                     route,
                     key: "iron".into(),
                     empty: supply == 0,
+                    stock: Some((supply + 1, rig.space.into())),
                 },
             );
             next = now + 9;
         }
         rig.press.tick(96.0);
         s.tick(&mut rig);
+        if five && now < 180 {
+            let expected = match now {
+                43 | 68 | 93 | 118 | 143 => Some(Transfer::Delivered),
+                168..=179 => Some(Transfer::Full),
+                _ => None,
+            };
+            assert!(
+                rig.receipt.as_ref().map(|r| r.outcome) == expected,
+                "tick {now}"
+            );
+        }
         if let Some(r) = rig.receipt.take()
             && !(omit && r.outcome == Transfer::Delivered)
         {
@@ -174,6 +210,9 @@ fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
         observer.observe(now, &s, &records, &mut events, |_, _, _| {
             Some((96.0, "sheet".into()))
         });
+        if now == 10 && scenario == Scenario::LateFeed {
+            assert_eq!(observer.batches.changed, 1);
+        }
         let inventory = s.export(C).unwrap().to_save();
         assert!(inventory.items.iter().all(|i| i.count == 1));
         assert_eq!(
@@ -196,8 +235,12 @@ fn simulate(speed: f32, extended: bool, omit: bool) -> Chains {
 fn overlapping_inputs_full_chest_partial_drain_and_refill() {
     for speed in [0.2, -0.2, 0.125, -0.125] {
         for wide in [false, true] {
-            let o = simulate(speed, wide, false);
+            let o = simulate(speed, wide, Scenario::Resume);
             assert_eq!((o.fed, o.delivered, o.exhausted, o.cancelled), (7, 7, 2, 0));
+            assert_eq!(
+                (o.batches.started, o.batches.verified, o.batches.changed),
+                (2, 2, 0)
+            );
             assert_eq!((o.full, o.resumed, o.refills), (2, 2, 1));
         }
     }
@@ -205,6 +248,37 @@ fn overlapping_inputs_full_chest_partial_drain_and_refill() {
 
 #[test]
 fn removal_without_chest_receipt_never_counts_as_delivery() {
-    let o = simulate(0.2, false, true);
+    let o = simulate(0.2, false, Scenario::MissingReceipt);
     assert_eq!((o.fed, o.delivered, o.mismatch), (1, 0, 1));
+    assert_eq!((o.batches.verified, o.batches.changed), (0, 1));
+}
+
+#[test]
+fn first_refusal_ends_forecast_but_preserves_the_queue() {
+    let o = simulate(0.2, false, Scenario::FiveSlots);
+    assert_eq!(
+        (o.batches.started, o.batches.verified, o.batches.changed),
+        (1, 1, 0)
+    );
+    assert_eq!((o.delivered, o.full, o.resumed), (12, 2, 2));
+}
+
+#[test]
+fn missed_feed_is_detected_before_the_next_receipt() {
+    let o = simulate(0.2, false, Scenario::LateFeed);
+    assert_eq!(
+        (o.batches.started, o.batches.verified, o.batches.changed),
+        (1, 0, 1)
+    );
+    assert_eq!((o.delivered, o.mismatch, o.cancelled), (3, 0, 0));
+}
+
+#[test]
+fn restock_invalidates_only_the_batch() {
+    let o = simulate(0.2, false, Scenario::Restock);
+    assert_eq!(
+        (o.batches.started, o.batches.verified, o.batches.changed),
+        (1, 0, 1)
+    );
+    assert_eq!((o.delivered, o.mismatch, o.cancelled), (4, 0, 0));
 }
