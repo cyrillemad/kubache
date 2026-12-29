@@ -10,6 +10,7 @@ use create_engine::{
 };
 use factory::{Points, Pos};
 
+#[derive(Clone)]
 pub(super) struct ResultLine {
     pub belt: Inventory,
     pub press: Press,

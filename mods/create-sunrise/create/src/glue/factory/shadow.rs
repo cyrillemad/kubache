@@ -11,6 +11,8 @@ use std::{
     sync::OnceLock,
 };
 
+#[cfg(test)]
+mod air_tests;
 pub(crate) mod chests;
 #[cfg(test)]
 mod tests;

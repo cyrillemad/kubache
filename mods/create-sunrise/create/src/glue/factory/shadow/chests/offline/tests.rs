@@ -5,6 +5,17 @@ use crate::{
 };
 use factory::{Dir as Facing, Slope};
 
+#[test]
+fn projected_exchange_spans_debited_and_credited_columns() {
+    let mut t = sample();
+    t.route.target = [0, 9, 16];
+    let r = t.project(600).unwrap();
+    assert!(r.taken > 0 && r.given > 0);
+    let b = t.preview_exchange(600, &r).unwrap().encode().unwrap();
+    let x = factory::math::exchange::Exchange::decode(&b, "preview").unwrap();
+    assert_eq!(x.columns().collect::<Vec<_>>(), [[0, -1], [0, 0], [0, 1]]);
+}
+
 fn sample() -> Ticket {
     let c = [0, 8, 0];
     let mut item = belt::Item::new("iron", 1, 0, false);

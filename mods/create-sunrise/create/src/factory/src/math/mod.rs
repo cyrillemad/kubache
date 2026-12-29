@@ -2,11 +2,13 @@
 //! one item key. Operation order is the arbitration order for shared resources.
 //! Times are server ticks. Observations are at the end of a tick.
 //! The caller owns the graph exclusively and stops at each external event.
+pub mod air;
 mod batch;
 pub use batch::{Batch, Stroke};
 mod checkpoint;
 mod cycles;
 mod detached;
+pub mod exchange;
 pub use detached::Detached;
 mod press;
 pub use press::{isolated_press, isolated_press_at, press_path};

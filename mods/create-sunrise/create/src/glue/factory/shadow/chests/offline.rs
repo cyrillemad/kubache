@@ -2,6 +2,8 @@
 //! while parked. Revalidate once, after entity loads and before machine turns.
 pub(in crate::glue::factory) mod checkpoint;
 mod commit;
+mod drive;
+mod exchange;
 mod parking;
 mod simulate;
 #[cfg(test)]
@@ -117,6 +119,16 @@ impl Ticket {
         {
             return None;
         }
+        let full = r.batch.full_at();
+        if let Some(end) = full.or_else(|| r.batch.drained_at()) {
+            drive::observe(
+                w,
+                dim,
+                [c, press_pos],
+                end.saturating_sub(at),
+                full.is_some(),
+            );
+        }
         Some(Self {
             at: game_tick,
             shape,
@@ -227,6 +239,14 @@ impl Ticket {
         // The host can roll back a transaction, but independent column
         // saves cannot be rolled back together after a crash.
         let local = self.local_writes(result.taken, result.given);
+        if !local {
+            if let Some(bytes) = self
+                .preview_exchange(now, &result)
+                .and_then(|x| x.encode().ok())
+            {
+                crate::glue::probe::count("factory.offline_wal_bytes", bytes.len() as u64);
+            }
+        }
         if apply && !local {
             crate::glue::probe::count("factory.offline_cross_column_preview", 1);
         }
