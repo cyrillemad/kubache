@@ -423,8 +423,8 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
     if !pending.is_empty() {
         crate::glue::factory::ensure_port(lv);
     }
-    for ticket in pending {
-        if ticket.try_resume(lv, apply).is_none() {
+    for (ticket, frozen) in pending {
+        if ticket.try_resume(lv, apply && frozen).is_none() {
             crate::glue::probe::count("factory.offline_rejected", 1);
         }
     }

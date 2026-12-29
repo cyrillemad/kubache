@@ -86,6 +86,9 @@ impl Ticket {
         game_tick: u64,
         r: &ResultLine,
     ) -> Option<()> {
+        if !self.local_writes(r.taken, r.given) {
+            return None;
+        }
         let dim = lv.dim;
         let target = items::items_at(
             lv,

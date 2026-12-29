@@ -27,6 +27,8 @@ impl Ticket {
 
 struct Entry {
     ticket: Ticket,
+    // If the controller could have ticked during the gap, never publish.
+    frozen: bool,
     // None means live since an earlier partial return.
     missing: Option<BTreeSet<Chunk>>,
 }
@@ -56,6 +58,7 @@ impl Owners {
             c,
             Entry {
                 ticket: t,
+                frozen: missing == Some(column(c)),
                 missing: missing.map(|k| BTreeSet::from([k])),
             },
         );
@@ -92,7 +95,11 @@ impl Owners {
     pub(super) fn unload(&mut self, k: Chunk, sites: Vec<Ticket>) {
         for c in self.index.get(&k).cloned().unwrap_or_default() {
             self.ready.remove(&c);
-            if let Some(m) = &mut self.entries.get_mut(&c).unwrap().missing {
+            let entry = self.entries.get_mut(&c).unwrap();
+            if let Some(m) = &mut entry.missing {
+                if m.is_empty() && k != column(c) {
+                    entry.frozen = false;
+                }
                 m.insert(k);
             } else {
                 self.remove(c);
@@ -107,19 +114,26 @@ impl Owners {
 
     pub(super) fn loaded(&mut self, k: Chunk) {
         for &c in self.index.get(&k).into_iter().flatten() {
-            if let Some(m) = &mut self.entries.get_mut(&c).unwrap().missing
+            let e = self.entries.get_mut(&c).unwrap();
+            if let Some(m) = &mut e.missing
                 && m.remove(&k)
-                && m.is_empty()
             {
-                self.ready.insert(c);
+                if m.is_empty() {
+                    self.ready.insert(c);
+                } else if k == column(c) {
+                    e.frozen = false;
+                }
             }
         }
     }
 
-    pub(super) fn take(&mut self) -> Vec<Ticket> {
+    pub(super) fn take(&mut self) -> Vec<(Ticket, bool)> {
         std::mem::take(&mut self.ready)
             .into_iter()
-            .map(|c| self.remove(c))
+            .map(|c| {
+                let frozen = self.entries[&c].frozen;
+                (self.remove(c), frozen)
+            })
             .collect()
     }
 }

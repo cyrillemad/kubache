@@ -184,7 +184,8 @@ fn chest_refusal_and_stale_belt_abort_all_writes() {
         assert_eq!((r.taken, r.given), (65, 66));
         let c = t.shape.controller;
         let mut w = bridge::parity::long_belt_world(5, 96);
-        t.press_pos = [-1, 8, 0];
+        t.press_pos = c;
+        t.route.source = [1, 9, 0];
         t.rpm = w.speed(0, t.press_pos).unwrap();
         t.speed = belt::direction_aware_speed(w.speed(0, c).unwrap(), Dir::South);
         w.install_belt_items(0, bridge::new_port(0));
@@ -321,7 +322,7 @@ fn repeated_restart_from_the_column_preserves_partial_strokes() {
         t = STATE.with_borrow_mut(|s| {
             let mut work = s.owners.get_mut(&3).unwrap().take();
             assert_eq!(work.len(), 1);
-            work.pop().unwrap()
+            work.pop().unwrap().0
         });
         assert!(t.project(tick - 1).is_none());
         assert_eq!(t.at, tick);
@@ -404,18 +405,12 @@ fn second_checkpoint_requires_the_live_belt_to_match() {
 #[test]
 fn three_columns_one_owner_all_load_orders() {
     let mut t = sample();
-    t.shape.controller = [0, 8, 15];
+    t.shape.controller = [0, 8, 14];
     t.shape.length = 20;
-    t.route.source = [0, 9, 14];
-    t.route.target = [0, 9, 35];
-    t.inlet_pos = [0, 9, 15];
-    t.press_pos = [0, 10, 17];
-    // Move the entire line one block so it spans three columns.
-    t.shape.controller[2] = 14;
-    t.route.source[2] = 13;
-    t.route.target[2] = 34;
-    t.inlet_pos[2] = 14;
-    t.press_pos[2] = 16;
+    t.route.source = [0, 9, 13];
+    t.route.target = [0, 9, 34];
+    t.inlet_pos = [0, 9, 14];
+    t.press_pos = [0, 10, 16];
     let [a, b, c] = [[0, 0], [0, 1], [0, 2]];
     let orders = [
         [a, b, c],
@@ -468,4 +463,55 @@ fn negative_column_and_shared_storage_are_not_independent() {
     assert!(!t.local_writes(0, 1));
     t.press_pos = [0, 10, 16];
     assert!(!t.local_writes(0, 0));
+}
+
+#[test]
+fn only_a_continuously_absent_controller_can_publish() {
+    let mut t = sample();
+    t.route.source = [0, 9, 1];
+    t.route.target = [0, 9, 16];
+    let home = [0, 0];
+    let far = [0, 1];
+    for (first, last, allowed) in [
+        (home, home, true),
+        (far, home, false),
+        (home, far, false),
+        (far, far, false),
+    ] {
+        let other = |k| if k == home { far } else { home };
+        let mut owners = parking::Owners::default();
+        owners.unload(first, vec![t.clone()]);
+        owners.unload(other(first), vec![]);
+        owners.loaded(other(last));
+        assert!(owners.take().is_empty());
+        owners.loaded(last);
+        let (ticket, frozen) = owners.take().pop().unwrap();
+        assert_eq!(frozen, allowed);
+        let partial = ticket.project(19).unwrap();
+        assert!(ticket.local_writes(partial.taken, partial.given));
+        let delivered = ticket.project(43).unwrap();
+        assert!(!ticket.local_writes(delivered.taken, delivered.given));
+    }
+}
+
+#[test]
+fn detached_end_keeps_inventory_only_at_controller() {
+    let mut w = bridge::parity::long_belt_world(20, 96);
+    let c = [0, 8, 0];
+    w.install_belt_items(0, bridge::new_port(0));
+    let inv = sample().belt;
+    w.read_belt_items(0, c, inv.clone());
+    w.column_unloaded(0, 0, 1);
+    assert!(!w.dims[0].belts.contains_key(&c));
+    assert!(w.column_belts(0, 0, 1).is_empty());
+    assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&inv));
+    w.column_loaded(0, 0, 1);
+    for z in 16..20 {
+        w.block_loaded(0, [0, 8, z], if z == 19 { 13 } else { 12 });
+    }
+    bridge::parity::transport_walk(&mut w);
+    assert_eq!(w.dims[0].belts[&c].chain.len(), 20);
+    assert!(w.column_belts(0, 0, 1).is_empty());
+    assert!(w.column_belts(0, 0, 0)[0].1.saved_eq(&inv));
+    bridge::forget_all();
 }
