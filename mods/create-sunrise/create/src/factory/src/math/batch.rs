@@ -148,6 +148,17 @@ impl Batch {
     pub fn output(&self) -> u64 {
         self.supply.min(self.space)
     }
+    /// Includes the admission that started the batch. Past saturation
+    /// only the last startup appointment and the period matter.
+    pub fn fed_by(&self, tick: u64) -> u64 {
+        let t = tick.min(self.end);
+        let last = *self.startup.last().unwrap();
+        if t < last {
+            return self.startup.partition_point(|&at| at <= t) as u64;
+        }
+        self.supply.min((self.startup.len() as u64).saturating_add((t - last) / self.period))
+    }
+
     pub fn delivered_by(&self, tick: u64) -> u64 {
         if tick < self.stroke.exit {
             return 0;

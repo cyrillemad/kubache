@@ -11,6 +11,7 @@ use std::collections::HashSet;
 pub(in crate::glue::factory::shadow::chests) enum Drive {
     Water,
     Wind,
+    Motor,
     Diesel(Option<u64>),
 }
 
@@ -108,6 +109,9 @@ pub(in crate::glue::factory::shadow::chests) fn trace(
         return None;
     }
     if let Some(m) = d.windmills.get(&p) {
+        if m.stalled || !matches!(m.kind, create_engine::world::BearingKind::Windmill) {
+            return None;
+        }
         return (contraption::windmill_speed(m.sails, m.clockwise) == rpm).then_some(Drive::Wind);
     }
     if let Some(e) = d.diesel.engines.get(&p) {
@@ -123,6 +127,7 @@ pub(in crate::glue::factory::shadow::chests) fn trace(
         return Some(Drive::Diesel(depletion(e.clone(), until)));
     }
     let size = match w.table.get(w.state_at(dim, p)?)?.0 {
+        Block::CreativeMotor => return Some(Drive::Motor),
         Block::WaterWheel => 1,
         Block::LargeWaterWheel => 2,
         _ => return None,
@@ -145,6 +150,7 @@ pub(super) fn observe(w: &CreateWorld, dim: usize, parts: [Pos; 2], until: u64, 
         let key = match trace(w, dim, p, until) {
             Some(Drive::Water) => "factory.drive_water",
             Some(Drive::Wind) => "factory.drive_wind",
+            Some(Drive::Motor) => "factory.drive_motor",
             Some(Drive::Diesel(t)) => {
                 first = first.into_iter().chain(t).min();
                 "factory.drive_diesel"

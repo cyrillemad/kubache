@@ -127,7 +127,13 @@ fn build_graph_from_live_belt_points_and_remove_on_cancel() {
         sheets: 0,
         receipt: None,
     };
-    w.dims[0].presses.insert([0, 10, 2], rig.press);
+    use crate::glue::factory::bridge::parity;
+    w.apply_block_change(0, [0, 10, 2], 0, 14, false);
+    w.apply_block_change(0, [-1, 10, 2], 0, 10, false);
+    parity::set_motor(&mut w, [-1, 10, 2], 96);
+    parity::transport_walk(&mut w);
+    w.tick(0, &mut Vec::new());
+    assert_eq!(w.speed(0, [0, 10, 2]), Some(96.0));
     let mut s = Store::default();
     s.attach(c, Inventory::from_saved(Vec::new(), true));
     s.set_shape(
@@ -161,9 +167,17 @@ fn build_graph_from_live_belt_points_and_remove_on_cancel() {
     });
     let line = chains.sites[&c].line;
     chains.graph.request(c);
-    chains.graph.update(&w, 0, &s, &chains.sites);
+    chains
+        .graph
+        .update(&w, 0, &s, &chains.sites, 1, &events.samples);
     assert!(chains.graph.contains_route(c, route.source, route.target));
+    assert_eq!(
+        chains.graph.deadline(c),
+        chains.sites[&c].run.as_ref().unwrap().batch.empty_at()
+    );
+    assert!(chains.graph.deadline(c).is_some());
     chains.cancel(line);
+    assert!(chains.graph.deadline(c).is_none());
     assert!(!chains.graph.contains_route(c, route.source, route.target));
 }
 
@@ -199,6 +213,7 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
     s.set_speed(C, speed);
     let mut observer = Chains::default();
     let mut replay = None;
+    let mut prefix = std::collections::BTreeMap::new();
     let mut supply = if omit {
         1
     } else if five {
@@ -274,12 +289,43 @@ fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {
         let inventory = s.export(C).unwrap().to_save();
         if five && now == 1 {
             let b = &observer.sites[&C].run.as_ref().unwrap().batch;
+            use factory::math::component::{self, Line, Port};
+            let one = Line {
+                controller: C,
+                input: Port {
+                    pos: route.source,
+                    key: "iron",
+                    remaining: supply,
+                },
+                output: Port {
+                    pos: route.target,
+                    key: "sheet",
+                    remaining: u64::from(rig.space),
+                },
+                fed: 1,
+                delivered: 0,
+                batch: b,
+            };
+            for tick in 2..180 {
+                let p = component::project(1, std::slice::from_ref(&one), Some(tick + 1)).unwrap();
+                if p.through != tick {
+                    break;
+                }
+                prefix.insert(tick, (p.remaining[&route.source], p.lines[&C]));
+            }
             replay = Some(offline::tests::reference(
                 speed,
                 extended,
                 b,
                 inventory.clone(),
             ));
+        }
+        if let Some((remaining, delta)) = prefix.get(&now) {
+            assert_eq!(
+                (*remaining, delta.given, delta.in_flight),
+                (supply, rig.sheets, inventory.items.len() as u64),
+                "component at {now}"
+            );
         }
         if let Some(check) = &replay
             && matches!(

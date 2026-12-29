@@ -1,6 +1,7 @@
 //! Observed physical dependencies, not an executable recipe. Never move
 //! inventory from these snapshots. Rebuild on admission, discard on cancel.
 mod dot;
+pub(super) mod execute;
 mod pipes;
 use super::{Chain, CreateWorld, Dir, Pos, Store, offline::drive};
 use crate::glue::probe::count;
@@ -88,7 +89,7 @@ impl Snapshot {
                     continue;
                 }
                 match drive::trace(w, dim, root, 0) {
-                    Some(drive::Drive::Water | drive::Drive::Wind) => {}
+                    Some(drive::Drive::Water | drive::Drive::Wind | drive::Drive::Motor) => {}
                     Some(drive::Drive::Diesel(_)) => {
                         if let Some(pumps) = self.fuel(w, dim, root) {
                             todo.extend(pumps.into_iter().map(|pos| (pos, Node::Pump(pos))));
@@ -144,6 +145,7 @@ impl Snapshot {
 
 #[derive(Default)]
 pub(super) struct Index {
+    checks: execute::Checks,
     pending: BTreeSet<Pos>,
     lines: BTreeMap<Pos, Snapshot>,
     users: BTreeMap<Node, BTreeSet<Pos>>,
@@ -156,6 +158,7 @@ impl Index {
         }
     }
     pub(super) fn remove(&mut self, c: Pos) {
+        self.checks.cancel(c);
         self.pending.remove(&c);
         if let Some(line) = self.lines.remove(&c) {
             for n in line.nodes() {
@@ -207,6 +210,8 @@ impl Index {
         dim: usize,
         s: &Store,
         sites: &std::collections::HashMap<Pos, Chain>,
+        now: u64,
+        samples: &execute::Samples,
     ) {
         if self.pending.is_empty() {
             return;
@@ -242,6 +247,15 @@ impl Index {
                 }
                 if !group.is_empty() && dot::enabled() {
                     dot::print(dim, group.iter().map(|c| &self.lines[c]));
+                }
+                if !group.is_empty() {
+                    for &p in &group {
+                        self.checks.cancel(p);
+                    }
+                    match self.forecast(w, dim, s, sites, &group, now, samples) {
+                        Some(r) => self.checks.arm(now, r),
+                        None => count("factory.component_rejected", 1),
+                    }
                 }
                 visited.extend(group);
             }

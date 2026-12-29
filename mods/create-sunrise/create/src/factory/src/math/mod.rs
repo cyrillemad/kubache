@@ -7,6 +7,7 @@ mod batch;
 pub use batch::{Batch, Stroke};
 mod checkpoint;
 pub mod closure;
+pub mod component;
 mod cycles;
 mod detached;
 pub mod exchange;

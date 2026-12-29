@@ -52,6 +52,7 @@ struct Receipt {
 
 #[derive(Default)]
 struct Events {
+    samples: graph::execute::Samples,
     feeds: HashMap<Pos, Feed>,
     receipts: HashMap<Pos, Receipt>,
 }
@@ -159,7 +160,11 @@ pub(crate) fn fed(
     };
     let empty = (0..size).all(|i| h.amount(&mut *lv.host, i) == 0);
     EVENTS.with_borrow_mut(|e| {
-        e.entry(lv.dim).or_default().feeds.insert(
+        let events = e.entry(lv.dim).or_default();
+        if crate::glue::probe::on() {
+            events.samples.feed(route, stock);
+        }
+        events.feeds.insert(
             c,
             Feed {
                 route,
@@ -223,7 +228,11 @@ pub(crate) fn received(
         Transfer::Unknown
     };
     EVENTS.with_borrow_mut(|e| {
-        e.entry(lv.dim).or_default().receipts.insert(
+        let events = e.entry(lv.dim).or_default();
+        if crate::glue::probe::on() {
+            events.samples.receive(target, outcome);
+        }
+        events.receipts.insert(
             c,
             Receipt {
                 target,
@@ -240,10 +249,14 @@ pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, reco
         CHAINS.with_borrow_mut(|levels| {
             let events = events.entry(dim).or_default();
             let chains = levels.entry(dim).or_default();
+            chains.graph.verify(now, s, events);
             chains.observe(now, s, records, events, |shape, segment, key| {
                 super::resolve(w, dim, shape, segment, key)
             });
-            chains.graph.update(w, dim, s, &chains.sites);
+            chains
+                .graph
+                .update(w, dim, s, &chains.sites, now, &events.samples);
+            events.samples.clear();
             events.feeds.clear();
             events.receipts.clear();
         })
