@@ -1462,6 +1462,14 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("part".into(), t.part.name().into()));
     } else if let Some(d) = prop(&props, "facing").and_then(dir_of) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
+        // DirectionalAxisKineticBlock: a quarter turn around Y swaps the two
+        // transverse axes, even when the hand itself still points straight down.
+        if axis == Axis::Y && turns % 2 == 1 && prop(&props, "axis_along_first").is_some() {
+            changed.push((
+                "axis_along_first".into(),
+                (!flag(&props, "axis_along_first")).to_string(),
+            ));
+        }
     } else if let Some(a) = turned_axis {
         changed.push(("axis".into(), axis_name(a).into()));
     }

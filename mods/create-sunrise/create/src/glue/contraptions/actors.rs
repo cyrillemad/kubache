@@ -3565,16 +3565,22 @@ thread_local! {
     /// (`damageEntities`' minecart test), set by the one ticking them.
     static EXEMPT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// The actors ticking ride a cart or a train (`MountedContraption`, `CarriageContraption`).
-    static ON_VEHICLE: Cell<bool> = const { Cell::new(false) };
+    static VEHICLE_YAW: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+/// A vertical hand has no horizontal look of its own. Use the carriage's world yaw
+/// for placement, preserving the default for stationary deployers and carts.
+pub(crate) fn placement_yaw() -> f32 {
+    VEHICLE_YAW.get().unwrap_or_default()
 }
 
 /// Runs `f` for the actors of a structure on a cart or a train, with `ids` left alone by them
 /// (`isPassengerOfSameVehicle`, the carrying cart).
-pub fn on_vehicle<R>(ids: &[u32], f: impl FnOnce() -> R) -> R {
+pub fn on_vehicle<R>(ids: &[u32], yaw: f32, f: impl FnOnce() -> R) -> R {
     EXEMPT.with_borrow_mut(|e| e.extend_from_slice(ids));
-    let was = ON_VEHICLE.replace(true);
+    let was = VEHICLE_YAW.replace(Some(yaw));
     let r = f();
-    ON_VEHICLE.set(was);
+    VEHICLE_YAW.set(was);
     EXEMPT.with_borrow_mut(|e| e.truncate(e.len().saturating_sub(ids.len())));
     r
 }
@@ -3843,7 +3849,7 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         stall = d.breaking.is_some();
         // `checkForTrackPlacementAdvancement`: on a cart or a train, a rail or track it placed
         // (`placedTracks`) gives its placer `SELF_DEPLOYING`.
-        if ON_VEHICLE.get()
+        if VEHICLE_YAW.get().is_some()
             && let Some((item, n)) = &before
             && d.held.as_ref().is_none_or(|(i, m)| i != item || m < n)
             && placed_track(lv, item)

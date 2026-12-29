@@ -2399,6 +2399,33 @@ fn decompose(m: &Mat4) -> ([f32; 3], [f32; 3], f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn train_deployer_tracks_follow_turns_and_reassembly() {
+        use crate::glue::processing::fake_pose;
+        use crate::glue::trains::actors::on_carriage;
+        use create_engine::kinetics::Dir;
+        use create_engine::train_controls::Frame;
+
+        let rail = || {
+            let (_, yaw, pitch) = fake_pose([0; 3], Dir::Down, false);
+            assert_eq!(pitch, 90.0);
+            let look = super::placement_look([0., -1., 0.], Some([yaw, pitch]));
+            TrackShape::for_placement(look, |_| false)
+        };
+        for heading in [[0, -1], [1, 0], [0, 1], [-1, 0]] {
+            for [x, z] in [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1]] {
+                let front = [f64::from(x), 0., f64::from(z)];
+                let frame = Frame::new([0.; 3], front, heading);
+                on_carriage(&frame, || {
+                    assert_eq!(rail(), TrackShape::for_placement(front, |_| false));
+                    let (_, yaw, pitch) = fake_pose([0; 3], Dir::East, false);
+                    assert_eq!((yaw, pitch), (-90., 0.));
+                });
+                assert_eq!(rail(), TrackShape::Zo);
+            }
+        }
+    }
+
     use super::{
         CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, connected_of,
         connected_to_nbt, curve_cell, curve_cost, data_target, decompose, end_of, end_to_nbt,

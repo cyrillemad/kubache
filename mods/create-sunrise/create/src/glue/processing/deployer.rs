@@ -1217,7 +1217,7 @@ fn random_index(lv: &mut ServerLevel<'_>, n: usize) -> usize {
 /// facing down above it, looking the way the deployer faces. For `use_item` the item's own ray
 /// (a bucket's, a bottle's) starts where Create's does (`activateInner`'s ray origin, `3/2 + 1/64`
 /// ahead, eyes on its feet), so it reaches the block two ahead and not the deployer's own pole.
-fn fake_pose(pos: [i32; 3], facing: Dir, use_item: bool) -> ([f64; 3], f32, f32) {
+pub(crate) fn fake_pose(pos: [i32; 3], facing: Dir, use_item: bool) -> ([f64; 3], f32, f32) {
     let mut eye = pos.map(|v| f64::from(v) + 0.5);
     if use_item {
         let o = facing.offset();
@@ -1226,8 +1226,8 @@ fn fake_pose(pos: [i32; 3], facing: Dir, use_item: bool) -> ([f64; 3], f32, f32)
         eye[1] = f64::from(pos[1]) + 1.63;
     }
     let (yaw, pitch) = match facing {
-        Dir::Down => (0.0, 90.0),
-        Dir::Up => (0.0, -90.0),
+        Dir::Down => (crate::glue::contraptions::actors::placement_yaw(), 90.0),
+        Dir::Up => (crate::glue::contraptions::actors::placement_yaw(), -90.0),
         Dir::North => (180.0, 0.0),
         Dir::South => (0.0, 0.0),
         Dir::West => (90.0, 0.0),

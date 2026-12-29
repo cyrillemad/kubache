@@ -16,6 +16,14 @@ use create_engine::train_controls::Frame;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// Player yaw is clockwise from +Z. Frame yaw is counterclockwise relative to the
+/// assembly heading, which changes when the train is taken apart and assembled again.
+pub(crate) fn on_carriage<R>(frame: &Frame, f: impl FnOnce() -> R) -> R {
+    let [x, z] = frame.heading;
+    let base = (-f64::from(x)).atan2(f64::from(z)).to_degrees();
+    actors::on_vehicle(&[], (base - frame.yaw) as f32, f)
+}
+
 /// A carriage's pivot last tick, the entities its blocks met then, those near it on the ground
 /// then, and those that stood on it lately with the ticks since (`collidingEntities`).
 type Touching = ([f64; 3], Vec<u32>, Vec<u32>, Vec<(u32, u8)>);
@@ -210,7 +218,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         }
         let (at, turns) = frame.actor_pose();
         let storage = super::cargo::key(train, car);
-        let s = actors::on_vehicle(&[], || {
+        let s = on_carriage(&frame, || {
             actors::tick_posed_actors(lv, storage, &mut carried, at, &turns)
         });
         carried.stalled = s;

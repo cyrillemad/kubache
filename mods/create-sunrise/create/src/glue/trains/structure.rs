@@ -183,6 +183,26 @@ mod tests {
         both_searches(name, speed, reaction) == (Some(true), Some(true))
     }
 
+    #[test]
+    fn disassembly_turns_the_shaft_of_a_downward_deployer() {
+        use crate::glue::trains::test_server::{DEPLOYER, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::structure::tests::disassembly_turns_the_shaft_of_a_downward_deployer",
+            || {
+                let (s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let start = s.state(DEPLOYER);
+                    let across = s.state("create:deployer[axis_along_first=true,facing=down]");
+                    for angle in [-90, 90] {
+                        assert_eq!(turned_state(&s, start, angle, Axis::Y), across);
+                        assert_eq!(turned_state(&s, across, -angle, Axis::Y), start);
+                    }
+                    assert_eq!(turned_state(&s, start, 180, Axis::Y), start);
+                });
+            },
+        );
+    }
+
     /// `BeltBlock.rotate` (BeltBlock.java:616-631): a vertical belt turned a quarter clockwise (-90°) about Y
     /// goes from facing south (+Z) to west (-Z), so its start and end swap.
     #[test]
