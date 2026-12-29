@@ -78,6 +78,7 @@ impl Kinetics {
         }
         // RotationPropagator.getRotationSpeedModifier's axis connection.
         if let Some(d) = Dir::from_offset(sub(b.pos, a.pos))
+            .or_else(|| super::drill_direction(&a.part, &b.part, sub(b.pos, a.pos)))
             && a.part.shafts & d.bit() != 0
             && b.part.shafts & d.opposite().bit() != 0
         {
@@ -256,6 +257,9 @@ impl Kinetics {
         let mut potential = Vec::new();
         for o in neighbour_offsets(&n.part) {
             potential.extend(self.at.get(&add(n.pos, o)));
+        }
+        for pos in self.remote_drives(n.pos, &n.part) {
+            potential.extend(self.at.get(&pos));
         }
         for pos in self.far.get(&n.pos).into_iter().flatten() {
             potential.extend(self.at.get(pos));

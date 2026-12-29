@@ -182,6 +182,8 @@ pub struct Part {
     pub axis: Axis,
     /// Faces with a shaft end (`Dir::bit`), Create's `hasShaftTowards`.
     pub shafts: u8,
+    /// External drive on the lower rim of a 3x3 excavator. Keep the old hub for existing worlds.
+    pub drill_input: Option<Dir>,
     /// Source-relative shaft behaviour (`RotationPropagator.getAxisModifier`).
     pub rotation: ShaftRotation,
     pub cog: Cog,
@@ -305,6 +307,7 @@ impl Part {
             impact: 0.0,
             belt: None,
             pulley: false,
+            drill_input: None,
             diagonal: false,
             chain: None,
             couple: None,
@@ -463,6 +466,22 @@ fn neighbour_offsets(p: &Part) -> impl Iterator<Item = [i32; 3]> {
     faces.chain(diagonals)
 }
 
+fn drill_offset(face: Dir) -> [i32; 3] {
+    let [x, _, z] = face.offset();
+    [2 * x, -1, 2 * z]
+}
+fn drill_direction(a: &Part, b: &Part, diff: [i32; 3]) -> Option<Dir> {
+    let d = match diff[1] {
+        -1 => a.drill_input.filter(|d| drill_offset(*d) == diff)?,
+        1 => b
+            .drill_input
+            .filter(|d| drill_offset(*d) == sub([0; 3], diff))?
+            .opposite(),
+        _ => return None,
+    };
+    (a.shafts & d.bit() != 0 && b.shafts & d.opposite().bit() != 0).then_some(d)
+}
+
 /// What a solve changed, for the game to apply: speeds to show and act on, blocks to break.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -530,6 +549,8 @@ pub struct Kinetics {
     /// Parts joined to parts beyond their neighbours at ratio 1 (chain conveyors' chains,
     /// `ChainConveyorBlockEntity.propagateRotationTo`): both sides list each other.
     far: HashMap<[i32; 3], Vec<[i32; 3]>>,
+    /// External shaft cell -> drills, so ordinary shafts need no extra neighbourhood scan.
+    drill_ports: HashMap<[i32; 3], Vec<[i32; 3]>>,
     /// Wake-up work only; update_speed on each entity owns attachment and order owns traversal.
     dirty: Vec<u32>,
     legacy_loads: Vec<(u32, u64)>,
@@ -727,6 +748,33 @@ impl Kinetics {
         Self::default()
     }
 
+    fn update_drill(&mut self, pos: [i32; 3], old: Option<Dir>, new: Option<Dir>) {
+        if old == new {
+            return;
+        }
+        if let Some(d) = old {
+            let key = add(pos, drill_offset(d));
+            if let Some(v) = self.drill_ports.get_mut(&key) {
+                v.retain(|p| *p != pos);
+                if v.is_empty() {
+                    self.drill_ports.remove(&key);
+                }
+            }
+        }
+        if let Some(d) = new {
+            self.drill_ports
+                .entry(add(pos, drill_offset(d)))
+                .or_default()
+                .push(pos);
+        }
+    }
+
+    fn remote_drives(&self, pos: [i32; 3], part: &Part) -> impl Iterator<Item = [i32; 3]> + '_ {
+        let own = part.drill_input.map(|d| add(pos, drill_offset(d)));
+        own.into_iter()
+            .chain(self.drill_ports.get(&pos).into_iter().flatten().copied())
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len() - self.free.len()
     }
@@ -873,6 +921,11 @@ impl Kinetics {
             if self.nodes[existing as usize].part == part {
                 return;
             }
+            self.update_drill(
+                pos,
+                self.nodes[existing as usize].part.drill_input,
+                part.drill_input,
+            );
             if self.prepare_legacy_part_change(existing, part) {
                 return;
             }
@@ -913,6 +966,7 @@ impl Kinetics {
             self.push_dirty(existing);
             return;
         }
+        self.update_drill(pos, None, part.drill_input);
         let node = Node {
             pos,
             entity: self.stamp,
@@ -953,6 +1007,11 @@ impl Kinetics {
     pub(crate) fn read_part(&mut self, pos: [i32; 3], part: Part) {
         let part = self.entity_part(pos, part);
         if let Some(&id) = self.at.get(&pos) {
+            self.update_drill(
+                pos,
+                self.nodes[id as usize].part.drill_input,
+                part.drill_input,
+            );
             self.nodes[id as usize].part = part;
         }
     }
@@ -967,6 +1026,11 @@ impl Kinetics {
             self.set(pos, part);
             return;
         };
+        self.update_drill(
+            pos,
+            self.nodes[id as usize].part.drill_input,
+            part.drill_input,
+        );
         self.nodes[id as usize].part = part;
         if !retain {
             self.clear_kinetic_information(id);
@@ -1089,6 +1153,7 @@ impl Kinetics {
         let Some(id) = self.at.remove(&pos) else {
             return;
         };
+        self.update_drill(pos, self.nodes[id as usize].part.drill_input, None);
         self.order.remove(pos);
         self.networks.clear_entity_dirty(id, &self.nodes);
         self.nodes[id as usize].live = false;
@@ -1101,6 +1166,7 @@ impl Kinetics {
         let Some(id) = self.at.remove(&pos) else {
             return;
         };
+        self.update_drill(pos, self.nodes[id as usize].part.drill_input, None);
         self.order.remove(pos);
         // destroyBlock makes the position absent before block entity removal callbacks.
         // Existing propagation frames retain their old entity's speed, as Java references do.
@@ -1293,7 +1359,14 @@ impl Kinetics {
     /// DirectionalShaftHalvesBlockEntity.getSourceFacing.
     pub fn source_facing(&self, pos: [i32; 3]) -> Option<Dir> {
         let n = &self.nodes[*self.at.get(&pos)? as usize];
-        Dir::from_offset(sub(n.state.source?, pos))
+        let src = n.state.source?;
+        Dir::from_offset(sub(src, pos)).or_else(|| {
+            drill_direction(
+                &n.part,
+                &self.nodes[*self.at.get(&src)? as usize].part,
+                sub(src, pos),
+            )
+        })
     }
 
     /// A shaft face's displayed speed, using the entity's source-relative modifier.
@@ -1322,6 +1395,13 @@ impl Kinetics {
             }
             if r != 0.0 {
                 out.push((m, r));
+            }
+        }
+        for target in self.remote_drives(pos, &part) {
+            if let Some(&m) = self.at.get(&target)
+                && drill_direction(&part, &self.nodes[m as usize].part, sub(target, pos)).is_some()
+            {
+                out.push((m, 1.0));
             }
         }
         if let Some(far) = self.far.get(&pos) {
@@ -2698,7 +2778,10 @@ mod tests {
         loaded.restore_state([-16, 3, 18], saved);
         solve(&mut loaded);
         assert_eq!(loaded.loaded_sources([-16, 3, 18]), None);
-        assert_eq!(original.loaded_sources([-16, 3, 18]), Some(vec![[-17, 3, 18]]));
+        assert_eq!(
+            original.loaded_sources([-16, 3, 18]),
+            Some(vec![[-17, 3, 18]])
+        );
         assert_eq!(
             loaded.saved_state([-16, 3, 18]).unwrap().network,
             saved.network
@@ -2743,6 +2826,41 @@ mod tests {
             .filter(|e| matches!(e, Event::Break { .. }))
             .collect();
         assert_eq!(breaks, [&Event::Break { pos: [1, 6, -2] }]);
+    }
+
+    #[test]
+    fn excavator_takes_an_aligned_external_drive_in_either_placement_order() {
+        for d in [Dir::East, Dir::West, Dir::North, Dir::South] {
+            for reverse in [false, true] {
+                let mut k = Kinetics::new();
+                let p = drill_offset(d);
+                let drill = Part {
+                    drill_input: Some(d),
+                    ..Part::half(d)
+                };
+                let mut parts = [([0; 3], drill), (p, motor(d.opposite(), 32.))];
+                if reverse {
+                    parts.reverse();
+                }
+                for (pos, part) in parts {
+                    k.set(pos, part);
+                }
+                solve(&mut k);
+                assert_eq!(
+                    k.speed([0; 3]),
+                    Some(convert_to_direction(32., d.opposite()))
+                );
+                assert_eq!(k.source_facing([0; 3]), Some(d));
+                k.remove(p);
+                solve(&mut k);
+                assert_eq!(k.speed([0; 3]), Some(0.));
+                k.set(p, motor(Dir::Up, 32.));
+                solve(&mut k);
+                assert_eq!(k.speed([0; 3]), Some(0.));
+                k.remove([0; 3]);
+                assert!(k.drill_ports.is_empty());
+            }
+        }
     }
 
     #[test]

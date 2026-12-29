@@ -46,6 +46,11 @@ pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Op
             }
         }
     }
+    if let Some(d) = toward
+        && crate::glue::processing::ore_drill::rim_controller(lv, p, d.opposite(), true).is_some()
+    {
+        return Cell::Port(d.opposite());
+    }
     if super::reach::handler(lv, p, toward.map(Dir::opposite)).is_some() {
         return Cell::Tank;
     }
@@ -281,6 +286,7 @@ impl Host for TransportHost<'_, '_> {
         if !lv.is_loaded(pos) {
             return Vec::new();
         }
+        let pos = handler_position(lv, face);
         if let Some(tanks) = super::fluid_handler_tanks(lv, pos) {
             return tanks
                 .into_iter()
@@ -322,6 +328,7 @@ impl Host for TransportHost<'_, '_> {
         if !matches!(source, Source::Handler(_)) {
             return None;
         }
+        let pos = handler_position(lv, face);
         if let Some(offer) = plumbing::source(lv, pos, n, fluid) {
             return offer.filter(|(f, _)| fluid.is_none_or(|wanted| wanted == *f));
         }
@@ -353,6 +360,7 @@ impl Host for TransportHost<'_, '_> {
                 )
                 .map_or(0, |(_, n)| n);
         }
+        let pos = handler_position(lv, face);
         if plumbing::source(lv, pos, n, Some(fluid)).is_some() {
             return plumbing::take(lv, pos, n, fluid);
         }
@@ -399,6 +407,7 @@ impl Host for TransportHost<'_, '_> {
         if execute {
             return fill_end(lv, face, fluid, n);
         }
+        let pos = handler_position(lv, face);
         if let Some(took) = plumbing::simulate_sink(lv, pos, fluid, n) {
             return took;
         }
@@ -411,13 +420,21 @@ impl Host for TransportHost<'_, '_> {
         }
     }
     fn identity(&self, face: Face) -> [i32; 3] {
-        with_world(|w| w.tank(self.0.dim, face.connected()).map(|(p, _)| p))
+        let pos = handler_position(self.0, face);
+        with_world(|w| w.tank(self.0.dim, pos).map(|(p, _)| p))
             .flatten()
-            .unwrap_or(face.connected())
+            .unwrap_or(pos)
     }
     fn keep_alive(&mut self, face: Face) {
         crate::glue::contraptions::actors::pfi_keep_flow(self.0, face.connected());
     }
+}
+
+/// Resolve the same storage for simulation, execution and tank identity.
+fn handler_position(lv: &ServerLevel<'_>, face: Face) -> [i32; 3] {
+    let p = face.connected();
+    crate::glue::processing::ore_drill::rim_controller(lv, p, face.side.opposite(), true)
+        .unwrap_or(p)
 }
 
 /// Up to `n` mB of `fluid` into the fluid handler `face` meets: a hose pulley's or creative
@@ -425,7 +442,7 @@ impl Host for TransportHost<'_, '_> {
 /// (`create_engine::fluid_handler`) or another block's `FLUIDS`. How much it took.
 fn fill_end(lv: &mut ServerLevel<'_>, face: Face, fluid: Fluid, n: u32) -> u32 {
     let dim = lv.dim;
-    let pos = face.connected();
+    let pos = handler_position(lv, face);
     if let Some(took) = plumbing::sink(lv, pos, fluid, n) {
         return took;
     }

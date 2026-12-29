@@ -579,6 +579,8 @@ pub(super) fn tick_funnel(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let side = face(f.facing);
     let behind = create_engine::funnel::behind(pos, f.facing);
+    let behind = crate::glue::processing::ore_drill::rim_controller(lv, behind, f.facing, false)
+        .unwrap_or(behind);
     // Only the extracting modes use the amount: a pulling or paused belt funnel takes this turn
     // every tick and would read its filter for nothing.
     let max = |lv: &ServerLevel<'_>| super::amount::funnel_extraction(lv, pos, &f);
@@ -789,7 +791,12 @@ pub fn collect_inside(lv: &mut ServerLevel<'_>) {
         }
         #[cfg(feature = "math-shadow")]
         crate::glue::factory::shadow::chests::graph::received(
-            lv, id, &d.stack, left.as_ref().map_or(0, |s| s.count() as u32), pos, behind,
+            lv,
+            id,
+            &d.stack,
+            left.as_ref().map_or(0, |s| s.count() as u32),
+            pos,
+            behind,
         );
         lv.set_dropped(&d, left, d.velocity);
         super::flaps::funnel(lv, pos, true);

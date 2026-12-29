@@ -89,6 +89,8 @@ pub fn animated(
     entity: crate::platform::BlockEntityDataView<'_>,
 ) -> bool {
     match block {
+        #[cfg(feature = "addons")]
+        Block::CreateoreexcavationDrillingMachine => true,
         Block::Deployer | Block::BlazeBurner => true,
         Block::MechanicalPress => !presses_kept() || press_animated(pos, entity.nbt()),
         // A crafter's grid moves while it exports or crafts.
@@ -575,6 +577,20 @@ impl BlockEntityPart for MachineDraw {
         }
     }
 
+    #[cfg(feature = "addons")]
+    fn block_entity_render_bounding_box(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntityRenderBoundingBoxEvent<'_>,
+    ) {
+        if matches!(
+            crate::glue::client_state(host, event.state),
+            Some((Block::CreateoreexcavationDrillingMachine, _))
+        ) {
+            *event.bounds = [-1., -1., -1., 2., 1., 2.];
+        }
+    }
+
     fn block_entity_submit(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -597,6 +613,10 @@ impl MachineDraw {
             return;
         };
         match block {
+            #[cfg(feature = "addons")]
+            Block::CreateoreexcavationDrillingMachine => {
+                draw_excavator(event.draw, event.entity.nbt())
+            }
             Block::MechanicalPress => {
                 if let Some(f) = info.facing {
                     let speed = kinetics::speeds_of(event.entity.nbt())[0];
@@ -1434,5 +1454,140 @@ mod tests {
         assert_eq!(fluid_top(1000), 0.125 + 0.75 * 0.75);
         assert_eq!(fluid_top(2000), 0.875);
         assert_eq!(fluid_top(5000), 0.875);
+    }
+}
+
+#[cfg(feature = "addons")]
+fn draw_excavator(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) {
+    use crate::platform::{CubeListBuilder, LayerDefinition, MeshDefinition, ModelPart, PartPose};
+    static BIT: OnceLock<ModelPart> = OnceLock::new();
+    static ROD: OnceLock<ModelPart> = OnceLock::new();
+    fn bake(cubes: CubeListBuilder, angle: f32) -> ModelPart {
+        let mut mesh = MeshDefinition::new();
+        mesh.add_or_replace_child(
+            mesh.root(),
+            "tool",
+            cubes,
+            PartPose::rotation(0., angle, 0.),
+        );
+        LayerDefinition::create(mesh, 32, 32).bake_root()
+    }
+    let Some(head) = super::ore_drill::shown(nbt).and_then(|s| s.head) else {
+        return;
+    };
+    let (sprite, fallback) = match head.as_str() {
+        "createoreexcavation:diamond_drill" => (
+            "createoreexcavation:entity/drill/diamond_drill",
+            "minecraft:block/diamond_block",
+        ),
+        "createoreexcavation:netherite_drill" => (
+            "createoreexcavation:entity/drill/netherite_drill",
+            "minecraft:block/netherite_block",
+        ),
+        _ => (
+            "createoreexcavation:entity/drill/drill",
+            "minecraft:block/iron_block",
+        ),
+    };
+    let rod = ROD.get_or_init(|| {
+        bake(
+            CubeListBuilder::create()
+                .tex_offs(0, 0)
+                .add_box([-2., -12., -2.], [4., 12., 4.]),
+            0.,
+        )
+    });
+    let bit = BIT.get_or_init(|| {
+        let mut cubes = CubeListBuilder::create();
+        for (u, v, y, w, h) in [
+            (0, 0, 0., 6., 3.),
+            (0, 24, 3., 5., 2.),
+            (12, 10, 5., 4., 2.),
+            (12, 16, 7., 3., 2.),
+            (20, 26, 9., 2., 2.),
+        ] {
+            cubes = cubes
+                .tex_offs(u, v)
+                .add_box([-w / 2., y, -w / 2.], [w, h, w]);
+        }
+        for d in [-5., 3.] {
+            cubes = cubes
+                .tex_offs(0, 16)
+                .add_box([d, 0., -2.], [2., 4., 4.])
+                .tex_offs(0, 10)
+                .add_box([-2., 0., d], [4., 4., 2.]);
+        }
+        bake(cubes, std::f32::consts::FRAC_PI_4)
+    });
+    let rpm = kinetics::speeds_of(nbt)[0];
+    draw.push();
+    draw.spin([0., 1., 0.], [0.5; 3], rpm * 0.3, 0.);
+    draw.translate([0.5, -5. / 16., 0.5]);
+    draw.scale([1., -1., -1.]);
+    if !draw.model_part(rod, "createoreexcavation:entity/shaft", 0xffffff) {
+        draw.model_part(rod, "minecraft:block/iron_block", 0xffffff);
+    }
+    if !draw.model_part(bit, sprite, 0xffffff) {
+        draw.model_part(bit, fallback, 0xffffff);
+    }
+    draw.still();
+    draw.pop();
+}
+
+#[cfg(all(test, feature = "addons"))]
+#[test]
+fn excavator_draws_only_installed_tools_and_tracks_signed_speed() {
+    use crate::platform::{ModelPart, Tag};
+    #[derive(Default)]
+    struct Capture {
+        parts: Vec<String>,
+        speed: f32,
+        depth: i32,
+    }
+    impl BlockEntityDrawContext for Capture {
+        fn push(&mut self) {
+            self.depth += 1;
+        }
+        fn pop(&mut self) {
+            self.depth -= 1;
+        }
+        fn translate(&mut self, _: [f32; 3]) {}
+        fn scale(&mut self, _: [f32; 3]) {}
+        fn spin(&mut self, _: [f32; 3], _: [f32; 3], speed: f32, _: f32) {
+            self.speed = speed;
+        }
+        fn still(&mut self) {}
+        fn model_part(&mut self, part: &ModelPart, sprite: &str, _: u32) -> bool {
+            assert!(part.children().any(|(_, p)| !p.is_empty()));
+            self.parts.push(sprite.to_owned());
+            true
+        }
+    }
+    let mut draw = Capture::default();
+    let mut data = Compound::new();
+    draw_excavator(&mut draw, &data);
+    assert!(draw.parts.is_empty());
+    for name in ["drill", "diamond_drill", "netherite_drill"] {
+        let mut shown = Compound::new();
+        shown.insert(
+            "Head".into(),
+            Tag::String(format!("createoreexcavation:{name}").as_str().into()),
+        );
+        data.insert(super::ore_drill::SHOWN_KEY.into(), Tag::Compound(shown));
+        data.insert(
+            kinetics::SPEEDS.into(),
+            Tag::List(vec![Tag::Float((-32f32).to_bits())]),
+        );
+        draw_excavator(&mut draw, &data);
+        assert_eq!(draw.depth, 0);
+        assert_eq!(draw.speed, -9.6);
+        assert_eq!(
+            draw.parts,
+            [
+                "createoreexcavation:entity/shaft".to_owned(),
+                format!("createoreexcavation:entity/drill/{name}")
+            ]
+        );
+        draw.parts.clear();
     }
 }

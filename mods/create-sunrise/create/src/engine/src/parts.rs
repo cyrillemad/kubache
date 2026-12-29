@@ -337,6 +337,7 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
         // (`DrillBlock.getBlockRotation`: KINETIC turns `facing.getCounterClockWise()`), at the
         // stress its recipe sets (`KineticInputBlockEntity.reqStress`, 1 before).
         Block::CreateoreexcavationDrillingMachine => s.facing.map(|f| Part {
+            drill_input: Some(crate::cuckoo::counter_clockwise(f)),
             impact: settings.impact.unwrap_or(crate::ore_drill::IDLE_STRESS),
             ..Part::half(crate::cuckoo::counter_clockwise(f))
         }),

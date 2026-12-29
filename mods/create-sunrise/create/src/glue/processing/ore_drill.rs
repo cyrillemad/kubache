@@ -20,6 +20,44 @@ use create_engine::ore_drill::{self, Context, HEAD, QUEUE, Recipe, SLOTS};
 use create_engine::processing::Rng;
 use std::collections::HashMap;
 
+/// The front pipe enters the bottom layer. The rear funnel leaves the top layer.
+/// These cells are visual parts, so a real block in the same cell always takes priority.
+pub(crate) fn rim_candidate(p: [i32; 3], out: Dir, fluid: bool) -> Option<([i32; 3], Dir)> {
+    let [x, y, z] = out.offset();
+    if y != 0 {
+        return None;
+    }
+    Some((
+        [p[0] - x, p[1] + i32::from(fluid), p[2] - z],
+        if fluid { out } else { out.opposite() },
+    ))
+}
+
+pub(crate) fn rim_controller(
+    lv: &ServerLevel<'_>,
+    p: [i32; 3],
+    out: Dir,
+    fluid: bool,
+) -> Option<[i32; 3]> {
+    use crate::glue::names::Named as _;
+    let (at, facing) = rim_candidate(p, out, fluid)?;
+    if !lv.is_loaded(at) || !lv.is_loaded(p) {
+        return None;
+    }
+    let id = lv.block(at);
+    if id == 0
+        || with_world(|w| {
+            w.table.get(id).is_some_and(|(b, s)| {
+                b == create_engine::Block::CreateoreexcavationDrillingMachine
+                    && s.facing == Some(facing)
+            })
+        }) != Some(true)
+    {
+        return None;
+    }
+    crate::glue::is_air(&lv.block_state(p)?.block().name(&*lv.host)).then_some(at)
+}
+
 /// The tag of the heads (`CreateOreExcavation.DRILL_TAG`).
 pub const DRILLS: &str = "createoreexcavation:drills";
 
@@ -199,24 +237,26 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &ore_drill::Shown) {
 /// What the goggles show of the drills that coasted through their show turn
 /// (`Dimension::drill_shows`, SIM-S1): the drill's turn is not the glue's then, and what it shows
 /// is built as its turn would (its head, ground, speed, recipe, vein and the engine's progress
-/// and tank), without the rest of its turn. Only while someone in the level wears goggles; a
-/// drill not updated then is at its next show turn, 20 ticks later at most.
+/// and tank), without the rest of its turn. Clients also need the head without goggles.
 pub(crate) fn coasted_shows(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let due = with_world(|w| std::mem::take(&mut w.dims[dim].drill_shows)).unwrap_or_default();
-    if due.is_empty() || !goggles_worn(lv) {
+    if due.is_empty() {
         return;
     }
     for pos in due {
-        let Some(drill) = with_world(|w| w.dims[dim].ore_drills.get(&pos).cloned()).flatten()
-        else {
-            continue;
-        };
-        let head = lv.slot(pos, HEAD).map(|s| stacks::id(&*lv.host, &s));
-        let (ground, speed) = (ground(lv, pos), lv.speed(pos));
-        let shown = shown_now(lv, pos, &drill, head, ground, speed);
-        show(lv, pos, &shown);
+        refresh_head(lv, pos);
     }
+}
+fn refresh_head(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some(drill) = with_world(|w| w.dims[dim].ore_drills.get(&pos).cloned()).flatten() else {
+        return;
+    };
+    let head = lv.slot(pos, HEAD).map(|s| stacks::id(&*lv.host, &s));
+    let (ground, speed) = (ground(lv, pos), lv.speed(pos));
+    let shown = shown_now(lv, pos, &drill, head, ground, speed);
+    show(lv, pos, &shown);
 }
 
 /// `getBelow` is a full block: two under the main part, under the machine's lower layer.
@@ -257,18 +297,6 @@ fn shown_now(
         ground,
         tank: drill.tank,
     }
-}
-
-/// Some player in the level wears goggles.
-fn goggles_worn(lv: &ServerLevel<'_>) -> bool {
-    use crate::glue::owned::OwnedEquipment as _;
-    let host = &*lv.host;
-    lv.players().into_iter().any(|p| {
-        let head = host
-            .living(p.entity())
-            .and_then(|l| l.equipment(host, crate::platform::EquipmentSlot::Head));
-        crate::glue::items::is(head.as_ref(), crate::glue::items::Item::Goggles)
-    })
 }
 
 /// The compound [`show`] writes under [`SHOWN_KEY`].
@@ -410,6 +438,7 @@ pub fn use_ore_drill(
             if lv.give(player, head) && !lv.set_slots(pos, &[(HEAD, None)]) {
                 crate::create_log!("[create] a drill head was given but not cleared");
             }
+            refresh_head(lv, pos);
             true
         }
         (None, Some(stack)) => {
@@ -427,6 +456,7 @@ pub fn use_ore_drill(
             {
                 crate::create_log!("[create] a drill head was taken but not put in");
             }
+            refresh_head(lv, pos);
             true
         }
         (None, None) => false,
@@ -489,6 +519,20 @@ pub const SERIALIZERS: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_pipe_and_rear_output_reach_the_same_controller() {
+        for d in [Dir::North, Dir::South, Dir::West, Dir::East] {
+            let [x, _, z] = d.offset();
+            let controller = Some(([15, 64, -16], d));
+            assert_eq!(rim_candidate([15 + x, 63, -16 + z], d, true), controller);
+            assert_eq!(
+                rim_candidate([15 - x, 64, -16 - z], d.opposite(), false),
+                controller
+            );
+        }
+        assert_eq!(rim_candidate([0; 3], Dir::Up, true), None);
+    }
 
     #[test]
     fn what_the_goggles_show_reaches_the_client_whole() {
