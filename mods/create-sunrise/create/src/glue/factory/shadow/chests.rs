@@ -77,6 +77,19 @@ pub(super) fn invalidate(dim: usize, line: LineId) {
     });
 }
 
+pub(in crate::glue::factory) fn changed(dim: usize, blocks: &[Pos], speeds: &[Pos]) {
+    if blocks.is_empty() && speeds.is_empty() {
+        return;
+    }
+    CHAINS.with_borrow_mut(|levels| {
+        if let Some(level) = levels.get_mut(&dim) {
+            for &p in blocks.iter().chain(speeds) {
+                level.graph.changed(p);
+            }
+        }
+    })
+}
+
 fn enabled() -> bool {
     crate::glue::factory::enabled() && super::enabled()
 }
@@ -249,7 +262,7 @@ pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, reco
         CHAINS.with_borrow_mut(|levels| {
             let events = events.entry(dim).or_default();
             let chains = levels.entry(dim).or_default();
-            chains.graph.verify(now, s, events);
+            chains.graph.verify(now, s, events, w, dim, &chains.sites);
             chains.observe(now, s, records, events, |shape, segment, key| {
                 super::resolve(w, dim, shape, segment, key)
             });

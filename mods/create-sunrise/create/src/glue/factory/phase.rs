@@ -225,6 +225,7 @@ pub(crate) fn sync<L: LineStore>(
     woken.dedup();
     #[cfg(feature = "math-shadow")]
     if super::shadow::enabled() {
+        super::shadow::chests::changed(dim, blocks, speeds);
         for c in woken.iter().copied().chain(
             speeds
                 .iter()

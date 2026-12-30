@@ -1,10 +1,6 @@
 //! Conditional on unchanged network, throttle and surroundings.
 use super::{CreateWorld, Pos};
-use create_engine::{
-    Block, contraption,
-    diesel::engine::{Engine, Kind},
-    waterwheel,
-};
+use create_engine::{Block, contraption, diesel::engine::Engine, waterwheel};
 use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
@@ -27,18 +23,14 @@ fn stable(rpm: f32, stress: f32, capacity: f32, over: bool) -> bool {
 
 // Stop at the first empty tank or the supplied external event, whichever
 // comes first. Never spend the live tank or assume a future delivery.
-fn depletion(mut e: Engine, until: u64) -> Option<u64> {
-    for tick in 1..=until {
-        let debt = e.debt;
-        if e.quiet_turn() {
-            if e.tank.is_none() {
-                return Some(tick);
-            }
-        } else if debt == e.debt {
-            break;
-        }
-    }
-    None
+pub(in crate::glue::factory::shadow::chests) fn tank(
+    e: &Engine,
+) -> Option<factory::math::runtime::Tank> {
+    Some(factory::math::runtime::Tank {
+        amount: e.tank?.1,
+        debt: e.debt,
+        rate: e.settled_burn_rate()?,
+    })
 }
 
 pub(in crate::glue::factory::shadow::chests) fn sources(
@@ -115,8 +107,7 @@ pub(in crate::glue::factory::shadow::chests) fn trace(
         return (contraption::windmill_speed(m.sails, m.clockwise) == rpm).then_some(Drive::Wind);
     }
     if let Some(e) = d.diesel.engines.get(&p) {
-        if e.kind != Kind::Normal
-            || !e.settled()
+        if !e.settled()
             || e.over
             || e.last.speed != rpm
             || e.tank?.1 == 0
@@ -124,7 +115,8 @@ pub(in crate::glue::factory::shadow::chests) fn trace(
         {
             return None;
         }
-        return Some(Drive::Diesel(depletion(e.clone(), until)));
+        let b = tank(e)?.project(until)?;
+        return Some(Drive::Diesel((b.tank.amount == 0).then_some(b.elapsed)));
     }
     let size = match w.table.get(w.state_at(dim, p)?)?.0 {
         Block::CreativeMotor => return Some(Drive::Motor),

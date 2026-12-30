@@ -112,6 +112,15 @@ enum Scenario {
 
 #[test]
 fn build_graph_from_live_belt_points_and_remove_on_cancel() {
+    check_window(true);
+}
+
+#[test]
+fn shadow_continues_after_final_input_through_last_receipt() {
+    check_window(false);
+}
+
+fn check_window(cancel: bool) {
     let mut w = crate::glue::factory::bridge::parity::long_belt_world(5, 96);
     let c = [0, 8, 0];
     let route = Route {
@@ -176,9 +185,58 @@ fn build_graph_from_live_belt_points_and_remove_on_cancel() {
         chains.sites[&c].run.as_ref().unwrap().batch.empty_at()
     );
     assert!(chains.graph.deadline(c).is_some());
-    chains.cancel(line);
+    if cancel {
+        chains.graph.changed(route.source);
+        assert!(chains.graph.deadline(c).is_none());
+        chains.cancel(line);
+        assert!(!chains.graph.contains_route(c, route.source, route.target));
+        return;
+    }
+    let b = &chains.sites[&c].run.as_ref().unwrap().batch;
+    let empty = b.empty_at().unwrap();
+    let drained = b.drained_at().unwrap();
+    assert!(empty < drained);
+    let mut next = 10;
+    let mut left = 3;
+    for now in 2..=drained {
+        let mut events = Events::default();
+        if left > 0 && now >= next && s.can_insert_at_from_side(c, 0, Dir::South, Dir::South) {
+            let mut item = Item::new("iron", 1, 0, false);
+            item.inserted_from = Some(Dir::South);
+            s.add_all(c, vec![item]);
+            left -= 1;
+            events.feeds.insert(
+                c,
+                Feed {
+                    route,
+                    key: "iron".into(),
+                    empty: left == 0,
+                    stock: None,
+                },
+            );
+            next = now + 9;
+        }
+        rig.press.tick(96.);
+        s.tick(&mut rig);
+        if let Some(r) = rig.receipt.take() {
+            events.receipts.insert(c, r);
+        }
+        let records = s.take_records();
+        chains.graph.verify(now, &s, &events, &w, 0, &chains.sites);
+        chains.observe(now, &s, &records, &mut events, |_, _, _| {
+            Some((96.0, "sheet".into()))
+        });
+        chains
+            .graph
+            .update(&w, 0, &s, &chains.sites, now, &events.samples);
+        if now >= empty && now < drained {
+            assert_eq!(chains.graph.deadline(c), Some(drained), "tick {now}");
+        }
+    }
+    assert_eq!(rig.sheets, 4);
+    assert_eq!(chains.graph.results(), (2, 0));
     assert!(chains.graph.deadline(c).is_none());
-    assert!(!chains.graph.contains_route(c, route.source, route.target));
+    assert!(chains.sites.is_empty());
 }
 
 fn simulate(speed: f32, extended: bool, scenario: Scenario) -> Chains {

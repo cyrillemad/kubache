@@ -1,0 +1,347 @@
+//! Compile a confirmed, single connected recipe graph. Items are units and
+//! fluids are integer mB. The controller tank is distinct from its upstream
+//! supply. The host resolves pump order and the actual last powered tick.
+use super::Tank;
+use crate::{
+    Pos,
+    math::{
+        Error, Plant, Stats,
+        closure::{Drive, Plan, Port},
+    },
+};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub struct Motor {
+    pub supply: usize,
+    pub fluid: String,
+    pub capacity: u32,
+    pub tank: Tank,
+}
+
+/// Earliest uncertain turn for a group of shared engines. At most one
+/// tank per physical controller; a duration is relative to the snapshot.
+pub fn horizon(tanks: impl IntoIterator<Item = Tank>, ticks: u64) -> Option<(u64, bool)> {
+    let mut safe = ticks;
+    for tank in tanks {
+        if tank.amount == 0 {
+            return None;
+        }
+        let b = tank.project(safe)?;
+        if b.tank.amount == 0 {
+            safe = b.elapsed.checked_sub(1)?;
+        }
+    }
+    Some((safe, safe < ticks))
+}
+
+pub struct Circuit {
+    plant: Plant,
+    motors: BTreeMap<Pos, Motor>,
+    plan: Plan,
+}
+pub struct Prefix {
+    pub through: u64,
+    pub power_boundary: bool,
+    pub stats: Stats,
+}
+impl Circuit {
+    /// None in the binding table means a proven fixed drive, never unknown.
+    /// Caller supplies one complete group in deterministic game order.
+    pub fn compile(
+        plant: Plant,
+        bindings: &[Option<Pos>],
+        motors: BTreeMap<Pos, Motor>,
+    ) -> Option<Self> {
+        let mut drives = Vec::new();
+        let mut referenced = std::collections::BTreeSet::new();
+        for p in bindings {
+            drives.push(if let Some(p) = p {
+                let m = motors.get(p)?;
+                if m.tank.amount == 0
+                    || m.tank.amount > m.capacity
+                    || m.fluid != plant.graph.buffers.get(m.supply)?.key
+                {
+                    return None;
+                }
+                m.tank.project(0)?;
+                referenced.insert(*p);
+                Drive::Engine {
+                    supply: m.supply,
+                    change: None,
+                }
+            } else {
+                Drive::Fixed
+            });
+        }
+        if referenced.len() != motors.len() {
+            return None;
+        }
+        let plan = plant.discover(0, &drives, &vec![Port::Owned; plant.bins.len()])?;
+        if plan.operations.len() != plant.jobs.len() || plan.buffers.len() != plant.bins.len() {
+            return None;
+        }
+        Some(Self {
+            plant,
+            motors,
+            plan,
+        })
+    }
+    pub fn plant(&self) -> &Plant {
+        &self.plant
+    }
+    pub fn motor(&self, p: Pos) -> Option<&Motor> {
+        self.motors.get(&p)
+    }
+    pub fn affected(&self, operations: &[usize], buffers: &[usize]) -> bool {
+        self.plan.affected(operations, buffers)
+    }
+    pub fn into_parts(self) -> (Plant, BTreeMap<Pos, Motor>) {
+        (self.plant, self.motors)
+    }
+    /// Changes at this boundary apply before the next simulated tick.
+    pub fn transfer(&mut self, controller: Pos, limit: u32) -> Result<u32, Error> {
+        let m = self.motors.get_mut(&controller).ok_or(Error::UnknownSite)?;
+        self.plant
+            .refuel(m.supply, &m.fluid, &mut m.tank.amount, m.capacity, limit)
+    }
+    /// One alarm for the next observation, capped by the first uncertain
+    /// turn. Internal recipe completions are handled by advance, not by
+    /// waking the host. A stalled producer can still have a running motor.
+    pub fn wake_at(&self, observe: u64) -> Result<Option<u64>, Error> {
+        let now = self.plant.now();
+        let ticks = observe.checked_sub(now).ok_or(Error::TimeReversed)?;
+        if self.plant.next_event().is_none() && self.motors.is_empty() {
+            return Ok(None);
+        }
+        let (safe, _) =
+            horizon(self.motors.values().map(|m| m.tank), ticks).ok_or(Error::InvalidGraph)?;
+        Ok(Some(now + safe))
+    }
+    pub fn advance(&mut self, until: u64) -> Result<Prefix, Error> {
+        let ticks = until
+            .checked_sub(self.plant.now())
+            .ok_or(Error::TimeReversed)?;
+        let (safe, power_boundary) =
+            horizon(self.motors.values().map(|m| m.tank), ticks).ok_or(Error::InvalidGraph)?;
+        let through = self.plant.now() + safe;
+        let mut next = Vec::new();
+        for m in self.motors.values() {
+            next.push(m.tank.project(safe).ok_or(Error::InvalidGraph)?.tank);
+        }
+        let stats = self.plant.advance_to(through)?;
+        for (m, tank) in self.motors.values_mut().zip(next) {
+            m.tank = tank;
+        }
+        Ok(Prefix {
+            through,
+            power_boundary,
+            stats,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{Buffer, Graph, Operation};
+    fn setup() -> Circuit {
+        setup_with(50, 2, 0.25)
+    }
+    fn setup_with(stock: u64, amount: u32, rate: f32) -> Circuit {
+        // A fuel producer, a lava mixer and a press. Both machines share
+        // one running engine. Stock upstream is not already in the engine.
+        let bins = [
+            ("crude", stock),
+            ("gas", stock * 2),
+            ("stone", stock * 2),
+            ("lava", 200),
+            ("flint", stock * 2),
+            ("gravel", stock),
+            ("andesite", stock),
+        ]
+        .map(|(key, capacity)| Buffer {
+            key: key.into(),
+            capacity,
+        })
+        .into_iter()
+        .collect();
+        let ops = vec![
+            Operation {
+                inputs: vec![(0, 1)],
+                output: (1, 2),
+                ticks: 3,
+            },
+            Operation {
+                inputs: vec![(2, 1)],
+                output: (3, 50),
+                ticks: 2,
+            },
+            Operation {
+                inputs: vec![(3, 100), (4, 2), (5, 1)],
+                output: (6, 1),
+                ticks: 4,
+            },
+        ];
+        let mut p = Graph::new(bins, ops).unwrap().start(0);
+        for (i, n) in [(0, stock), (2, stock * 2), (4, stock * 2), (5, stock)] {
+            p.insert(i, n).unwrap();
+        }
+        let pos = [0; 3];
+        let motor = Motor {
+            supply: 1,
+            fluid: "gas".into(),
+            capacity: 1000,
+            tank: Tank {
+                amount,
+                rate,
+                debt: 0.,
+            },
+        };
+        Circuit::compile(p, &[None, Some(pos), Some(pos)], [(pos, motor)].into()).unwrap()
+    }
+    #[test]
+    #[ignore = "manual scaling bench, outside the server"]
+    fn scale_circuits() {
+        use std::{hint::black_box, time::Instant};
+        // Enough materials and energy to stay busy throughout. Compare
+        // equal initial snapshots, excluding construction on both paths.
+        const TICKS: u64 = 1000;
+        for copies in [10, 100, 1000, 10000] {
+            let mut timings = [Vec::new(), Vec::new()];
+            for trial in 0..6 {
+                let mut reference = (0..copies)
+                    .map(|_| setup_with(1000, 1000, 0.1))
+                    .collect::<Vec<_>>();
+                let mut fast = (0..copies)
+                    .map(|_| setup_with(1000, 1000, 0.1))
+                    .collect::<Vec<_>>();
+                let mut skipped = 0;
+                for method in [trial % 2, 1 - trial % 2] {
+                    let start = Instant::now();
+                    if method == 0 {
+                        for c in &mut reference {
+                            let motor = c.motors.get_mut(&[0; 3]).unwrap();
+                            for t in 1..=TICKS {
+                                c.plant.interval(t);
+                                motor.tank.debt += motor.tank.rate;
+                                if motor.tank.debt >= 1.0 {
+                                    motor.tank.debt -= 1.;
+                                    motor.tank.amount -= 1;
+                                }
+                            }
+                        }
+                        black_box(&reference);
+                    } else {
+                        for c in &mut fast {
+                            let prefix = c.advance(TICKS).unwrap();
+                            assert_eq!(prefix.through, TICKS);
+                            skipped += prefix.stats.skipped_ticks;
+                        }
+                        black_box(&fast);
+                    }
+                    if trial > 0 {
+                        timings[method].push(start.elapsed().as_nanos());
+                    }
+                }
+                for (a, b) in reference.iter().zip(&fast) {
+                    assert_eq!(a.plant, b.plant);
+                    assert_eq!(a.motor([0; 3]).unwrap().tank, b.motor([0; 3]).unwrap().tank);
+                }
+                if trial == 5 {
+                    let [slow, quick] = timings.each_mut().map(|x| {
+                        x.sort();
+                        x[2]
+                    });
+                    println!(
+                        "copies={copies} tick_ns={slow} fast_ns={quick} skipped={skipped} each={}",
+                        fast[0].plant.stocks()[6].available
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scheduled_group_wakes_once_and_sleeps_without_a_clock() {
+        use crate::math::runtime::Schedule;
+        let mut q = Schedule::default();
+        let c = setup();
+        let pos = [0; 3];
+        let target = [1; 3];
+        assert!(
+            q.park([pos, target].into(), c.wake_at(500).unwrap(), c)
+                .is_ok()
+        );
+        assert!(q.due(6).is_none());
+        let (tick, mut c) = q.due(7).unwrap();
+        assert_eq!(c.advance(tick).unwrap().through, 7);
+        assert_eq!(c.wake_at(500).unwrap(), Some(7)); // host must decide
+        c.transfer(pos, 4).unwrap();
+        assert_eq!(c.wake_at(500).unwrap(), Some(23));
+        assert!(q.park([pos, target].into(), Some(23), c).is_ok());
+        let mut changed = q.take(target).unwrap();
+        changed.advance(11).unwrap();
+        assert_eq!(changed.advance(9).err(), Some(Error::TimeReversed));
+        assert!(q.due(23).is_none());
+        let empty = Graph::new(
+            vec![
+                Buffer {
+                    key: "a".into(),
+                    capacity: 1,
+                },
+                Buffer {
+                    key: "b".into(),
+                    capacity: 1,
+                },
+            ],
+            vec![Operation {
+                inputs: vec![(0, 1)],
+                output: (1, 1),
+                ticks: 2,
+            }],
+        )
+        .unwrap()
+        .start(0);
+        let sleeping = Circuit::compile(empty, &[None], BTreeMap::new()).unwrap();
+        assert_eq!(sleeping.wake_at(u64::MAX).unwrap(), None);
+        assert!(q.park([pos, target].into(), None, sleeping).is_ok());
+        assert!(q.due(u64::MAX).is_none());
+        let (mut plant, motors) = q.take(pos).unwrap().into_parts();
+        plant.advance_to(100).unwrap();
+        plant.insert(0, 1).unwrap();
+        let restarted = Circuit::compile(plant, &[None], motors).unwrap();
+        assert_eq!(restarted.wake_at(140).unwrap(), Some(140));
+    }
+
+    #[test]
+    fn combustion_and_shared_resources_match_tick_reference() {
+        let mut plan = setup();
+        assert!(plan.affected(&[], &[1]));
+        let first = plan.advance(1000).unwrap();
+        assert!(first.power_boundary);
+        assert_eq!(first.through, 7);
+        assert_eq!(plan.motor([0; 3]).unwrap().tank.amount, 1);
+        assert_eq!(plan.plant().stocks()[1].available, 4);
+        assert_eq!(plan.advance(1000).unwrap().through, 7);
+        assert_eq!(plan.transfer([0; 3], 9).unwrap(), 4);
+        assert_eq!(plan.transfer([0; 3], 9).unwrap(), 0);
+        assert_eq!(plan.advance(1000).unwrap().through, 23);
+        assert_eq!(plan.transfer([0; 3], 10).unwrap(), 10);
+        let mut reference = setup();
+        for t in 1..=62 {
+            reference.advance(t).unwrap();
+            if t == 7 || t == 23 {
+                reference.transfer([0; 3], 10).unwrap();
+            }
+        }
+        plan.advance(62).unwrap();
+        assert_eq!(plan.plant(), reference.plant());
+        assert_eq!(
+            plan.motor([0; 3]).unwrap().tank,
+            reference.motor([0; 3]).unwrap().tank
+        );
+        assert_eq!(plan.plant().stocks()[6].available, 14);
+        assert_eq!(plan.plant().stocks()[1].available + 14, 40);
+    }
+}

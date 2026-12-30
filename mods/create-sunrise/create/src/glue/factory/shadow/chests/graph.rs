@@ -33,6 +33,7 @@ enum Link {
 struct Snapshot {
     edges: BTreeSet<(Node, Node, Link)>,
     unknown: BTreeSet<Node>,
+    supplies: BTreeMap<Pos, Pos>,
 }
 
 impl Snapshot {
@@ -55,6 +56,7 @@ impl Snapshot {
         {
             return None;
         }
+        self.supplies.insert(engine, tank);
         let mut last = Node::Tank(tank);
         for p in source.path {
             let next = if d.fluid_transport.pumps.contains_key(&p) {
