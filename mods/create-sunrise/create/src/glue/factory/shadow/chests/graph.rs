@@ -49,8 +49,14 @@ impl Snapshot {
     fn fuel(&mut self, w: &CreateWorld, dim: usize, engine: Pos) -> Option<Vec<Pos>> {
         let d = w.dims.get(dim)?;
         let (fluid, _) = d.diesel.engines.get(&engine)?.tank?;
-        let source = pipes::supply(&d.fluid_transport, engine, fluid, &mut self.watch)?;
-        let (tank, m) = w.tank(dim, source.tank)?;
+        let (tank, paths) =
+            pipes::feeds(&d.fluid_transport, engine, fluid, &mut self.watch, |p| {
+                Some(w.tank(dim, p)?.0)
+            })?;
+        let (controller, m) = w.tank(dim, tank)?;
+        if controller != tank {
+            return None;
+        }
         self.watch
             .extend(create_engine::tank::blocks(tank, m.width, m.height));
         if m.tank.fluid != Some(fluid)
@@ -61,19 +67,23 @@ impl Snapshot {
             return None;
         }
         self.supplies.insert(engine, tank);
-        let mut last = Node::Tank(tank);
-        for p in source.path {
-            let next = if d.fluid_transport.pumps.contains_key(&p) {
-                Node::Pump(p)
-            } else {
-                Node::Pipe(p)
-            };
-            self.edges.insert((last, next, Link::Fluid(fluid.key())));
-            last = next;
+        let mut pumps = BTreeSet::new();
+        for source in paths {
+            pumps.extend(source.pumps);
+            let mut last = Node::Tank(tank);
+            for p in source.path {
+                let next = if d.fluid_transport.pumps.contains_key(&p) {
+                    Node::Pump(p)
+                } else {
+                    Node::Pipe(p)
+                };
+                self.edges.insert((last, next, Link::Fluid(fluid.key())));
+                last = next;
+            }
+            self.edges
+                .insert((last, Node::Generator(engine), Link::Fluid(fluid.key())));
         }
-        self.edges
-            .insert((last, Node::Generator(engine), Link::Fluid(fluid.key())));
-        Some(source.pumps)
+        Some(pumps.into_iter().collect())
     }
 
     fn power(&mut self, w: &CreateWorld, dim: usize, parts: [(Pos, Node); 2]) {
