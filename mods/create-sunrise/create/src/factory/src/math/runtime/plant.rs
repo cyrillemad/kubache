@@ -17,6 +17,43 @@ pub struct Motor {
     pub fluid: String,
     pub capacity: u32,
     pub tank: Tank,
+    /// Confirmed additional whole mB consumed per powered turn from this
+    /// controller (e.g. a steady burner). Rebind on any demand change.
+    pub auxiliary_mb: u32,
+}
+
+impl Motor {
+    // Keep engine debt independent of any whole-unit withdrawals.
+    fn remaining(&self, ticks: u64) -> Option<Tank> {
+        let mut tank = self.tank.project(ticks)?.tank;
+        let used = ticks.checked_mul(u64::from(self.auxiliary_mb))?;
+        tank.amount = tank.amount.saturating_sub(u32::try_from(used).ok()?);
+        Some(tank)
+    }
+
+    fn safe_ticks(&self, ticks: u64) -> Option<u64> {
+        if self.auxiliary_mb == 0 {
+            return Some(horizon([self.tank], ticks)?.0);
+        }
+        // Between transfers both consumers only withdraw. Search only if
+        // the endpoint is already dry. Leave the last unit to the host.
+        let mut hi = ticks.min(u64::from(
+            (self.tank.amount.checked_sub(1)?) / self.auxiliary_mb,
+        ));
+        if self.remaining(hi)?.amount > 0 {
+            return Some(hi);
+        }
+        let mut lo = 0;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.remaining(mid)?.amount > 0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
+    }
 }
 
 /// Earliest uncertain turn for a group of shared engines. At most one
@@ -102,6 +139,11 @@ impl Circuit {
             plan,
         })
     }
+    fn powered_ticks(&self, ticks: u64) -> Result<u64, Error> {
+        self.motors.values().try_fold(ticks, |limit, motor| {
+            motor.safe_ticks(limit).ok_or(Error::InvalidGraph)
+        })
+    }
     pub fn plant(&self) -> &Plant {
         &self.plant
     }
@@ -129,20 +171,19 @@ impl Circuit {
         if self.plant.next_event().is_none() && self.motors.is_empty() {
             return Ok(None);
         }
-        let (safe, _) =
-            horizon(self.motors.values().map(|m| m.tank), ticks).ok_or(Error::InvalidGraph)?;
+        let safe = self.powered_ticks(ticks)?;
         Ok(Some(now + safe))
     }
     pub fn advance(&mut self, until: u64) -> Result<Prefix, Error> {
         let ticks = until
             .checked_sub(self.plant.now())
             .ok_or(Error::TimeReversed)?;
-        let (safe, power_boundary) =
-            horizon(self.motors.values().map(|m| m.tank), ticks).ok_or(Error::InvalidGraph)?;
+        let safe = self.powered_ticks(ticks)?;
+        let power_boundary = safe < ticks;
         let through = self.plant.now() + safe;
         let mut next = Vec::new();
         for m in self.motors.values() {
-            next.push(m.tank.project(safe).ok_or(Error::InvalidGraph)?.tank);
+            next.push(m.remaining(safe).ok_or(Error::InvalidGraph)?);
         }
         let stats = self.plant.advance_to(through)?;
         for (m, tank) in self.motors.values_mut().zip(next) {
@@ -237,6 +278,7 @@ mod tests {
         }
         let pos = [0; 3];
         let motor = Motor {
+            auxiliary_mb: 0,
             supply: 1,
             fluid: "gas".into(),
             capacity: 1000,
@@ -388,6 +430,7 @@ mod tests {
             }
             let id = [1, 0, 0];
             let motor = Motor {
+                auxiliary_mb: 0,
                 supply: 1,
                 fluid: "gas".into(),
                 capacity: 64,

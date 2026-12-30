@@ -46,6 +46,7 @@ fn site(stock: u64, tank: Tank, two: bool) -> Circuit {
         supply: 1,
         fluid: "gas".into(),
         capacity: 32,
+        auxiliary_mb: 0,
         tank,
     };
     let mut motors = std::collections::BTreeMap::from([(A, motor.clone())]);
@@ -53,6 +54,45 @@ fn site(stock: u64, tank: Tank, two: bool) -> Circuit {
         motors.insert(B, motor);
     }
     Circuit::compile(p, &[Some(A), Some(if two { B } else { A })], motors).unwrap()
+}
+
+#[test]
+fn shared_burner_opens_a_full_tank_before_the_first_engine_drain() {
+    let c = site(
+        100,
+        Tank {
+            amount: 32,
+            rate: 0.125,
+            debt: 0.,
+        },
+        false,
+    );
+    let (plant, mut motors) = c.into_parts();
+    motors.get_mut(&A).unwrap().auxiliary_mb = 1;
+    let mut c = Circuit::compile(plant, &[Some(A), Some(A)], motors).unwrap();
+    // The refinery produces two mB before the first engine drain.
+    let run = c
+        .advance_pumped(
+            5,
+            &[Pump {
+                first: 5,
+                every: 100,
+                ..FEED
+            }],
+        )
+        .unwrap();
+    assert_eq!(run.moved, 2);
+    assert_eq!(c.motor(A).unwrap().tank.amount, 29);
+    assert_eq!(c.wake_at(100).unwrap(), Some(30));
+    assert_eq!(c.advance(100).unwrap().through, 30);
+    assert_eq!(
+        c.motor(A).unwrap().tank,
+        Tank {
+            amount: 1,
+            debt: 0.75,
+            rate: 0.125
+        }
+    );
 }
 
 fn initial() -> Tank {

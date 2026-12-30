@@ -62,7 +62,7 @@ impl Pump {
             };
             wait = u64::from(producer);
         }
-        if m.tank.amount == m.capacity {
+        if m.tank.amount == m.capacity && m.auxiliary_mb == 0 {
             // Simulate one mB with identical fractional debt to find the
             // first usable slot, including f32 rounding.
             let drain = Tank {
