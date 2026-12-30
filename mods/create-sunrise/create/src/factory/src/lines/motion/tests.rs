@@ -143,6 +143,65 @@ impl Rig {
 }
 
 #[test]
+fn a_blocked_train_stays_exact_until_press_release_in_both_directions() {
+    for speed in [0.2, -0.2] {
+        let sign = f32::signum(speed);
+        let make = || {
+            let mut r = Rig::new(speed, &[10.5, 10.5 - sign, 10.5 - 2. * sign]);
+            r.world.machines.insert(
+                10,
+                Machine::Press {
+                    ticks: 200,
+                    outputs: vec![],
+                },
+            );
+            let head = r.l.items(r.id).find(|v| v.pos == 10.5).unwrap().uid;
+            r.l.set_locked(r.id, head, true, &mut r.j);
+            r.tick();
+            r
+        };
+        let mut a = make();
+        let mut b = make();
+        assert_eq!(
+            b.l.project_motion(|_, _, seg, _| {
+                assert_eq!(seg, Some(10));
+                20
+            }),
+            1
+        );
+        for _ in 0..15 {
+            a.tick();
+            b.tick();
+            assert_eq!(
+                a.l.items(a.id).collect::<Vec<_>>(),
+                b.l.items(b.id).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                a.j.drain().collect::<Vec<_>>(),
+                b.j.drain().collect::<Vec<_>>()
+            );
+        }
+        b.l.rouse(b.id);
+        assert_eq!(b.l.take_projected_steps(), [0, 15]);
+        for r in [&mut a, &mut b] {
+            r.world.machines.insert(10, Machine::Eat);
+            r.tick();
+        }
+        assert_eq!(
+            a.l.items(a.id).collect::<Vec<_>>(),
+            b.l.items(b.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            a.j.drain().collect::<Vec<_>>(),
+            b.j.drain().collect::<Vec<_>>()
+        );
+        let mut gap = make();
+        gap.l.place(gap.id, item(10.5 - 4. * sign), &mut gap.j);
+        assert_eq!(gap.l.project_motion(|_, _, _, _| 20), 0);
+    }
+}
+
+#[test]
 fn exact_positions_and_journal_at_every_read_including_clock_wrap() {
     for speed in [1. / 480., 0.07, 0.2, 0.499, -1. / 480., -0.07, -0.2, -0.499] {
         let start = if speed > 0. {

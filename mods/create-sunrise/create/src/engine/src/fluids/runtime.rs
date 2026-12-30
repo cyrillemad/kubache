@@ -504,7 +504,13 @@ impl Transport {
     }
 
     fn tick_behaviour(&mut self, host: &mut impl Host, pos: Pos) -> Option<(Fluid, Fluid)> {
-        let phase = self.pipes.get(&pos)?.phase;
+        let pipe = self.pipes.get(&pos)?;
+        // Pressure refresh runs before this test. Never sleep through a
+        // missing neighbour, a handler's manage() or a network teardown.
+        if dormant(pipe) {
+            return None;
+        }
+        let phase = pipe.phase;
         if phase == UpdatePhase::WaitForPumps {
             self.pipes.get_mut(&pos)?.phase = UpdatePhase::FlipFlows;
         } else {
@@ -599,6 +605,16 @@ impl Transport {
         None
     }
 }
+fn dormant(pipe: &FluidTransportBehaviour) -> bool {
+    pipe.phase == UpdatePhase::Idle
+        && pipe.interfaces.iter().all(|(_, c)| {
+            !c.has_pressure()
+                && c.flow.is_none()
+                && c.network.is_none()
+                && matches!(c.source, Some(Source::OtherPipe | Source::Blocked))
+        })
+}
+
 /// `FluidNetwork`: queues and frontier are live connection locations; a network
 /// waits for complete inbound and outbound half-flows before reaching any target.
 #[derive(Clone, Debug, PartialEq)]
@@ -1028,6 +1044,36 @@ mod tests {
                 .pressure(),
             [32., 0.]
         );
+    }
+
+    #[test]
+    fn dry_pipe_wakes_on_pressure_invalidation_and_unresolved_sources() {
+        let p = [0, 0, 0];
+        let mut world = World::default();
+        world.cells.insert(p, Cell::Pipe(Dir::East.bit()));
+        world.cells.insert([1, 0, 0], Cell::Pipe(Dir::West.bit()));
+        let mut transport = register(&world);
+        for _ in 0..5 {
+            level_tick(&mut transport, &mut world);
+        }
+        assert!(dormant(&transport.pipes[&p]));
+        let snapshot = transport.clone();
+        for _ in 0..40 {
+            transport.tick_pipe(&mut world, p);
+        }
+        assert_eq!(snapshot, transport);
+        let pipe = transport.pipes.get_mut(&p).unwrap();
+        pipe.interfaces[0].1.set_pressure([1., 0.]);
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.set_pressure([0., 0.]);
+        pipe.interfaces[0].1.source = None;
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.source = Some(Source::handler());
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.source = Some(Source::Blocked);
+        assert!(dormant(pipe));
+        pipe.phase = UpdatePhase::WaitForPumps;
+        assert!(!dormant(pipe));
     }
 
     #[test]

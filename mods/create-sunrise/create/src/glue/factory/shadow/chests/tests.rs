@@ -180,7 +180,27 @@ fn graph_edit_returns_current_items_before_another_turn() {
     check_window(WindowCase::Interrupt);
 }
 
+#[test]
+fn continuous_feed_can_skip_a_packed_press_queue() {
+    let (reference, _) = check_speed(WindowCase::Drain, 16);
+    let (actual, skipped) = check_speed(WindowCase::Live, 16);
+    assert_eq!(actual.len(), reference.len());
+    for (i, (a, b)) in actual.iter().zip(&reference).enumerate() {
+        assert_eq!(a, b, "tick {}", i + 2);
+    }
+    println!(
+        "{} dense turns, {} motion and {} held",
+        actual.len(),
+        skipped[0],
+        skipped[1]
+    );
+    assert!(skipped[1] > 0);
+}
+
 fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
+    check_speed(case, 96)
+}
+fn check_speed(case: WindowCase, rpm: i32) -> (LiveTrace, [u64; 2]) {
     let live = matches!(
         case,
         WindowCase::Live | WindowCase::SingleLive | WindowCase::Interrupt
@@ -189,7 +209,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
     let total = if single { 1 } else { 4 };
     let mut trace = Vec::new();
     let mut skipped = [0; 2];
-    let mut w = crate::glue::factory::bridge::parity::long_belt_world(5, 96);
+    let mut w = crate::glue::factory::bridge::parity::long_belt_world(5, rpm);
     let c = [0, 8, 0];
     let route = Route {
         source: [0, 9, -1],
@@ -214,10 +234,10 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
         shaft
     };
     w.apply_block_change(0, motor, 0, 10, false);
-    parity::set_motor(&mut w, motor, 96);
+    parity::set_motor(&mut w, motor, rpm);
     parity::transport_walk(&mut w);
     w.tick(0, &mut Vec::new());
-    assert_eq!(w.speed(0, [0, 10, 2]), Some(96.0));
+    assert_eq!(w.speed(0, [0, 10, 2]), Some(rpm as f32));
     let mut s = Store::default();
     s.attach(c, Inventory::from_saved(Vec::new(), true));
     s.set_shape(
@@ -229,7 +249,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
             slope: Slope::Horizontal,
         },
     );
-    s.set_speed(c, 0.2);
+    s.set_speed(c, rpm as f32 / 480.);
     let mut item = Item::new("iron", 1, 0, false);
     item.inserted_from = Some(Dir::South);
     s.add_all(c, vec![item]);
@@ -251,7 +271,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
     let mut chains = Chains::default();
     let records = s.take_records();
     chains.observe(1, &s, &records, &mut events, |_, _, _| {
-        Some((96.0, "sheet".into()))
+        Some((rpm as f32, "sheet".into()))
     });
     let line = chains.sites[&c].line;
     let sync = |w: &mut create_engine::world::CreateWorld, rig: &Rig, now: u64, next: u64| {
@@ -315,7 +335,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
     let mut next = 10;
     let mut left = total - 1;
     let mut boundaries = None;
-    for now in 2..=500 {
+    for now in 2..=1200 {
         let mut events = Events::default();
         if case == WindowCase::Storage && now == 2 {
             chains.graph.changed([0, 9, 6]); // new neighbour of the target
@@ -341,7 +361,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
             );
             next = now + 9;
         }
-        rig.press.tick(96.);
+        rig.press.tick(rpm as f32);
         if live {
             sync(&mut w, &rig, now, next);
             chains.before_live(&w, 0, &mut s);
@@ -354,7 +374,7 @@ fn check_window(case: WindowCase) -> (LiveTrace, [u64; 2]) {
         sync(&mut w, &rig, now, next);
         chains.graph.verify(now, &s, &events, &w, 0, &chains.sites);
         chains.observe(now, &s, &records, &mut events, |_, _, _| {
-            Some((96.0, "sheet".into()))
+            Some((rpm as f32, "sheet".into()))
         });
         chains
             .graph

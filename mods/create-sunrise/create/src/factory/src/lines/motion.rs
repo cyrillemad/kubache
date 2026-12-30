@@ -27,7 +27,16 @@ impl Lines {
     }
 
     fn stationary(&self, i: usize) -> bool {
-        self.flags[self.items_start[i] as usize] & LOCKED != 0
+        self.flags[self.front_index(i)] & LOCKED != 0
+    }
+
+    fn front_index(&self, i: usize) -> usize {
+        let start = self.items_start[i] as usize;
+        if self.speed[i] > 0. {
+            start + self.items_len[i] as usize - 1
+        } else {
+            start
+        }
     }
 
     /// On the first intermediate read, retain just the numeric trajectory
@@ -84,6 +93,8 @@ impl Lines {
     /// Called only between phases. The owner supplies a confirmed horizon
     /// in future ticks, zero on refusal. For a held stack it must also
     /// recheck the actual press before each phase and rouse on any change.
+    /// The inlet must face along the belt, so its offer to a waiting
+    /// follower is a no-op. An actual insertion wakes the entire line.
     /// No callback for unrelated shapes or for already projected lines.
     pub fn project_motion(
         &mut self,
@@ -138,11 +149,24 @@ impl Lines {
         let start = self.items_start[i] as usize;
         let end = start + self.items_len[i] as usize;
         if self.stationary(i) {
-            return (end == start + 1
-                && self.flags[start] == LOCKED
-                && self.count[start] == 1
-                && self.pos[start] as i32 == i32::from(segment))
-            .then_some((MOVED_EVERY - 1, Some(segment)));
+            let front = self.front_index(i);
+            if self.pos[front] as i32 != i32::from(segment) {
+                return None;
+            }
+            // tick::step returns before moving each follower when its
+            // predecessor is within one block. The held head cannot move
+            // before the owner reports impact, release or a power change.
+            for j in start..end {
+                let flags = if j == front { LOCKED } else { 0 };
+                if self.flags[j] != flags
+                    || self.count[j] != 1
+                    || !(0.0..f32::from(len)).contains(&self.pos[j])
+                    || (j > start && !(0.0..=1.0).contains(&(self.pos[j] - self.pos[j - 1])))
+                {
+                    return None;
+                }
+            }
+            return Some((MOVED_EVERY - 1, Some(segment)));
         }
         if self.moved_at[i] == u32::MAX {
             return None;

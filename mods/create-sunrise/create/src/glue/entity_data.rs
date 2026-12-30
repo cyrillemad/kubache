@@ -320,47 +320,68 @@ pub fn swapped(dim: usize, pos: [i32; 3], old: u32, new: u32) -> bool {
     })
 }
 
+type Column = BTreeMap<[i32; 3], Record>;
+
 fn changed(level: LevelRef, chunk: [i32; 2], fresh: Vec<([i32; 3], Record)>) -> Vec<[i32; 3]> {
-    let mut fresh: HashMap<[i32; 3], Record> = fresh.into_iter().collect();
     let live = super::probe::net_fix(7);
     RECORDS.with_borrow_mut(|r| {
-        let mut changed: Vec<[i32; 3]> = match r.0.get_mut(&(level, chunk)) {
-            Some(column) => {
-                super::probe::count("entity_data.records_scanned", column.len() as u64);
-                column
-                    .iter_mut()
-                    .filter_map(|(p, old)| {
-                        let new = fresh.remove(p).unwrap_or(Record {
-                            block: old.block,
-                            fields: Compound::new(),
-                        });
-                        if *old == new {
-                            return None;
-                        }
-                        let counts = !(live && only_live_keys_differ(old, &new));
-                        if super::probe::on() {
-                            if counts {
-                                count_changed_keys(old, &new);
-                            } else {
-                                super::probe::count("entity_data.live_only", 1);
-                            }
-                        }
-                        *old = new;
-                        counts.then_some(*p)
-                    })
-                    .collect()
-            }
-            None => Vec::new(),
+        let key = (level, chunk);
+        if fresh.is_empty() && !r.0.contains_key(&key) {
+            return Vec::new();
+        }
+        let column = r.0.entry(key).or_default();
+        super::probe::count("entity_data.records_scanned", column.len() as u64);
+        merge_column(column, fresh, live)
+    })
+}
+
+// Entities already arrive in position order. Walk both sides once without
+// a second hash table. A missing record clears its fields exactly once.
+// Column-only invalidations still require a complete subsystem snapshot.
+fn merge_column(column: &mut Column, fresh: Vec<([i32; 3], Record)>, live: bool) -> Vec<[i32; 3]> {
+    debug_assert!(fresh.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let mut incoming = fresh.into_iter().peekable();
+    let mut dirty = Vec::new();
+    let mut added = Vec::new();
+    for (&pos, old) in column.iter_mut() {
+        while incoming.peek().is_some_and(|(p, _)| *p < pos) {
+            added.push(incoming.next().unwrap());
+        }
+        let new = match incoming.next_if(|(p, _)| *p == pos) {
+            Some((_, record)) => record,
+            None if old.fields.is_empty() => continue,
+            None => Record {
+                block: old.block,
+                fields: Compound::new(),
+            },
         };
-        for (p, new) in fresh {
-            if !new.fields.is_empty() {
-                r.insert(level, p, new);
-                changed.push(p);
+        if *old == new {
+            continue;
+        }
+        let counts = !(live && only_live_keys_differ(old, &new));
+        if super::probe::on() {
+            if counts {
+                count_changed_keys(old, &new);
+            } else {
+                super::probe::count("entity_data.live_only", 1);
             }
         }
-        changed.sort_unstable();
-        changed
-    })
+        *old = new;
+        if counts {
+            dirty.push(pos);
+        }
+    }
+    let before = dirty.len();
+    for (pos, record) in added.into_iter().chain(incoming) {
+        if !record.fields.is_empty() {
+            column.insert(pos, record);
+            dirty.push(pos);
+        }
+    }
+    if dirty.len() != before {
+        dirty.sort_unstable();
+    }
+    dirty
 }
 
 /// The value of `key` in the record last published for the block entity at `pos` of `level`.
@@ -409,7 +430,7 @@ fn count_changed_keys(old: &Record, new: &Record) {
 /// The records published, by level and column, so a column's save looks at its own block
 /// entities only.
 #[derive(Default)]
-struct Records(HashMap<(LevelRef, [i32; 2]), HashMap<[i32; 3], Record>>);
+struct Records(HashMap<(LevelRef, [i32; 2]), Column>);
 
 impl Records {
     fn column_of(pos: [i32; 3]) -> [i32; 2] {
@@ -511,6 +532,46 @@ pub fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_delta_matches_full_snapshot_across_removal_and_replacement() {
+        let mut column = Column::new();
+        let mut reference = Column::new();
+        for tick in 0..100 {
+            let fresh: Vec<_> = (0..64)
+                .filter(|i| (i + tick) % 11 != 0)
+                .map(|i| {
+                    let block = if i == tick {
+                        Block::Basin
+                    } else {
+                        Block::Millstone
+                    };
+                    let n = if i % 7 == 0 { tick } else { i };
+                    (
+                        [0, i, 0],
+                        Record {
+                            block,
+                            fields: Compound::from([("key".into(), Tag::Int(n))]),
+                        },
+                    )
+                })
+                .collect();
+            let mut next = reference.clone();
+            for record in next.values_mut() {
+                record.fields.clear();
+            }
+            next.extend(fresh.clone());
+            let expected: Vec<_> = next
+                .iter()
+                .filter_map(|(p, r)| (reference.get(p) != Some(r)).then_some(*p))
+                .collect();
+            assert_eq!(merge_column(&mut column, fresh, false), expected);
+            assert_eq!(column, next);
+            reference = next;
+        }
+        assert!(!merge_column(&mut column, vec![], true).is_empty());
+        assert!(merge_column(&mut column, vec![], true).is_empty());
+    }
 
     #[test]
     fn saved_fields_never_share_a_key_with_what_clients_are_sent() {
