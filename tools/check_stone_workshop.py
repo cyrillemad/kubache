@@ -60,7 +60,7 @@ def verify(text, resources, *, resumed=None):
 
     def read(x, y, z=-2308, index=0):
         rows = blocks[x, y, z]
-        if len(rows) <= index:
+        if not -len(rows) <= index < len(rows):
             raise ValueError(f"missing reading for {(x, y, z)}")
         return rows[index]
 
@@ -101,7 +101,9 @@ def verify(text, resources, *, resumed=None):
 
     # Only washed clay reaches the furnace. Its independent recipe counter
     # must agree with all finished blocks and the crafter's partial group.
-    recipes = read(713, 107, index=1)
+    # An instrumented replay may also print the full furnace before the
+    # regular final snapshot. RecipesUsed is the last reading before ledger.
+    recipes = read(713, 107, index=-1)
     fired = re.fullmatch(r'\{"minecraft:brick": (\d+)\}', recipes)
     if not fired and recipes != "{}":
         raise ValueError(f"unexpected furnace recipes: {recipes}")
