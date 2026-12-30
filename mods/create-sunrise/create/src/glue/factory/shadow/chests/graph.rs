@@ -252,6 +252,7 @@ impl Index {
         if self.pending.is_empty() && self.regroup.is_empty() {
             return;
         }
+        let _timing = crate::glue::probe::timer("factory.graph_update");
         let mut pending = std::mem::take(&mut self.pending);
         for &c in &pending {
             let Some(g) = sites

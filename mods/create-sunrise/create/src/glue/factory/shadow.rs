@@ -85,6 +85,7 @@ fn product(key: &str) -> Option<String> {
 }
 
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {
+    let _timing = crate::glue::probe::timer("factory.shadow");
     chests::after_phase(dim, now, s, w, records);
     LEVELS.with_borrow_mut(|levels| {
         let o = levels.entry(dim).or_default();

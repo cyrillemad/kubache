@@ -126,6 +126,7 @@ pub(in crate::glue::factory) fn before(w: &CreateWorld, dim: usize, s: &mut Stor
     if !enabled() {
         return;
     }
+    let _timing = crate::glue::probe::timer("factory.live");
     CHAINS.with_borrow_mut(|levels| {
         if let Some(chains) = levels.get_mut(&dim) {
             chains.before_live(w, dim, s);
@@ -134,6 +135,7 @@ pub(in crate::glue::factory) fn before(w: &CreateWorld, dim: usize, s: &mut Stor
 }
 
 pub(in crate::glue::factory) fn after(w: &CreateWorld, dim: usize, s: &mut Store, now: u64) {
+    let _timing = crate::glue::probe::timer("factory.live");
     CHAINS.with_borrow_mut(|levels| {
         if let Some(chains) = levels.get_mut(&dim) {
             chains.after_live(w, dim, s, now);

@@ -609,6 +609,9 @@ MSPT. В тесте `edit_storage_mid_batch_keeps_each_in_flight_item_once` ба
 
 ### Переключение движения ленты
 
+[Проверка на локальной копии Alpha](math-alpha-live.md) показывает стоимость
+наблюдения и переключения на сервере при плотной и одиночной подаче.
+
 В сборке с `create/math-shadow` задайте при запуске `KUBACHE_FACTORY=new`,
 `KUBACHE_MATH_SHADOW=1` и `KUBACHE_MATH_LIVE=press`. Без последнего параметра
 переключение выключено. Для допуска не нужен `KUBACHE_CREATE_PROBE=1`.
