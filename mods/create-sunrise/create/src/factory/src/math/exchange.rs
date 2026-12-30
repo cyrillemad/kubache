@@ -23,6 +23,11 @@ pub struct Image {
 /// Replacement must be atomic, conditional on the old revision and bytes,
 /// and durable before returning. An error may mean an uncertain outcome.
 pub trait Storage {
+    /// Check application-specific invariants across the entire batch before
+    /// any participant is written, including on restart.
+    fn validate(&mut self, _changes: &BTreeMap<Column, (Image, Image)>) -> io::Result<()> {
+        Ok(())
+    }
     fn read_durable(&mut self, c: Column) -> io::Result<Image>;
     fn replace(&mut self, c: Column, old: &Image, new: &Image) -> io::Result<()>;
 }
@@ -125,6 +130,7 @@ impl Exchange {
 
     /// Validate every participant before the first write, including after a crash.
     fn pending(&self, store: &mut impl Storage) -> io::Result<Vec<Column>> {
+        store.validate(&self.changes)?;
         let mut missing = Vec::new();
         for (&c, (old, new)) in &self.changes {
             let actual = store.read_durable(c)?;

@@ -27,6 +27,7 @@ mod horizon_names_tests;
 pub mod level_mods;
 mod respawn;
 mod writes;
+pub mod column_recovery;
 use writes::{EvictionWrites, Outstanding, Writer};
 
 use crate::{
