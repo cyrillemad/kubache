@@ -55,6 +55,12 @@ impl Index {
         self.touch(pos, false);
     }
 
+    // A real physical pickup can change the recipient even if its item
+    // entity merged and no longer has a trustworthy launch record.
+    pub(super) fn external_transfer(&mut self, target: Pos) {
+        self.touch(target, true);
+    }
+
     fn touch(&mut self, p: Pos, block: bool) {
         let Some(lines) = self.watches.get(&p) else {
             return;

@@ -353,6 +353,67 @@ fn repeated_restart_from_the_column_preserves_partial_strokes() {
 }
 
 #[test]
+fn restored_group_requires_every_clock_and_cannot_replay_after_return() {
+    use crate::{glue::factory::persist, platform::Tag};
+    reset();
+    let mut lines = vec![];
+    let mut tags = vec![];
+    for x in [2, 6] {
+        let mut t = sample();
+        t.shape.controller = [x, 8, 2];
+        let saved = persist::to_saved(t.shape.controller, &t.belt.to_save());
+        tags.push(t.metadata(&saved).unwrap());
+        lines.push(saved);
+    }
+    let bytes = persist::tests::write_clocks(lines, tags).unwrap();
+    let (lines, tags) = persist::tests::read_clocks(&bytes).unwrap();
+    let read = |clocks: &[Tag]| {
+        checkpoint::read(3, [0, 0], &lines, clocks);
+        loaded(3, [0, 0]);
+        STATE.with_borrow_mut(|s| s.owners.entry(3).or_default().take().len())
+    };
+    assert_eq!(read(&[tags[0].clone(), Tag::Int(0)]), 0);
+    assert_eq!(read(&tags), 2);
+    assert_eq!(read(&tags), 0);
+    STATE.with_borrow_mut(|s| s.owners.get_mut(&3).unwrap().unload([0, 0], vec![]));
+    assert_eq!(read(&tags), 2);
+    assert_eq!(lines.iter().map(|l| l.items.len()).sum::<usize>(), 2);
+    reset();
+}
+
+#[test]
+fn cached_unload_also_consumes_the_disk_admission() {
+    let mut t = sample();
+    t.shape.controller = [0, 8, 2];
+    t.route.source = [0, 9, 1];
+    let k = [0, 0];
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(t.clone(), Some(k)));
+    assert!(!owners.restore(k, vec![t.clone()]));
+    owners.loaded(k);
+    assert_eq!(owners.take().len(), 1);
+    assert!(!owners.restore(k, vec![t]));
+}
+
+#[test]
+fn restore_rejects_overlapping_middle_segments_without_partial_claims() {
+    let a = sample();
+    let mut b = a.clone();
+    b.shape.controller = [-2, 8, 2];
+    b.moving = Dir::East;
+    b.inlet_pos = [-2, 9, 2];
+    b.route.source = [-3, 9, 2];
+    b.route.target = [3, 9, 2];
+    b.press_pos = [1, 10, 2];
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(a.clone(), Some([0, 0])));
+    assert!(!owners.insert(b.clone(), Some([0, 0])));
+    owners.loaded([0, 0]);
+    assert_eq!(owners.take().len(), 1);
+    assert!(owners.insert(b, None));
+}
+
+#[test]
 fn invalid_clock_cannot_supply_an_inventory() {
     use crate::{glue::factory::persist, platform::Tag};
     let mut t = sample();

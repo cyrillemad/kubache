@@ -1,5 +1,5 @@
 //! Compile a read-only prefix from one dimension at the end of a belt phase.
-use super::super::{Events, Route, Transfer};
+use super::super::{Events, Route, Transfer, offline::proof::Proof};
 use super::{Chain, CreateWorld, Index, Node, Pos, Snapshot, Store, count, drive};
 use factory::math::component::{self, Line, Port, Projection, Stop};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -132,6 +132,7 @@ impl Fuel {
 
 pub(super) struct Window {
     projection: Projection,
+    proof: Option<Proof>,
     fuel: Fuel,
     members: BTreeSet<Pos>,
     actual: BTreeMap<Pos, (u64, u64)>,
@@ -189,6 +190,13 @@ impl Index {
     #[cfg(test)]
     pub(in crate::glue::factory::shadow::chests) fn results(&self) -> (usize, usize) {
         self.checks.results
+    }
+    #[cfg(test)]
+    pub(in crate::glue::factory::shadow::chests) fn has_proof(&self, c: Pos) -> bool {
+        self.checks
+            .windows
+            .get(c)
+            .is_some_and(|w| w.proof.is_some())
     }
     #[cfg(test)]
     pub(in crate::glue::factory::shadow::chests) fn deadline(&self, c: Pos) -> Option<u64> {
@@ -265,7 +273,17 @@ impl Index {
             if !paths_ok {
                 self.pending.extend(r.lines.keys().copied());
             }
-            let ok = t == now
+            let physical = if t == now
+                && paths_ok
+                && fuel_ok
+                && let Some(proof) = window.proof
+            {
+                Some(proof.verify(w, dim, s, &r))
+            } else {
+                None
+            };
+            let ok = physical != Some(false)
+                && t == now
                 && r.lines.iter().all(|(&c, d)| {
                     let Some(line) = sites.get(&c) else {
                         return false;
@@ -287,6 +305,16 @@ impl Index {
                     });
                     window.actual[&c] == (d.taken, d.given) && actual == Some(d.in_flight)
                 });
+            if physical.is_some() {
+                count(
+                    if ok {
+                        "factory.physical_verified"
+                    } else {
+                        "factory.physical_mismatch"
+                    },
+                    r.lines.len() as u64,
+                );
+            }
             count(
                 if !ok {
                     "factory.component_mismatch"
@@ -383,7 +411,22 @@ impl Index {
         fuel.advance(projection.through - now)?;
         let members = nodes.into_iter().map(Node::pos).collect();
         let actual = group.iter().map(|&c| (c, (0, 0))).collect();
+        let proof = if projection.through > now {
+            let candidate = Proof::capture(w, dim, s, sites, &lines, now);
+            count(
+                if candidate.is_some() {
+                    "factory.physical_candidates"
+                } else {
+                    "factory.physical_rejected"
+                },
+                lines.len() as u64,
+            );
+            candidate
+        } else {
+            None
+        };
         Some(Window {
+            proof,
             projection,
             fuel,
             members,

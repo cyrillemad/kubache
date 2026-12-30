@@ -1,4 +1,5 @@
 use super::*;
+mod restart;
 use std::fs;
 const S: &str = "world-a/overworld";
 
@@ -25,10 +26,14 @@ impl Disk {
         self.root.join(format!("{}-{}.bin", c[0], c[1]))
     }
     fn save(&self, c: Column, img: &Image) {
-        let mut f = File::create(self.path(c)).unwrap();
+        let staging = self.path(c).with_extension("staging");
+        let mut f = File::create(&staging).unwrap();
         f.write_all(&img.revision.to_le_bytes()).unwrap();
         f.write_all(&img.data).unwrap();
         f.sync_all().unwrap();
+        drop(f);
+        fs::rename(staging, self.path(c)).unwrap();
+        sync_directory(&self.root).unwrap();
     }
 }
 impl Drop for Disk {

@@ -16,6 +16,28 @@ impl Route {
 }
 
 impl Ticket {
+    // The outlet and every intermediate segment belong to this line too.
+    // A competing claim on one of them must not survive a restart.
+    pub(super) fn resources(&self) -> BTreeSet<Pos> {
+        let c = self.shape.controller;
+        let [x, y, z] = c;
+        let [dx, _, dz] = self.moving.offset();
+        let sign = if self.speed > 0. { 1 } else { -1 };
+        let mut positions = BTreeSet::from([
+            c,
+            self.inlet_pos,
+            self.press_pos,
+            self.route.source,
+            self.route.target,
+        ]);
+        for i in 0..i32::from(self.shape.length) {
+            positions.insert([x + dx * sign * i, y, z + dz * sign * i]);
+        }
+        let [u, v, w] = self.route.target;
+        positions.insert([u - dx, v, w - dz]);
+        positions
+    }
+
     pub(super) fn local_writes(&self, taken: u32, given: u32) -> bool {
         let home = column(self.shape.controller);
         column(self.press_pos) == home
@@ -39,16 +61,42 @@ pub(super) struct Owners {
     index: HashMap<Chunk, BTreeSet<Pos>>,
     claims: HashMap<Pos, Pos>,
     ready: BTreeSet<Pos>,
+    restored: BTreeSet<Chunk>,
 }
 
 impl Owners {
-    pub(super) fn insert(&mut self, t: Ticket, missing: Option<Chunk>) -> bool {
-        let c = t.shape.controller;
-        let resources = [c, t.route.source, t.route.target, t.press_pos, t.inlet_pos];
-        if resources.iter().any(|p| self.claims.contains_key(p)) {
+    // One disk admission per loaded column. Preflight *all* claims before
+    // registering any. An existing unload ticket remains authoritative.
+    pub(super) fn restore(&mut self, chunk: Chunk, tickets: Vec<Ticket>) -> bool {
+        if tickets.is_empty() || !self.restored.insert(chunk) {
             return false;
         }
-        for p in resources {
+        let mut seen = BTreeSet::new();
+        if tickets.iter().any(|t| {
+            t.resources()
+                .iter()
+                .any(|p| column(*p) != chunk || self.claims.contains_key(p) || !seen.insert(*p))
+        }) {
+            return false;
+        }
+        for ticket in tickets {
+            // No callbacks or competing access after the validation pass.
+            self.register(ticket, Some(chunk));
+        }
+        true
+    }
+
+    pub(super) fn insert(&mut self, t: Ticket, missing: Option<Chunk>) -> bool {
+        if t.resources().iter().any(|p| self.claims.contains_key(p)) {
+            return false;
+        }
+        self.register(t, missing);
+        true
+    }
+
+    fn register(&mut self, t: Ticket, missing: Option<Chunk>) {
+        let c = t.shape.controller;
+        for p in t.resources() {
             self.claims.insert(p, c);
         }
         for chunk in t.route.columns() {
@@ -62,12 +110,11 @@ impl Owners {
                 missing: missing.map(|k| BTreeSet::from([k])),
             },
         );
-        true
     }
 
     fn remove(&mut self, c: Pos) -> Ticket {
         let t = self.entries.remove(&c).unwrap().ticket;
-        for p in [c, t.route.source, t.route.target, t.press_pos, t.inlet_pos] {
+        for p in t.resources() {
             self.claims.remove(&p);
         }
         for k in t.route.columns() {
@@ -93,6 +140,7 @@ impl Owners {
     }
 
     pub(super) fn unload(&mut self, k: Chunk, sites: Vec<Ticket>) {
+        self.restored.remove(&k);
         for c in self.index.get(&k).cloned().unwrap_or_default() {
             self.ready.remove(&c);
             let entry = self.entries.get_mut(&c).unwrap();

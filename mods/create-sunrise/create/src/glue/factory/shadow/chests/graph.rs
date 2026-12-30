@@ -378,6 +378,13 @@ pub(crate) fn received(
     if !crate::glue::probe::on() {
         return;
     }
+    if after < stack.count() as u32 {
+        super::CHAINS.with_borrow_mut(|levels| {
+            if let Some(chains) = levels.get_mut(&lv.dim) {
+                chains.graph.external_transfer(target);
+            }
+        });
+    }
     let route = DROPS.with_borrow_mut(|m| {
         let w = m.get_mut(&id)?;
         let key = super::items::key_of(&*lv.host, stack);

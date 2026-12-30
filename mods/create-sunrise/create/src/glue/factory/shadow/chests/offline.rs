@@ -5,10 +5,12 @@ mod commit;
 pub(super) mod drive;
 mod exchange;
 mod parking;
+pub(super) mod proof;
 mod simulate;
 #[cfg(test)]
 pub(super) mod tests;
 use super::{CHAINS, Chain, Route, Store, items, route, run};
+use crate::glue::owned::LevelLists;
 use crate::glue::{
     factory::{
         bridge::{self, side::OldWorld, store::dir_to_core},
@@ -59,6 +61,7 @@ impl Ticket {
         dim: usize,
         s: &Store,
         chain: &Chain,
+        at: u64,
         game_tick: u64,
     ) -> Option<Self> {
         let r = chain.run.as_ref()?;
@@ -109,7 +112,6 @@ impl Ticket {
         {
             return None;
         }
-        let at = phase::completed(dim);
         let last = r.batch.feed(r.fed.checked_sub(1)?)?;
         let cooldown =
             u64::from(funnel::EXTRACTION_COOLDOWN).saturating_sub(at.checked_sub(last)?) as u32;
@@ -177,6 +179,54 @@ impl Ticket {
             && p.finished == self.press.finished;
         same && bridge::read_store(dim, |s| s.export(c).is_some_and(|i| i.saved_eq(&self.belt)))
             == Some(true)
+    }
+
+    // Even in the explicit closed-world mode, never advance an unaccounted
+    // motor, an input crossing a column, or an occupied production area.
+    fn can_publish(&self, lv: &ServerLevel<'_>) -> bool {
+        let c = self.shape.controller;
+        let home = column(c);
+        if self.route.columns().len() != 1 || self.resources().iter().any(|&p| column(p) != home) {
+            return false;
+        }
+        let stable = with_world(|w| {
+            if w.dims
+                .get(lv.dim)
+                .is_none_or(|d| crate::glue::chunkload::worksites::moving(d).contains(&home))
+            {
+                return false;
+            }
+            let mut local = true;
+            let roots = drive::traced_sources(w, lv.dim, [c, self.press_pos], |p| {
+                local &= column(p) == home
+            });
+            local
+                && roots.is_some_and(|roots| {
+                    !roots.is_empty()
+                        && roots.into_iter().all(|p| {
+                            matches!(
+                                drive::trace(w, lv.dim, p, 0),
+                                Some(drive::Drive::Water | drive::Drive::Motor)
+                            )
+                        })
+                })
+        });
+        if stable != Some(true) {
+            crate::glue::probe::count("factory.offline_unconfirmed_power", 1);
+            return false;
+        }
+        let a = self.route.source;
+        let b = self.route.target;
+        let lo = std::array::from_fn(|i| f64::from(a[i].min(b[i])) - 1.);
+        let hi = std::array::from_fn(|i| f64::from(a[i].max(b[i])) + 2.);
+        let clear = lv
+            .level
+            .entities_in(&*lv.host, lo, hi)
+            .is_some_and(|v| v.is_empty());
+        if !clear {
+            crate::glue::probe::count("factory.offline_dynamic", 1);
+        }
+        clear
     }
 
     fn try_resume(mut self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
@@ -250,7 +300,7 @@ impl Ticket {
         if apply && !local {
             crate::glue::probe::count("factory.offline_cross_column_preview", 1);
         }
-        let apply = apply && local;
+        let apply = apply && local && self.can_publish(lv);
         if apply {
             self.commit(lv, &source, game_tick, &result)?;
         }
@@ -381,7 +431,9 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                             continue;
                         };
                         count(chain.route);
-                        if let Some(t) = Ticket::capture(w, dim, s, chain, now) {
+                        if let Some(t) =
+                            Ticket::capture(w, dim, s, chain, phase::completed(dim), now)
+                        {
                             tickets.push(t);
                         }
                     }

@@ -168,6 +168,9 @@ impl Ticket {
         // rest within one full traverse and one stroke per occupied slot.
         let len = u64::from(self.shape.length);
         let bound = (len * 481 + self.period + 250) * (len + 1);
+        // Two deliveries one period apart and a further whole period
+        // are necessary. The skipped cycle must leave stock and room.
+        let search = left > self.period.saturating_mul(2) && self.supply >= 3 && self.space >= 4;
         let mut last_delivery = 0;
         while left > 0 {
             if steps - last_delivery > bound {
@@ -218,6 +221,9 @@ impl Ticket {
                 continue;
             }
             last_delivery = steps;
+            if !search {
+                continue;
+            }
             let mut inv = s.export(c)?;
             // UID-dependent lateral easing is cosmetic for this straight
             // line. Keep it in the actual result, not in the cycle key.

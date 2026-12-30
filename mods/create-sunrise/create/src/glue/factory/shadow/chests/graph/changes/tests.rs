@@ -36,6 +36,10 @@ fn last_consumer_cannot_reuse_a_budget_from_before_the_split() {
     }
     index.flow_changed([0, 1, 0]);
     assert!(index.stale_stock.is_empty());
+    index.external_transfer(chest);
+    assert!(index.needs_stock(a) && index.needs_stock(b));
+    index.sampled(a);
+    index.sampled(b);
     index.remove(b);
     assert!(index.needs_stock(a));
     assert!(!index.needs_stock(b));

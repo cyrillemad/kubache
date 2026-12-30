@@ -204,6 +204,15 @@ fn check_window(case: WindowCase) {
         Some((96.0, "sheet".into()))
     });
     let line = chains.sites[&c].line;
+    let sync = |w: &mut create_engine::world::CreateWorld, rig: &Rig, now: u64, next: u64| {
+        if case == WindowCase::Drain {
+            let d = &mut w.dims[0];
+            d.clock = now as i64;
+            d.presses.insert([0, 10, 2], rig.press);
+            d.funnels.insert([0, 9, 0], next);
+        }
+    };
+    sync(&mut w, &rig, 1, 10);
     chains.graph.request(c);
     chains
         .graph
@@ -214,6 +223,9 @@ fn check_window(case: WindowCase) {
         chains.sites[&c].run.as_ref().unwrap().batch.empty_at()
     );
     assert!(chains.graph.deadline(c).is_some());
+    if case == WindowCase::Drain {
+        assert!(chains.graph.has_proof(c));
+    }
     if case == WindowCase::Shaft {
         let deadline = chains.graph.deadline(c);
         chains.graph.changed([123, 10, 99]);
@@ -277,6 +289,7 @@ fn check_window(case: WindowCase) {
             events.receipts.insert(c, r);
         }
         let records = s.take_records();
+        sync(&mut w, &rig, now, next);
         chains.graph.verify(now, &s, &events, &w, 0, &chains.sites);
         chains.observe(now, &s, &records, &mut events, |_, _, _| {
             Some((96.0, "sheet".into()))

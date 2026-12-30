@@ -13,6 +13,7 @@
 //!   first tick and then follows the mode: a sweep every second in mode `create`.
 //! - Clients get held chunks as any other: by the game's own streaming when a player comes near.
 
+pub(crate) mod worksites;
 use super::data_dir::{DataDir, Leaf};
 use super::server::ServerLevel;
 use super::subsystem::{CommandCall, Subsystem};
@@ -297,11 +298,13 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
             l.machines.held = m;
         });
     }
+    let mut edges = BTreeSet::new();
     let mut machine_columns = if sweep {
         let production = with_state(|s| s.config.mode == Mode::AlwaysActive).unwrap_or(false);
         with_world(|w| {
             w.dims.get(dim).map(|d| {
                 if production {
+                    edges = worksites::dependencies(w, dim, d);
                     d.production_columns(&w.table)
                 } else {
                     d.machine_columns()
@@ -318,6 +321,9 @@ fn reconcile(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, dim: u
             .chunk_ref(&*host, c)
             .is_some_and(|chunk| chunk.loaded(&*host))
     };
+    // Never force generation to discover a possible neighbour. Only the
+    // actual machine index and explicit startup list can request cold loads.
+    worksites::retain_loaded(&mut machine_columns, edges, loaded);
     let plans = with_state(|s| {
         let config = s.config;
         let mut admin_plan = Plan::default();

@@ -215,20 +215,19 @@ pub(crate) fn read(dim: usize, chunk: [i32; 2], lines: &[SavedLine], tags: &[Tag
     let mut tickets = Vec::new();
     for tag in tags {
         let Some(t) = Ticket::decode(tag, chunk, lines) else {
-            continue;
+            // A partial list could omit a competing owner. The normal belt
+            // attachment remains readable independently of the clocks.
+            return;
         };
-        if ![t.shape.controller, t.route.source, t.route.target]
-            .into_iter()
-            .all(|p| seen.insert(p))
-        {
+        if !t.resources().into_iter().all(|p| seen.insert(p)) {
             return;
         }
         tickets.push(t);
     }
     if !tickets.is_empty() {
         STATE.with_borrow_mut(|s| {
-            for t in tickets {
-                s.owners.entry(dim).or_default().insert(t, Some(chunk));
+            if !s.owners.entry(dim).or_default().restore(chunk, tickets) {
+                crate::glue::probe::count("factory.offline_restore_conflict", 1);
             }
         });
     }
