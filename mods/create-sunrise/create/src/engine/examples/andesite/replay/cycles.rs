@@ -121,46 +121,11 @@ pub(super) struct History {
     pub stats: Stats,
 }
 
-// Conservative isolation. Even adjacent pipes with closed faces are grouped.
-// Neither a tank alias nor any pipe may link the two fluid domains.
-fn isolated(l: &Level, tr: &Transport) -> Option<BTreeSet<Pos>> {
-    let g = l.graph;
-    let fuel = [up(g.pump), g.motor, g.fire];
-    let mut pending = vec![g.pump];
-    for (&p, cell) in &l.cells {
-        if matches!(cell, Cell::Tank) && fuel.contains(l.aliases.get(&p).unwrap_or(&p)) {
-            for d in Dir::ALL {
-                let q = step(p, d);
-                if tr.pipes.contains_key(&q) {
-                    pending.push(q);
-                }
-            }
-        }
-    }
-    let mut seen = BTreeSet::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(p) {
-            continue;
-        }
-        for d in Dir::ALL {
-            let q = step(p, d);
-            if tr.pipes.contains_key(&q) {
-                pending.push(q);
-            } else if matches!(l.cells.get(&q), Some(Cell::Tank))
-                && !fuel.contains(l.aliases.get(&q).unwrap_or(&q))
-            {
-                return None;
-            }
-        }
-    }
-    Some(seen)
-}
-
 impl History {
     pub fn new(l: &Level, tr: &Transport) -> Option<Self> {
         Some(Self {
             frames: vec![],
-            fuel_pipes: isolated(l, tr)?,
+            fuel_pipes: domains::fuel_pipes(l, tr)?,
             low: u32::MAX,
             high: 0,
             debits: 0,

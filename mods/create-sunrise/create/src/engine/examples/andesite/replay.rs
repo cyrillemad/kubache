@@ -249,6 +249,7 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
 }
 mod compare;
 mod cycles;
+mod domains;
 const LIMIT: i64 = 500_000;
 mod events;
 mod flow;
@@ -916,7 +917,8 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
     }
 }
 pub fn run(site: &Site, g: &Plant) {
-    let (l, _, _) = plumbing(site, g);
+    let (l, tr, _) = plumbing(site, g);
+    domains::report(&l, &tr);
     for (from, to, label) in [
         (up(g.pump), g.motor, "inlet to engine"),
         (up(g.pump), g.fire, "inlet to burner"),

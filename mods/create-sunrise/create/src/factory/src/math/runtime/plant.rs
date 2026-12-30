@@ -223,7 +223,7 @@ mod tests {
                         for c in &mut reference {
                             let motor = c.motors.get_mut(&[0; 3]).unwrap();
                             for t in 1..=TICKS {
-                                c.plant.interval(t);
+                                c.plant.run(t, false).unwrap();
                                 motor.tank.debt += motor.tank.rate;
                                 if motor.tank.debt >= 1.0 {
                                     motor.tank.debt -= 1.;
@@ -312,6 +312,68 @@ mod tests {
         plant.insert(0, 1).unwrap();
         let restarted = Circuit::compile(plant, &[None], motors).unwrap();
         assert_eq!(restarted.wake_at(140).unwrap(), Some(140));
+    }
+
+    #[test]
+    fn one_motor_stops_disjoint_lines_at_one_boundary() {
+        use crate::math::tests::{bin, op};
+        let make = || {
+            let mut plant = Graph::new(
+                vec![
+                    bin("oil", 100),
+                    bin("gas", 100),
+                    bin("ore", 100),
+                    bin("plate", 100),
+                    bin("ore", 100),
+                    bin("plate", 100),
+                ],
+                vec![
+                    op(&[(0, 1)], (1, 1), 3),
+                    op(&[(2, 1)], (3, 1), 5),
+                    op(&[(4, 1)], (5, 1), 7),
+                ],
+            )
+            .unwrap()
+            .start(0);
+            for b in [0, 2, 4] {
+                plant.insert(b, 100).unwrap();
+            }
+            let id = [1, 0, 0];
+            let motor = Motor {
+                supply: 1,
+                fluid: "gas".into(),
+                capacity: 64,
+                tank: Tank {
+                    amount: 10,
+                    rate: 0.25,
+                    debt: 0.,
+                },
+            };
+            Circuit::compile(plant, &[None, Some(id), Some(id)], [(id, motor)].into()).unwrap()
+        };
+        let mut c = make();
+        let mut reference = make();
+        assert_eq!(c.plant.operation_groups().len(), 3);
+        let prefix = c.advance(500).unwrap();
+        assert_eq!(prefix.through, 39);
+        assert!(prefix.power_boundary);
+        assert_eq!(c.motor([1, 0, 0]).unwrap().tank.amount, 1);
+        assert_eq!(c.advance(500).unwrap().through, 39);
+        for t in 1..=39 {
+            reference.advance(t).unwrap();
+        }
+        assert_eq!(c.plant.checkpoint(), reference.plant.checkpoint());
+        assert_eq!(c.transfer([1, 0, 0], 7).unwrap(), 7);
+        reference.transfer([1, 0, 0], 7).unwrap();
+        assert_eq!(c.advance(500).unwrap().through, 67);
+        for t in 40..=67 {
+            reference.advance(t).unwrap();
+        }
+        assert_eq!(c.plant.checkpoint(), reference.plant.checkpoint());
+        assert_eq!(
+            c.motor([1, 0, 0]).unwrap().tank,
+            reference.motor([1, 0, 0]).unwrap().tank
+        );
     }
 
     #[test]
