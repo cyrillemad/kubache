@@ -22,6 +22,7 @@ pub(super) fn sample() -> Ticket {
     item.position = 0.2;
     item.inserted_from = Some(Dir::South);
     Ticket {
+        power: None,
         at: 1,
         shape: LineShape {
             controller: c,
@@ -107,6 +108,45 @@ fn compose_across_impact_landing_and_release() {
             i.side_offset = 0.0;
         }
         assert!(r.belt.saved_eq(&end.belt), "at {at}");
+    }
+}
+
+#[test]
+fn unloaded_line_wakes_once_and_keeps_the_original_owner_until_return() {
+    for space in [5, 1728] {
+        let mut t = sample();
+        t.route.source = [0, 9, 1];
+        t.power = Some(vec![1; 10]);
+        t.space = space;
+        let mut owners = parking::Owners::default();
+        let alarm = t.terminal_alarm().unwrap();
+        for early in [true, false] {
+            owners.unload([0, 0], vec![t.clone()]);
+            owners.settle_due(alarm - 1);
+            if !early {
+                owners.settle_due(alarm);
+            }
+            owners.loaded([0, 0]);
+            let (original, frozen, cache) = owners.take().pop().unwrap();
+            assert!(frozen);
+            assert_eq!(original.supply, t.supply);
+            assert_eq!(original.at, t.at);
+            owners.settle_due(u64::MAX);
+            assert!(owners.take().is_empty());
+            if early {
+                assert!(cache.is_none());
+                continue;
+            }
+            let r = cache.unwrap();
+            let stop = r.settled_at.unwrap();
+            assert!(stop >= alarm);
+            let direct = original.project(stop + 1000).unwrap();
+            assert_eq!(
+                (r.taken, r.given, r.press, r.cooldown),
+                (direct.taken, direct.given, direct.press, direct.cooldown)
+            );
+            assert!(r.belt.saved_eq(&direct.belt));
+        }
     }
 }
 
@@ -308,6 +348,52 @@ pub(in crate::glue::factory::shadow::chests) fn reference(
             "at {at} speed {speed} extended {extended} {a:?} {b:?}"
         );
     }
+}
+
+#[test]
+fn power_evidence_survives_the_codec_but_excludes_a_remote_drive() {
+    use crate::glue::factory::persist;
+    let world = bridge::parity::long_belt_world(5, 96);
+    let motor = [-1, 8, 0];
+    let belt = [0, 8, 0];
+    assert!(drive::local_power(&world, 0, [belt, motor]).is_none());
+    let motor = [1, 8, 0];
+    let fresh = || {
+        let mut w = bridge::parity::table("south", true);
+        w.apply_block_change(0, motor, 0, 10, false);
+        bridge::parity::set_motor(&mut w, motor, 96);
+        w
+    };
+    let mut world = fresh();
+    bridge::parity::transport_walk(&mut world);
+    world.tick(0, &mut Vec::new());
+    let power = drive::local_power(&world, 0, [motor, motor]).unwrap();
+    assert_eq!(power.len(), drive::POWER_FIELDS);
+    let saved = world.dims[0].kinetics.saved_state(motor).unwrap();
+    let mut restored = fresh();
+    assert!(restored.restore_kinetic_state(0, motor, saved));
+    assert!(drive::matches_power(&restored, 0, [motor, motor], &power));
+    let mut partial = saved;
+    partial.network.as_mut().unwrap().size += 1;
+    assert!(restored.restore_kinetic_state(0, motor, partial));
+    assert!(!drive::matches_power(&restored, 0, [motor, motor], &power));
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+    let legacy = t.metadata(&line).unwrap();
+    t.power = Some(power.clone());
+    let tag = t.metadata(&line).unwrap();
+    let (lines, tags) = persist::tests::round_trip_clock(line, tag);
+    assert_eq!(
+        Ticket::decode(&tags[0], [0, 0], &lines).unwrap().power,
+        Some(power)
+    );
+    assert!(
+        Ticket::decode(&legacy, [0, 0], &lines)
+            .unwrap()
+            .power
+            .is_none()
+    );
 }
 
 #[test]
@@ -557,7 +643,7 @@ fn only_a_continuously_absent_controller_can_publish() {
         owners.loaded(other(last));
         assert!(owners.take().is_empty());
         owners.loaded(last);
-        let (ticket, frozen) = owners.take().pop().unwrap();
+        let (ticket, frozen, _) = owners.take().pop().unwrap();
         assert_eq!(frozen, allowed);
         let partial = ticket.project(19).unwrap();
         assert!(ticket.local_writes(partial.taken, partial.given));

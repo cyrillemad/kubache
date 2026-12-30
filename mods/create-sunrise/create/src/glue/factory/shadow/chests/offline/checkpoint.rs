@@ -37,13 +37,17 @@ impl Ticket {
             self.period as i32,
             pending as i32,
         ]);
-        Some(Tag::Compound(Compound::from([
+        let mut fields = Compound::from([
             ("line".into(), Tag::IntArray(data)),
             ("tick".into(), Tag::Long(self.at.try_into().ok()?)),
             ("exit".into(), Tag::Long(self.next_exit.try_into().ok()?)),
             ("input".into(), Tag::String(self.input.as_str().into())),
             ("output".into(), Tag::String(self.output.as_str().into())),
-        ])))
+        ]);
+        if let Some(power) = &self.power {
+            fields.insert("power_v1".into(), Tag::IntArray(power.clone()));
+        }
+        Some(Tag::Compound(fields))
     }
 
     pub(super) fn decode(tag: &Tag, chunk: [i32; 2], lines: &[SavedLine]) -> Option<Self> {
@@ -173,7 +177,15 @@ impl Ticket {
             mode: Mode::from_index(mode as u8),
             ..Default::default()
         };
+        let power = match n.get(&"power_v1".into()) {
+            None => None,
+            Some(Tag::IntArray(v)) if !v.is_empty() && v.len() % drive::POWER_FIELDS == 0 => {
+                Some(v.clone())
+            }
+            _ => return None,
+        };
         Some(Self {
+            power,
             at,
             next_exit,
             shape: LineShape {
@@ -205,10 +217,20 @@ pub(crate) fn write(dim: usize, chunk: [i32; 2], lines: &[SavedLine], out: &mut 
     if !super::super::super::enabled() || !applying() {
         return;
     }
-    let tags: Vec<_> = snapshot(dim, chunk)
+    let tickets = snapshot(dim, chunk);
+    if tickets.is_empty() {
+        return;
+    }
+    let mut index = HashMap::with_capacity(lines.len());
+    for line in lines {
+        if index.insert(line.controller, line).is_some() {
+            return;
+        }
+    }
+    let tags: Vec<_> = tickets
         .iter()
-        .filter(|t| t.route.columns().len() == 1)
-        .filter_map(|t| t.metadata(lines.iter().find(|l| l.controller == t.shape.controller)?))
+        .filter(|t| t.power.is_some() && t.route.columns().len() == 1)
+        .filter_map(|t| t.metadata(index.get(&t.shape.controller)?))
         .collect();
     if !tags.is_empty() {
         out.insert(KEY.into(), Tag::List(tags));

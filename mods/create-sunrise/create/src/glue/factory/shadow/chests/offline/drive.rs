@@ -140,6 +140,116 @@ pub(in crate::glue::factory::shadow::chests) fn trace(
         .then_some(Drive::Water);
 }
 
+// The live registry is populated by the first kinetic turn, after offline
+// handoff. Compare the complete saved networks before that turn instead.
+pub(super) const POWER_FIELDS: usize = 17;
+
+pub(super) fn local_power(w: &CreateWorld, dim: usize, parts: [Pos; 2]) -> Option<Vec<i32>> {
+    let k = &w.dims.get(dim)?.kinetics;
+    let roots = traced_sources(w, dim, parts, |_| {})?;
+    if roots.is_empty() {
+        return None;
+    }
+    let mut members = std::collections::BTreeSet::new();
+    for p in parts {
+        let (net, _) = k.network_membership(p)?;
+        members.extend(k.member_positions(net));
+    }
+    evidence(w, dim, parts, members, false)
+}
+
+pub(super) fn matches_power(w: &CreateWorld, dim: usize, parts: [Pos; 2], before: &[i32]) -> bool {
+    if !w.dims[dim].kinetics.restoring_saved(parts[0]) {
+        return local_power(w, dim, parts).as_deref() == Some(before);
+    }
+    let members = before
+        .chunks_exact(POWER_FIELDS)
+        .map(|r| [r[0], r[1], r[2]])
+        .collect();
+    evidence(w, dim, parts, members, true).as_deref() == Some(before)
+}
+
+fn evidence(
+    w: &CreateWorld,
+    dim: usize,
+    parts: [Pos; 2],
+    members: std::collections::BTreeSet<Pos>,
+    restoring: bool,
+) -> Option<Vec<i32>> {
+    let k = &w.dims.get(dim)?.kinetics;
+    let home = super::column(parts[0]);
+    if !parts.iter().all(|p| members.contains(p)) {
+        return None;
+    }
+    let mut data = Vec::new();
+    let mut networks = std::collections::BTreeMap::new();
+    for &p in &members {
+        if super::column(p) != home || k.restoring_saved(p) != restoring {
+            return None;
+        }
+        let s = k.saved_state(p)?;
+        let n = s.network?;
+        if s.sequence.is_some()
+            || (!restoring && s.needs_speed_update)
+            || !stable(s.speed, n.stress, n.capacity, false)
+        {
+            return None;
+        }
+        let entry = networks.entry(n.id).or_insert((n.size, 0usize, false));
+        if n.size != entry.0 {
+            return None;
+        }
+        entry.1 += 1;
+        let state = w.state_at(dim, p)?;
+        let (kind, parent) = if let Some(q) = s.source {
+            if !members.contains(&q) || k.saved_state(q)?.network?.id != n.id {
+                return None;
+            }
+            (0, q)
+        } else {
+            if k.generated(p)? != s.speed {
+                return None;
+            }
+            entry.2 = true;
+            match w.table.get(state)?.0 {
+                Block::CreativeMotor => (2, p),
+                block @ (Block::WaterWheel | Block::LargeWaterWheel) => {
+                    let size = if block == Block::WaterWheel { 1 } else { 2 };
+                    if waterwheel::generated_speed(w.wheel_flow(dim, p)?.into(), size) != s.speed {
+                        return None;
+                    }
+                    (1, p)
+                }
+                _ => return None,
+            }
+        };
+        data.extend(p);
+        data.push(kind);
+        data.extend(parent);
+        data.extend(
+            [
+                s.speed,
+                n.stress,
+                n.capacity,
+                n.added_stress,
+                n.added_capacity,
+                k.generated(p)?,
+            ]
+            .map(|v| v.to_bits() as i32),
+        );
+        data.extend([
+            state as i32,
+            n.id as i32,
+            (n.id >> 32) as i32,
+            n.size as i32,
+        ]);
+    }
+    networks
+        .values()
+        .all(|&(size, count, root)| root && count == size as usize)
+        .then_some(data)
+}
+
 pub(super) fn observe(w: &CreateWorld, dim: usize, parts: [Pos; 2], until: u64, full: bool) {
     use crate::glue::probe::count;
     let mut first = None;

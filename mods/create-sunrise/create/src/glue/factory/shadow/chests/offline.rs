@@ -32,6 +32,8 @@ use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
 #[derive(Clone)]
 struct Ticket {
+    // Absent for legacy clocks and observation-only projections.
+    power: Option<Vec<i32>>,
     at: u64,
     shape: LineShape,
     segment: u8,
@@ -133,6 +135,7 @@ impl Ticket {
             );
         }
         Some(Self {
+            power: None,
             at: game_tick,
             shape,
             segment,
@@ -197,20 +200,9 @@ impl Ticket {
             {
                 return false;
             }
-            let mut local = true;
-            let roots = drive::traced_sources(w, lv.dim, [c, self.press_pos], |p| {
-                local &= column(p) == home
-            });
-            local
-                && roots.is_some_and(|roots| {
-                    !roots.is_empty()
-                        && roots.into_iter().all(|p| {
-                            matches!(
-                                drive::trace(w, lv.dim, p, 0),
-                                Some(drive::Drive::Water | drive::Drive::Motor)
-                            )
-                        })
-                })
+            self.power
+                .as_ref()
+                .is_some_and(|before| drive::matches_power(w, lv.dim, [c, self.press_pos], before))
         });
         if stable != Some(true) {
             crate::glue::probe::count("factory.offline_unconfirmed_power", 1);
@@ -230,7 +222,12 @@ impl Ticket {
         clear
     }
 
-    fn try_resume(mut self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
+    fn try_resume(
+        mut self,
+        lv: &mut ServerLevel<'_>,
+        apply: bool,
+        settled: Option<simulate::ResultLine>,
+    ) -> Option<()> {
         let c = self.shape.controller;
         let dim = lv.dim;
         // Do not ask for capabilities across a missing boundary.
@@ -283,7 +280,11 @@ impl Ticket {
                 taken: 0,
                 given: 0,
                 steps: 0,
+                settled_at: None,
             }
+        } else if let Some(r) = settled.filter(|r| r.settled_at.is_some_and(|at| at <= now)) {
+            crate::glue::probe::count("factory.offline_cache_hit", 1);
+            r
         } else {
             self.project(now)?
         };
@@ -446,6 +447,13 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                     tickets.push(t);
                 }
             }
+            if applying() {
+                for t in &mut tickets {
+                    if t.route.columns().len() == 1 {
+                        t.power = drive::local_power(w, dim, [t.shape.controller, t.press_pos]);
+                    }
+                }
+            }
         })
     });
     tickets.retain(|t| uses[&t.route.source] == 1 && uses[&t.route.target] == 1);
@@ -490,14 +498,20 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
         return;
     }
     let apply = applying();
-    let pending = STATE
-        .with_borrow_mut(|s| s.owners.get_mut(&lv.dim).map(parking::Owners::take))
-        .unwrap_or_default();
+    let pending = STATE.with_borrow_mut(|s| {
+        let Some(owners) = s.owners.get_mut(&lv.dim) else {
+            return Vec::new();
+        };
+        if apply {
+            owners.settle_due(lv.game_time().max(0) as u64);
+        }
+        owners.take()
+    });
     if !pending.is_empty() {
         crate::glue::factory::ensure_port(lv);
     }
-    for (ticket, frozen) in pending {
-        if ticket.try_resume(lv, apply && frozen).is_none() {
+    for (ticket, frozen, settled) in pending {
+        if ticket.try_resume(lv, apply && frozen, settled).is_none() {
             crate::glue::probe::count("factory.offline_rejected", 1);
         }
     }

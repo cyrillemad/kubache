@@ -15,7 +15,7 @@ const BELT_END: u32 = 13;
 const SPLIT_CONTROLLER: [i32; 3] = [15, 8, 0];
 const SPLIT_END: [i32; 3] = [16, 8, 0];
 
-fn table(belt_facing: &str, motor: bool) -> CreateWorld {
+pub(crate) fn table(belt_facing: &str, motor: bool) -> CreateWorld {
     let belt = |part| {
         (
             "create:belt",

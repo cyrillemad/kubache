@@ -22,6 +22,7 @@ pub(super) struct ResultLine {
     pub taken: u32,
     pub given: u32,
     pub steps: u64,
+    pub settled_at: Option<u64>,
 }
 
 struct Line<'a> {
@@ -132,6 +133,16 @@ impl Ticket {
         }
     }
 
+    // Last possible delivery before either endpoint limits the run.
+    pub(super) fn terminal_alarm(&self) -> Option<u64> {
+        let d = self.delivery();
+        let units = d.units.min(u64::from(self.space));
+        if units == 0 {
+            return self.at.checked_add(1);
+        }
+        d.next.checked_add((units - 1).checked_mul(d.period)?)
+    }
+
     pub(super) fn project(&self, now: u64) -> Option<ResultLine> {
         self.project_tracking(now, |_| {})
     }
@@ -171,6 +182,7 @@ impl Ticket {
         // Two deliveries one period apart and a further whole period
         // are necessary. The skipped cycle must leave stock and room.
         let search = left > self.period.saturating_mul(2) && self.supply >= 3 && self.space >= 4;
+        let mut settled_at = None;
         let mut last_delivery = 0;
         while left > 0 {
             if steps - last_delivery > bound {
@@ -215,6 +227,7 @@ impl Ticket {
                 && (taken == self.supply
                     || !s.can_insert_at_from_side(c, self.inlet(), self.moving, self.moving))
             {
+                settled_at = Some(now - left);
                 break;
             }
             if before == line.given {
@@ -285,6 +298,7 @@ impl Ticket {
             taken,
             given: line.given,
             steps,
+            settled_at,
         })
     }
 }

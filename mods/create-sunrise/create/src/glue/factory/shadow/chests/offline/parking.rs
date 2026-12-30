@@ -1,5 +1,5 @@
 //! One ticket per controller. Columns index owners, never inventory copies.
-use super::{Pos, Route, Ticket, column};
+use super::{Pos, Route, Ticket, column, simulate::ResultLine};
 use std::collections::{BTreeSet, HashMap};
 
 type Chunk = [i32; 2];
@@ -49,6 +49,8 @@ impl Ticket {
 
 struct Entry {
     ticket: Ticket,
+    alarm: Option<u64>,
+    settled: Option<ResultLine>,
     // If the controller could have ticked during the gap, never publish.
     frozen: bool,
     // None means live since an earlier partial return.
@@ -62,6 +64,7 @@ pub(super) struct Owners {
     claims: HashMap<Pos, Pos>,
     ready: BTreeSet<Pos>,
     restored: BTreeSet<Chunk>,
+    alarms: BTreeSet<(u64, Pos)>,
 }
 
 impl Owners {
@@ -102,9 +105,13 @@ impl Owners {
         for chunk in t.route.columns() {
             self.index.entry(chunk).or_default().insert(c);
         }
+        // Schedule only on actual unload. Disk admissions are already
+        // returning and must use the elapsed interval from the checkpoint.
         self.entries.insert(
             c,
             Entry {
+                alarm: None,
+                settled: None,
                 ticket: t,
                 frozen: missing == Some(column(c)),
                 missing: missing.map(|k| BTreeSet::from([k])),
@@ -113,7 +120,11 @@ impl Owners {
     }
 
     fn remove(&mut self, c: Pos) -> Ticket {
-        let t = self.entries.remove(&c).unwrap().ticket;
+        let e = self.entries.remove(&c).unwrap();
+        if let Some(at) = e.alarm {
+            self.alarms.remove(&(at, c));
+        }
+        let t = e.ticket;
         for p in t.resources() {
             self.claims.remove(&p);
         }
@@ -154,7 +165,17 @@ impl Owners {
             }
         }
         for t in sites {
+            let c = t.shape.controller;
             if self.insert(t, Some(k)) {
+                let e = self.entries.get_mut(&c).unwrap();
+                if e.frozen
+                    && e.ticket.power.is_some()
+                    && e.ticket.route.columns().len() == 1
+                    && let Some(at) = e.ticket.terminal_alarm()
+                {
+                    e.alarm = Some(at);
+                    self.alarms.insert((at, c));
+                }
                 crate::glue::probe::count("factory.offline_parked", 1);
             }
         }
@@ -175,12 +196,40 @@ impl Owners {
         }
     }
 
-    pub(super) fn take(&mut self) -> Vec<(Ticket, bool)> {
+    // The original ticket remains authoritative. This is a disposable
+    // forecast, never an inventory or a second source of checkpoint data.
+    pub(super) fn settle_due(&mut self, now: u64) {
+        while let Some(&(at, c)) = self.alarms.first() {
+            if at > now {
+                break;
+            }
+            self.alarms.pop_first();
+            let e = self.entries.get_mut(&c).unwrap();
+            e.alarm = None;
+            if !e.frozen || self.ready.contains(&c) {
+                continue;
+            }
+            let _timer = crate::glue::probe::timer("factory.offline_settle");
+            // Run until proven quiescence. The solver bounds work between
+            // deliveries and rejects any discrepancy with the batch clock.
+            e.settled = e
+                .ticket
+                .project(u64::MAX)
+                .filter(|r| r.settled_at.is_some());
+            if e.settled.is_some() {
+                crate::glue::probe::count("factory.offline_settled", 1);
+            }
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Vec<(Ticket, bool, Option<ResultLine>)> {
         std::mem::take(&mut self.ready)
             .into_iter()
             .map(|c| {
-                let frozen = self.entries[&c].frozen;
-                (self.remove(c), frozen)
+                let e = self.entries.get_mut(&c).unwrap();
+                let frozen = e.frozen;
+                let result = e.settled.take();
+                (self.remove(c), frozen, result)
             })
             .collect()
     }

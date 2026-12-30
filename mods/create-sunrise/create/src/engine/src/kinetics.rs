@@ -632,6 +632,21 @@ impl Kinetics {
         })
     }
 
+    /// True only between reading a kinetic save and initializing the member.
+    pub fn restoring_saved(&self, pos: [i32; 3]) -> bool {
+        self.at.get(&pos).is_some_and(|&id| {
+            let n = &self.nodes[id as usize];
+            n.load_origin == LoadOrigin::Saved && n.state.lifecycle.is_new()
+        })
+    }
+
+    /// Live positions for a single verified network, without scanning the level.
+    pub fn member_positions(&self, net: i64) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.networks
+            .members(Some(net), &self.nodes)
+            .map(|id| self.nodes[id as usize].pos)
+    }
+
     /// Whether the part at `pos` has not had its first tick: `read` may still give it its fields.
     pub fn before_first_tick(&self, pos: [i32; 3]) -> bool {
         self.at
@@ -2698,7 +2713,10 @@ mod tests {
         loaded.restore_state([-16, 3, 18], saved);
         solve(&mut loaded);
         assert_eq!(loaded.loaded_sources([-16, 3, 18]), None);
-        assert_eq!(original.loaded_sources([-16, 3, 18]), Some(vec![[-17, 3, 18]]));
+        assert_eq!(
+            original.loaded_sources([-16, 3, 18]),
+            Some(vec![[-17, 3, 18]])
+        );
         assert_eq!(
             loaded.saved_state([-16, 3, 18]).unwrap().network,
             saved.network

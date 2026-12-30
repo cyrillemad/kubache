@@ -86,7 +86,14 @@ impl Ticket {
         game_tick: u64,
         r: &ResultLine,
     ) -> Option<()> {
-        if !self.local_writes(r.taken, r.given) {
+        // Validate the exchange at the ownership boundary as well as in
+        // the projector. A pending press result counts as one belt item.
+        if r.taken > self.supply
+            || r.given > self.space
+            || self.belt.to_save().items.len() as u64 + u64::from(r.taken)
+                != r.belt.to_save().items.len() as u64 + u64::from(r.given)
+            || !self.local_writes(r.taken, r.given)
+        {
             return None;
         }
         let dim = lv.dim;
