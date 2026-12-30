@@ -248,6 +248,8 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
     (l, t, order)
 }
 mod compare;
+mod cycles;
+const LIMIT: i64 = 500_000;
 mod events;
 mod flow;
 #[cfg(test)]
@@ -312,6 +314,7 @@ struct Run {
     walks: u32,
     hits: u32,
     batched: u32,
+    cycles: cycles::Stats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,6 +322,7 @@ enum Mode {
     Tick,
     Quiet,
     Active,
+    Cycles,
 }
 
 fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
@@ -334,6 +338,12 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
     let mut steps = 0;
     let gas = Fluid::of_key(GAS).unwrap();
     let (mut l, mut tr, order) = plumbing(site, g);
+    let mut history = if mode == Mode::Cycles && pause == 0 {
+        cycles::History::new(&l, &tr)
+    } else {
+        None
+    };
+    let mut calls = vec![0u32; g.drills.len()];
     let mut e = engine::Engine::new(engine::Kind::Modular);
     e.length = 2;
     let mut b = Burner::default();
@@ -401,7 +411,42 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
 
     let mut refill_at = 1;
     let mut tick = 0;
-    while tick < 45000 {
+    macro_rules! check_balances {
+        () => {{
+            assert_eq!(
+                motors + fired + l.stock[&up(g.pump)].1 + l.stock[&g.fire].1 + l.stock[&g.motor].1,
+                poured * 1000
+            );
+            assert_eq!(
+                rock * 50,
+                l.stock[&g.mix].1 + l.stock[&g.vat].1 + l.stock[&g.press].1 + made * 100
+            );
+            assert_eq!(flint + ready.len() as u32 + 2 * made, start_flint + ground);
+            assert_eq!(input + ground, start_input + millfed);
+            assert_eq!(gravel + made, start_press + fed);
+            assert_eq!(
+                start_rock + mined,
+                vault
+                    + cobble
+                    + hopper
+                    + crushed
+                    + (belt.len() + stone.len() + crush.len()) as u32
+                    + u32::from(c.occupied())
+            );
+            assert_eq!(
+                start_gravel + crushed,
+                millfed + fed + (grit.len() + to_mill.len() + to_press.len()) as u32
+            );
+            assert!(
+                vault <= g.capacity
+                    && cobble - rock <= 64
+                    && input <= 64
+                    && gravel <= 64
+                    && flint <= 64
+            );
+        }};
+    }
+    while tick < LIMIT {
         tick += 1;
         steps += 1;
         l.now = tick;
@@ -423,6 +468,11 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
             e.modular_output(site.0[&g.motor].facing());
             e.quiet_turn();
             let left = e.tank.map_or(0, |q| q.1);
+            if fuel != left
+                && let Some(h) = &mut history
+            {
+                h.debit(tick);
+            }
             motors += fuel - left;
             l.stock.get_mut(&g.motor).unwrap().1 = left;
         }
@@ -462,10 +512,11 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
             // Finite queues and travel times in powered ticks. Alternate when both paths accept.
 
             if delay > 0 {
-                for (p, d, wake) in &mut drills {
+                for (i, (p, d, wake)) in drills.iter_mut().enumerate() {
                     if t < *wake || hopper >= 64 {
                         continue;
                     }
+                    calls[i] += 1;
                     let speed = site.0[p].rpm.abs();
                     if d.tick(speed, true, down(*p))
                         && matches!(d.look(speed, Some(2.)), drill::Step::Broken)
@@ -497,8 +548,14 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
                 stone.pop_front();
                 vault += 1;
             }
+            if let Some(h) = &mut history {
+                h.stock(vault);
+            }
             if vault > 0 && t >= refill && cobble - rock < 64 {
                 vault -= 1;
+                if let Some(h) = &mut history {
+                    h.stock(vault);
+                }
                 cobble += 1;
                 refill = t + i64::from(funnel::EXTRACTION_COOLDOWN);
             }
@@ -570,39 +627,119 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
                 _ => {}
             }
         }
-        assert_eq!(
-            motors + fired + l.stock[&up(g.pump)].1 + l.stock[&g.fire].1 + l.stock[&g.motor].1,
-            poured * 1000
-        );
-        assert_eq!(
-            rock * 50,
-            l.stock[&g.mix].1 + l.stock[&g.vat].1 + l.stock[&g.press].1 + made * 100
-        );
-        assert_eq!(flint + ready.len() as u32 + 2 * made, start_flint + ground);
-        assert_eq!(input + ground, start_input + millfed);
-        assert_eq!(gravel + made, start_press + fed);
-        assert_eq!(
-            start_rock + mined,
-            vault
-                + cobble
-                + hopper
-                + crushed
-                + (belt.len() + stone.len() + crush.len()) as u32
-                + u32::from(c.occupied())
-        );
-        assert_eq!(
-            start_gravel + crushed,
-            millfed + fed + (grit.len() + to_mill.len() + to_press.len()) as u32
-        );
-        assert!(
-            vault <= g.capacity
-                && cobble - rock <= 64
-                && input <= 64
-                && gravel <= 64
-                && flint <= 64
-        );
+        check_balances!();
         if tick > 150 && !l.on && !heat && poured == buckets {
             break;
+        }
+        if let Some(h) = &mut history {
+            let valid = heat
+                && b.ignited
+                && burner::opening(b.valve, b.redstone) > 10.
+                && b.tank.is_some()
+                && e.tank.is_some()
+                && l.on
+                && !l.crank
+                && poured < buckets;
+            if !valid {
+                h.reset();
+            } else if tick % cycles::FRAME == 0 {
+                let point = cycles::Point {
+                    tick,
+                    drive,
+                    vault,
+                    made,
+                    poured,
+                    counts: [motors, mined, crushed, ground, rock, fed, millfed],
+                    calls: calls.clone(),
+                    fuel: cycles::Fuel::read(&l, refill_at),
+                    phase: cycles::Phase {
+                        inventories: [
+                            hopper,
+                            cobble - rock,
+                            gravel,
+                            flint,
+                            input,
+                            l.stock[&g.mix].1,
+                            l.stock[&g.vat].1,
+                            l.stock[&g.press].1,
+                        ],
+                        cargo: [
+                            belt.clone(),
+                            stone.clone(),
+                            crush.clone(),
+                            grit.clone(),
+                            to_mill.clone(),
+                            to_press.clone(),
+                            ready.clone(),
+                        ],
+                        arms: [side, branch, made == space],
+                        timers: [refill, extract],
+                        drills: drills.clone(),
+                        mixer: m,
+                        press: pr,
+                        mill,
+                        crusher: c.clone(),
+                        pipes: tr.clone(),
+                    },
+                };
+                if let Some(j) = h.sample(point, case, g.capacity, &e) {
+                    let period = drive - j.since;
+                    let added = products.len() - j.from;
+                    for k in 1..=j.periods {
+                        for i in j.from..j.from + added {
+                            products.push(products[i] + i64::from(k) * period);
+                        }
+                    }
+                    made = products.len() as u32;
+                    last = products.last().copied().unwrap_or(0);
+                    for q in [
+                        &mut belt,
+                        &mut stone,
+                        &mut crush,
+                        &mut grit,
+                        &mut to_mill,
+                        &mut to_press,
+                        &mut ready,
+                    ] {
+                        for t in q {
+                            *t += j.ticks;
+                        }
+                    }
+                    cycles::shift(&mut refill, &j);
+                    cycles::shift(&mut extract, &j);
+                    for (i, (_, d, wake)) in drills.iter_mut().enumerate() {
+                        cycles::shift(wake, &j);
+                        calls[i] += j.calls[i];
+                        for _ in 0..j.calls[i] {
+                            d.lazy.tick();
+                        }
+                    }
+                    let [dm, dn, dc, dg, dr, df, di] = j.counts;
+                    motors += dm;
+                    mined += dn;
+                    crushed += dc;
+                    ground += dg;
+                    rock += dr;
+                    cobble += dr;
+                    fed += df;
+                    millfed += di;
+                    vault = j.vault;
+                    tick += j.ticks;
+                    drive += j.ticks;
+                    hot += j.ticks;
+                    fired += j.ticks as u32;
+                    l.now = tick;
+                    j.fuel.write(&mut l);
+                    poured = j.poured;
+                    refill_at = tick + j.fuel.refill_in;
+                    b.tick = (b.tick + j.ticks as i32) & 0xffff;
+                    b.set_tank(Some((gas, j.fuel.fire)));
+                    e = j.motor;
+                    e.tank = Some((gas, j.fuel.motor));
+                    check_balances!();
+                    continue;
+                }
+            }
         }
         // Commit only intervals in which no item can change hands. The tick
         // at the boundary still executes the reference ordering above.
@@ -689,6 +826,11 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
         }
         let tank = &mut l.stock.get_mut(&g.motor).unwrap().1;
         let left = e.tank.map_or(0, |q| q.1);
+        if *tank != left
+            && let Some(h) = &mut history
+        {
+            h.debit(tick + n);
+        }
         motors += *tank - left;
         *tank = left;
         if let Some(times) = crusher_clock {
@@ -699,8 +841,9 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
         }
         events::advance_press(&mut pr, press_rpm, n);
         if delay > 0 && hopper < 64 {
-            for (_, d, wake) in &mut drills {
+            for (i, (_, d, wake)) in drills.iter_mut().enumerate() {
                 if *wake <= t + 1 {
+                    calls[i] += n as u32;
                     d.ticks_until -= n as i32;
                     for _ in 0..n {
                         d.lazy.tick();
@@ -721,13 +864,14 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
     }
     clock.flow.flush(&mut tr);
     assert_eq!(poured, buckets);
-    assert!(made <= space && l.now < 45000);
+    assert!(made <= space && l.now < LIMIT);
     assert_eq!(motors + fired, buckets * 1000);
     Run {
         steps,
         walks: clock.walks,
         hits: clock.flow.hits,
         batched: clock.flow.batched,
+        cycles: history.map(|h| h.stats).unwrap_or_default(),
         out: Output {
             tick: l.now,
             drive,
@@ -808,6 +952,10 @@ pub fn run(site: &Site, g: &Plant) {
         );
     }
     if std::env::args().nth(2).as_deref() == Some("--check") {
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("--cycles") {
+        compare::long(site, g, space);
         return;
     }
     compare::run(site, g, space);

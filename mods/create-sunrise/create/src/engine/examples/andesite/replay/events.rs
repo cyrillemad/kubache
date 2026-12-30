@@ -30,7 +30,8 @@ impl PipeClock {
         let events = mode != Mode::Tick;
         // FluidNetwork refreshes its targets on these turns even without input.
         let refresh = l.now % 40 == 0;
-        let learn = mode == Mode::Active && !refresh && flow::Flow::eligible(l);
+        let learn =
+            matches!(mode, Mode::Active | Mode::Cycles) && !refresh && flow::Flow::eligible(l);
         if learn {
             self.asleep = None;
             self.quiet = 0;
@@ -107,7 +108,7 @@ impl PipeClock {
     }
 }
 pub(super) fn external_limit(l: &Level, refill: Option<i64>) -> i64 {
-    let mut n = (39 - l.now % 40).min(44999 - l.now);
+    let mut n = (39 - l.now % 40).min(LIMIT - 1 - l.now);
     if l.now <= 100 {
         n = n.min(100 - l.now);
     }

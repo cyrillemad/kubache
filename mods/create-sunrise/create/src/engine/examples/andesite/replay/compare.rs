@@ -1,6 +1,84 @@
 use super::*;
 use std::time::Instant;
 
+pub(super) fn long(site: &Site, g: &Plant, space: u32) {
+    let sample = |case, mode| {
+        let start = Instant::now();
+        let r = simulate(site, g, case, mode);
+        (r, start.elapsed().as_micros())
+    };
+    for c in cases(space, g.stock) {
+        let (active, _) = sample(c, Mode::Active);
+        let (cycles, _) = sample(c, Mode::Cycles);
+        assert_eq!(active.out, cycles.out, "short {c:?}");
+        println!(
+            "short buckets={} delay={} space={} pause={} stock={} made={} skipped={}",
+            c.buckets, c.delay, c.space, c.pause, c.initial, cycles.out.made, cycles.cycles.skipped
+        );
+    }
+    let base = Case {
+        buckets: 128,
+        delay: 30,
+        space,
+        pause: 0,
+        initial: g.stock,
+    };
+    for c in [
+        base,
+        Case { delay: 5, ..base },
+        Case { delay: 0, ..base },
+        Case {
+            space: space.min(257),
+            buckets: 64,
+            ..base
+        },
+    ] {
+        let (reference, tick_us) = sample(c, Mode::Tick);
+        let (active, active_us) = sample(c, Mode::Active);
+        let (cycles, cycle_us) = sample(c, Mode::Cycles);
+        assert_eq!(reference.out, active.out, "active {c:?}");
+        assert_eq!(reference.out, cycles.out, "cycles {c:?}");
+        let s = &cycles.cycles;
+        println!(
+            "long buckets={} delay={} space={} made={} ticks={} steps={} active_steps={} walks={} active_walks={} skipped={} periods={} projected={} first_period={} fuel_period={} tick_us={tick_us} active_us={active_us} cycle_us={cycle_us}",
+            c.buckets,
+            c.delay,
+            c.space,
+            cycles.out.made,
+            cycles.out.tick,
+            cycles.steps,
+            active.steps,
+            cycles.walks,
+            active.walks,
+            s.skipped,
+            s.periods,
+            s.produced,
+            s.first_period,
+            s.fuel_period
+        );
+    }
+    if std::env::args().nth(3).as_deref() == Some("--bench") {
+        let mut times = [[0u128; 5]; 2];
+        let [active, cycles] = &mut times;
+        for (pass, (ta, tb)) in active.iter_mut().zip(cycles).enumerate() {
+            let (a, b) = if pass % 2 == 0 {
+                (sample(base, Mode::Active), sample(base, Mode::Cycles))
+            } else {
+                let b = sample(base, Mode::Cycles);
+                (sample(base, Mode::Active), b)
+            };
+            assert_eq!(a.0.out, b.0.out);
+            *ta = a.1;
+            *tb = b.1;
+            println!("pass={} active_us={} cycle_us={}", pass + 1, a.1, b.1);
+        }
+        let [a, b] = times.map(|mut values| {
+            values.sort_unstable();
+            values[2]
+        });
+        println!("median active_us={a} cycle_us={b}");
+    }
+}
 fn cases(space: u32, initial: u32) -> Vec<Case> {
     let base = Case {
         buckets: 4,
