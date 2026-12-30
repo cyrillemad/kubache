@@ -2,7 +2,8 @@
 import re
 import unittest
 
-from bench_factory_live import reports, stock
+from bench_factory_live import TICKETS, check_handoffs, reports, stock
+from bench_factory_suite import summarize
 
 
 class LiveTest(unittest.TestCase):
@@ -26,6 +27,29 @@ class LiveTest(unittest.TestCase):
         for row in (self.lane(62), self.lane(60), self.lane(belt="minecraft:stick x2")):
             with self.assertRaises(RuntimeError):
                 self.measure(row)
+
+    def test_suite_rejects_changed_inventory_even_when_mspt_improves(self):
+        warm = dict(tick=200, tickets=2, checks=200)
+        sample = dict(tick=600, tickets=2, checks=600, stock=[self.lane()], mspt=10)
+        base = dict(warm=warm, samples=[sample], mode="base")
+        live = dict(warm=warm, samples=[dict(sample, mspt=5)], mode="live")
+        self.assertEqual(summarize([base, live])["live"]["mspt"], 5)
+        live["samples"][0]["stock"] = [self.lane(62)]
+        with self.assertRaises(RuntimeError):
+            summarize([base, live])
+
+    def test_chunk_tickets_in_both_modes(self):
+        self.assertEqual(re.search(TICKETS, "holding 0 of max 64 chunks")[1], "0")
+        self.assertEqual(re.search(TICKETS, "holding 28 chunks (uncapped)")[1], "28")
+
+    def test_single_publication_per_controller(self):
+        press = (139, 170, -349, 2)
+        a = "[math] offline controller=[139, 170, -349] dim=0 apply=true elapsed=2400\n"
+        b = a.replace("139", "142")
+        check_handoffs(a + b, press)
+        for text in (a, a + b + a, a + b.replace("true", "false")):
+            with self.assertRaises(RuntimeError):
+                check_handoffs(text, press)
 
     def test_window_values(self):
         log = """

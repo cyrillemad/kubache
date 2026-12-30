@@ -78,6 +78,21 @@ def reports(log):
     return windows
 
 
+def check_handoffs(log, press):
+    """Every control line must publish once, even when totals happen to balance."""
+    x, y, z, n = press
+    expected = {(x + 3 * (i % 2), y + 5 * (i // 2), z) for i in range(n)}
+    seen = set()
+    for coords in re.findall(r"\[math\] offline controller=\[([^\]]+)\] dim=0 apply=true ", log):
+        pos = tuple(map(int, coords.split(",")))
+        if pos in expected:
+            if pos in seen:
+                raise RuntimeError(f"duplicate offline publication at {pos}")
+            seen.add(pos)
+    if seen != expected:
+        raise RuntimeError(f"no offline publication at {sorted(expected - seen)}")
+
+
 def stock(cmd, wait, press, supply=64):
     """Count each lane separately while frozen, including items still travelling."""
     x, y, z, n = press
@@ -108,7 +123,10 @@ def stock(cmd, wait, press, supply=64):
     return result
 
 
-def execute(proc, log, press, supply):
+TICKETS = r"holding (\d+)(?: of max \d+)? chunks"
+
+
+def execute(proc, log, press, supply, gap=False):
     lines = queue.Queue()
 
     def consume():
@@ -125,9 +143,12 @@ def execute(proc, log, press, supply):
         proc.stdin.flush()
 
     def wait(pattern):
-        until = time.monotonic() + 150
-        while time.monotonic() < until:
-            line = lines.get(timeout=150)
+        until = time.monotonic() + 360
+        while (left := until - time.monotonic()) > 0:
+            try:
+                line = lines.get(timeout=left)
+            except queue.Empty:
+                raise TimeoutError(pattern) from None
             if line is None:
                 raise RuntimeError(f"server ended before {pattern}")
             match = re.search(pattern, line)
@@ -143,7 +164,7 @@ def execute(proc, log, press, supply):
         cmd("create_chunkload info")
         cmd("create_debug ledger")
         cmd("time query gametime")
-        tickets = int(wait(r"holding (\d+) chunks")[1])
+        tickets = int(wait(TICKETS)[1])
         ledger = wait(r"ledger: checks (\d+), mismatches (\d+)")
         if int(ledger[2]):
             raise RuntimeError("belt ledger mismatch")
@@ -165,14 +186,30 @@ def execute(proc, log, press, supply):
         if warm["tick"] - initial["tick"] != (220 if press else 200):
             raise RuntimeError("unexpected warm-up length")
         samples = []
-        for i in range(1, 4):
-            cost = sprint(400)
+        if gap:
+            # The two ticket changes happen only on a disposable save.
+            windows = [600, 2400, 240]
+        else:
+            windows = [400] * 3
+        expected = warm["tick"]
+        for i, ticks in enumerate(windows):
+            if gap and i:
+                mode = "standard" if i == 1 else "always-active"
+                cmd(f"create_chunkload mode {mode}")
+                wait(f"Chunk loading mode {mode}")
+            expected += ticks
+            cost = sprint(ticks)
             state = stats()
-            if state["tick"] != warm["tick"] + 400 * i or state["checks"] <= warm["checks"]:
+            if state["tick"] != expected or state["checks"] <= warm["checks"]:
                 raise RuntimeError("unexpected game time or inactive ledger")
-            if press:
+            if gap and i == 1 and state["tickets"]:
+                raise RuntimeError("Create did not release all tickets")
+            if press and not (gap and i == 1):
                 state["stock"] = stock(cmd, wait, press, supply)
-            samples.append(dict(state, mspt=cost))
+                if gap and i == 0 and any(not lane["belt"] or not lane["source"]
+                                           for lane in state["stock"]):
+                    raise RuntimeError("missing input or travelling items before unload")
+            samples.append(dict(state, ticks=ticks, mspt=cost))
         if press and any(lane["target"] == 0 for lane in samples[-1]["stock"]):
             raise RuntimeError("at least one press delivered no sheets")
         cmd("save-all flush")
@@ -180,7 +217,10 @@ def execute(proc, log, press, supply):
         return dict(initial=initial, warm=warm, samples=samples)
     finally:
         if proc.poll() is None:
-            cmd("stop")
+            try:
+                cmd("stop")
+            except OSError:
+                pass  # Server may already have closed its console.
             try:
                 proc.wait(100)
             except subprocess.TimeoutExpired:
@@ -195,16 +235,19 @@ def run(args, dest, mode):
                KUBACHE_MATH_LIVE="press" if mode == "live" else "0", KUBACHE_CREATE_PROBE="1",
                CREATE_DEBUG_LOG="probe.log", SUNRISE_STILL="1")
     env.pop("KUBACHE_MATH_OFFLINE", None)
+    if mode == "offline":
+        env["KUBACHE_MATH_OFFLINE"] = "closed"
     command = [str(args.game.resolve()), "--resources", str(args.resources.resolve()),
                "--dedicated", "--nogui", "--port", "28744", "--world", "world"]
     with (dest / "server.log").open("w", encoding="utf8", buffering=1) as log:
         with subprocess.Popen(command, cwd=dest, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace") as proc:
-            result = execute(proc, log, args.press, args.supply)
+            result = execute(proc, log, args.press, args.supply, mode == "offline")
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
     probe = dest / "sunrise-mod-data/create/probe.log"
-    windows = reports(probe.read_text(encoding="utf8"))
+    text = probe.read_text(encoding="utf8")
+    windows = reports(text)
     if mode != "base" and not any("factory.shadow" in row for row in windows):
         raise RuntimeError("missing shadow timer, check build features")
     if mode == "live" and not any("factory.live" in row for row in windows):
@@ -212,6 +255,13 @@ def run(args, dest, mode):
     result.update(mode=mode, press=args.press, supply=args.supply, probe=windows)
     (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(dest.name, [row["mspt"] for row in result["samples"]], flush=True)
+    if mode == "offline":
+        check_handoffs(text, args.press)
+        for event in ("parked", "settled", "cache_hit", "applied"):
+            if not any("factory.offline_" + event in row for row in windows):
+                raise RuntimeError(f"missing offline {event}, inspect offline counters")
+        if any(lane["target"] != args.supply for lane in result["samples"][-1]["stock"]):
+            raise RuntimeError("offline press did not finish its batch")
     return result
 
 
@@ -222,13 +272,17 @@ def main():
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
                         help="insert control presses in loaded air, two per layer, five blocks apart vertically")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
         parser.error("supply must be between 1 and 64")
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
+    if "offline" in args.modes and (not args.press or set(args.modes) != {"offline"}):
+        parser.error("use --modes offline separately with --press")
+    if "offline" in args.modes and not 10 <= args.supply <= 16:
+        parser.error("offline scenario needs --supply 10..16 to span the unload interval")
     args.output.mkdir(parents=True)
     baseline = None
     for i, mode in enumerate(args.modes):
