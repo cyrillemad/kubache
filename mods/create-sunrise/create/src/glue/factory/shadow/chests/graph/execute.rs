@@ -194,9 +194,6 @@ impl Index {
     pub(in crate::glue::factory::shadow::chests) fn deadline(&self, c: Pos) -> Option<u64> {
         self.checks.windows.get(c).map(|w| w.projection.through)
     }
-    pub(in crate::glue::factory::shadow::chests) fn changed(&mut self, pos: Pos) {
-        self.checks.cancel(pos);
-    }
 
     // Before Chains consumes receipts and removes drained lines. No world
     // queries while waiting, including for groups with a running engine.
@@ -265,6 +262,9 @@ impl Index {
                         })
                 })
             });
+            if !paths_ok {
+                self.pending.extend(r.lines.keys().copied());
+            }
             let ok = t == now
                 && r.lines.iter().all(|(&c, d)| {
                     let Some(line) = sites.get(&c) else {
@@ -337,9 +337,11 @@ impl Index {
             let chain = sites.get(&c)?;
             let r = chain.run.as_ref()?;
             let current = Snapshot::line(w, dim, s, c, chain)?;
-            if chain.blocked
+            if self.stale_stock.contains(&c)
+                || chain.blocked
                 || !current.unknown.is_empty()
                 || current.edges != self.lines.get(&c)?.edges
+                || current.supplies != self.lines.get(&c)?.supplies
                 || r.fed.checked_sub(r.delivered)? != chain.queue.len() as u64
             {
                 return None;
@@ -379,22 +381,7 @@ impl Index {
                 component::project(now, &lines, Some(now.checked_add(safe)?.checked_add(1)?))?;
         }
         fuel.advance(projection.through - now)?;
-        let members = nodes
-            .into_iter()
-            .map(|n| match n {
-                Node::Inventory(p)
-                | Node::Inlet(p)
-                | Node::Belt(p)
-                | Node::Press(p)
-                | Node::Outlet(p)
-                | Node::Generator(p)
-                | Node::Tank(p)
-                | Node::Pump(p)
-                | Node::Pipe(p)
-                | Node::Air(p)
-                | Node::Collector(p) => p,
-            })
-            .collect();
+        let members = nodes.into_iter().map(Node::pos).collect();
         let actual = group.iter().map(|&c| (c, (0, 0))).collect();
         Some(Window {
             projection,

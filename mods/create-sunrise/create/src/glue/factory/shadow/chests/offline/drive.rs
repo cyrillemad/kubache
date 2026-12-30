@@ -38,10 +38,20 @@ pub(in crate::glue::factory::shadow::chests) fn sources(
     dim: usize,
     parts: [Pos; 2],
 ) -> Option<Vec<Pos>> {
+    traced_sources(w, dim, parts, |_| {})
+}
+
+pub(in crate::glue::factory::shadow::chests) fn traced_sources(
+    w: &CreateWorld,
+    dim: usize,
+    parts: [Pos; 2],
+    mut visit: impl FnMut(Pos),
+) -> Option<Vec<Pos>> {
     let k = &w.dims.get(dim)?.kinetics;
     let mut networks = HashSet::new();
     let mut roots = std::collections::BTreeSet::new();
     for mut p in parts {
+        visit(p);
         let net = k.network_membership(p)?.0;
         if networks.insert(net) {
             let (_, stress, capacity, _) = k.network(p)?;
@@ -53,6 +63,7 @@ pub(in crate::glue::factory::shadow::chests) fn sources(
                 return None;
             }
             for source in sources {
+                visit(source);
                 if k.saved_state(source)?.source.is_some() {
                     return None;
                 }
@@ -72,6 +83,7 @@ pub(in crate::glue::factory::shadow::chests) fn sources(
                 return None;
             }
             if let Some(q) = s.source {
+                visit(q);
                 p = q;
                 continue;
             }

@@ -112,15 +112,33 @@ enum Scenario {
 
 #[test]
 fn build_graph_from_live_belt_points_and_remove_on_cancel() {
-    check_window(true);
+    check_window(WindowCase::Cancel);
 }
 
 #[test]
 fn shadow_continues_after_final_input_through_last_receipt() {
-    check_window(false);
+    check_window(WindowCase::Drain);
 }
 
-fn check_window(cancel: bool) {
+#[test]
+fn edit_storage_mid_batch_keeps_each_in_flight_item_once() {
+    check_window(WindowCase::Storage);
+}
+
+#[test]
+fn broken_shaft_cancels_and_repair_rearms_only_after_retrace() {
+    check_window(WindowCase::Shaft);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowCase {
+    Cancel,
+    Drain,
+    Storage,
+    Shaft,
+}
+
+fn check_window(case: WindowCase) {
     let mut w = crate::glue::factory::bridge::parity::long_belt_world(5, 96);
     let c = [0, 8, 0];
     let route = Route {
@@ -138,8 +156,15 @@ fn check_window(cancel: bool) {
     };
     use crate::glue::factory::bridge::parity;
     w.apply_block_change(0, [0, 10, 2], 0, 14, false);
-    w.apply_block_change(0, [-1, 10, 2], 0, 10, false);
-    parity::set_motor(&mut w, [-1, 10, 2], 96);
+    let shaft = [-1, 10, 2];
+    let motor = if case == WindowCase::Shaft {
+        w.apply_block_change(0, shaft, 0, 15, false);
+        [-2, 10, 2]
+    } else {
+        shaft
+    };
+    w.apply_block_change(0, motor, 0, 10, false);
+    parity::set_motor(&mut w, motor, 96);
     parity::transport_walk(&mut w);
     w.tick(0, &mut Vec::new());
     assert_eq!(w.speed(0, [0, 10, 2]), Some(96.0));
@@ -165,7 +190,11 @@ fn check_window(cancel: bool) {
             route,
             key: "iron".into(),
             empty: false,
-            stock: Some((4, 4)),
+            stock: Some(if case == WindowCase::Storage {
+                (3, 2)
+            } else {
+                (4, 4)
+            }),
         },
     );
     s.tick(&mut rig);
@@ -185,21 +214,44 @@ fn check_window(cancel: bool) {
         chains.sites[&c].run.as_ref().unwrap().batch.empty_at()
     );
     assert!(chains.graph.deadline(c).is_some());
-    if cancel {
+    if case == WindowCase::Shaft {
+        let deadline = chains.graph.deadline(c);
+        chains.graph.changed([123, 10, 99]);
+        assert_eq!(chains.graph.deadline(c), deadline);
+        for (old, new) in [(15, 0), (0, 15)] {
+            w.apply_block_change(0, shaft, old, new, false);
+            parity::transport_walk(&mut w);
+            w.tick(0, &mut Vec::new());
+            chains.graph.speed_changed(shaft);
+            assert!(chains.graph.deadline(c).is_none());
+            chains.graph.changed(shaft);
+            chains
+                .graph
+                .update(&w, 0, &s, &chains.sites, 1, &events.samples);
+            assert_eq!(
+                chains.graph.deadline(c),
+                if new == 0 { None } else { deadline }
+            );
+            assert_eq!(chains.sites[&c].queue.len(), 1);
+        }
+    }
+    if case == WindowCase::Cancel {
         chains.graph.changed(route.source);
         assert!(chains.graph.deadline(c).is_none());
         chains.cancel(line);
         assert!(!chains.graph.contains_route(c, route.source, route.target));
         return;
     }
-    let b = &chains.sites[&c].run.as_ref().unwrap().batch;
-    let empty = b.empty_at().unwrap();
-    let drained = b.drained_at().unwrap();
-    assert!(empty < drained);
     let mut next = 10;
     let mut left = 3;
-    for now in 2..=drained {
+    let mut boundaries = None;
+    for now in 2..=500 {
         let mut events = Events::default();
+        if case == WindowCase::Storage && now == 2 {
+            chains.graph.changed([0, 9, 6]); // new neighbour of the target
+            assert!(chains.graph.needs_stock(c));
+            assert_eq!(chains.graph.deadline(c), None);
+        }
         if left > 0 && now >= next && s.can_insert_at_from_side(c, 0, Dir::South, Dir::South) {
             let mut item = Item::new("iron", 1, 0, false);
             item.inserted_from = Some(Dir::South);
@@ -211,7 +263,10 @@ fn check_window(cancel: bool) {
                     route,
                     key: "iron".into(),
                     empty: left == 0,
-                    stock: None,
+                    stock: chains
+                        .graph
+                        .needs_stock(c)
+                        .then_some((left + 1, rig.space.into())),
                 },
             );
             next = now + 9;
@@ -229,7 +284,37 @@ fn check_window(cancel: bool) {
         chains
             .graph
             .update(&w, 0, &s, &chains.sites, now, &events.samples);
-        if now >= empty && now < drained {
+        // A converted sheet is staged until the next belt phase. Count
+        // exactly what would survive a save, including that deferred insert.
+        let saved = s.export(c).unwrap().to_save();
+        let in_flight = saved
+            .items
+            .iter()
+            .map(|item| {
+                assert!(matches!(item.item.as_str(), "iron" | "sheet"));
+                u64::from(item.count)
+            })
+            .sum::<u64>();
+        assert_eq!(4, left + rig.sheets + in_flight, "tick {now}");
+        assert_eq!(in_flight, chains.fed - chains.delivered, "tick {now}");
+        if chains.graph.needs_stock(c) {
+            assert_eq!(chains.graph.deadline(c), None);
+            continue;
+        }
+        if boundaries.is_none() {
+            let run = chains.sites[&c].run.as_ref().unwrap();
+            assert_eq!((run.supply, run.space), (4, 4));
+            boundaries = Some((
+                run.batch.empty_at().unwrap(),
+                run.batch.drained_at().unwrap(),
+            ));
+        }
+        let (empty, drained) = boundaries.unwrap();
+        assert!(empty < drained);
+        if now == drained {
+            break;
+        }
+        if now >= empty {
             assert_eq!(chains.graph.deadline(c), Some(drained), "tick {now}");
         }
     }

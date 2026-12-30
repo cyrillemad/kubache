@@ -83,11 +83,25 @@ pub(in crate::glue::factory) fn changed(dim: usize, blocks: &[Pos], speeds: &[Po
     }
     CHAINS.with_borrow_mut(|levels| {
         if let Some(level) = levels.get_mut(&dim) {
-            for &p in blocks.iter().chain(speeds) {
+            for &p in blocks {
                 level.graph.changed(p);
+            }
+            for &p in speeds {
+                level.graph.speed_changed(p);
             }
         }
     })
+}
+
+/// Emitted by the server's existing flow change detection, before publication.
+pub(crate) fn flow_changed(dim: usize, pos: Pos) {
+    if enabled() && crate::glue::probe::on() {
+        CHAINS.with_borrow_mut(|levels| {
+            if let Some(level) = levels.get_mut(&dim) {
+                level.graph.flow_changed(pos);
+            }
+        });
+    }
 }
 
 fn enabled() -> bool {
@@ -162,9 +176,12 @@ pub(crate) fn fed(
         return;
     }
     let active = CHAINS.with_borrow(|levels| {
-        levels
-            .get(&lv.dim)
-            .is_some_and(|level| level.sites.contains_key(&c))
+        levels.get(&lv.dim).is_some_and(|level| {
+            level
+                .sites
+                .get(&c)
+                .is_some_and(|chain| chain.run.is_none() || !level.graph.needs_stock(c))
+        })
     });
     let stock = if active {
         None
@@ -423,6 +440,16 @@ impl Chains {
         if chain.route != feed.route || chain.input != feed.key || chain.line != line {
             self.cancel(line);
             return;
+        }
+        if self.graph.needs_stock(c)
+            && let Some(stock) = feed.stock
+            && let Some(run) = &mut chain.run
+        {
+            if run.resample(s, line, now, stock).is_some() {
+                self.graph.sampled(c);
+            } else {
+                self.batches.cancel(&mut chain.run);
+            }
         }
         if let Some(t) =
             self.batches

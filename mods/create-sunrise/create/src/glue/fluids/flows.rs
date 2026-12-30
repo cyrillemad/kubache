@@ -63,6 +63,19 @@ pub(super) fn provided(dim: usize, pos: [i32; 3], _now: i64) -> Vec<(Dir, Fluid)
     .flatten()
     .unwrap_or_default()
 }
+#[cfg(feature = "math-shadow")]
+fn route_changed(old: &Published, next: &Published) -> bool {
+    // Movement along the same unfinished face does not change reachability.
+    let route = |(side, c): &(Dir, create_engine::fluids::transport::SavedConnection)| {
+        (
+            *side,
+            c.open_end.is_some(),
+            c.flow.map(|f| (f.fluid, f.inbound, f.progress.is_none())),
+        )
+    };
+    !old.iter().map(route).eq(next.iter().map(route))
+}
+
 pub(super) fn send(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now = lv.game_time();
@@ -79,6 +92,13 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
         let saved = b.write();
         if SHOWN.with_borrow(|s| s.get(&(dim, pos)).is_some_and(|old| *old == saved)) {
             continue;
+        }
+        #[cfg(feature = "math-shadow")]
+        if SHOWN.with_borrow(|s| {
+            s.get(&(dim, pos))
+                .is_none_or(|old| route_changed(old, &saved))
+        }) {
+            crate::glue::factory::shadow::chests::flow_changed(dim, pos);
         }
         let mut v = Vec::new();
         let mut codes = Codes::default();
@@ -432,6 +452,32 @@ mod tests {
             speed,
             to,
         }
+    }
+
+    #[test]
+    #[cfg(feature = "math-shadow")]
+    fn graph_wakes_on_completion_and_reversal_but_not_partial_progress() {
+        use create_engine::fluids::transport::{SavedConnection, SavedFlow};
+        let sample = |progress, inbound| {
+            vec![(
+                Dir::East,
+                SavedConnection {
+                    pressure: None,
+                    open_end: None,
+                    flow: Some(SavedFlow {
+                        fluid: Fluid::Water,
+                        inbound,
+                        progress,
+                    }),
+                },
+            )]
+        };
+        let start = sample(Some(0.1), true);
+        let full = sample(None, true);
+        assert!(!super::route_changed(&start, &sample(Some(0.9), true)));
+        assert!(super::route_changed(&start, &full));
+        assert!(super::route_changed(&full, &sample(None, false)));
+        assert!(super::route_changed(&full, &Vec::new()));
     }
 
     #[test]

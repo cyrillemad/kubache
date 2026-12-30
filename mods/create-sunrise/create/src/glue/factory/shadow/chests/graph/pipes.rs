@@ -22,7 +22,13 @@ fn handler(source: &Option<Source>) -> bool {
 
 // A single unbranched path. Both halves must agree at every join. Reject
 // other attached pipes even if currently dry: they can compete after a refill.
-pub(super) fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply> {
+pub(super) fn supply(
+    t: &Transport,
+    engine: Pos,
+    fluid: Fluid,
+    watch: &mut BTreeSet<Pos>,
+) -> Option<Supply> {
+    watch.insert(engine);
     let mut ends = Dir::ALL
         .into_iter()
         .map(|side| Face { pos: engine, side }.opposite())
@@ -35,6 +41,8 @@ pub(super) fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply>
     let mut pumps = vec![];
     let mut seen = BTreeSet::new();
     loop {
+        // Keep the frontier even when the flow is still incomplete.
+        watch.insert(out.pos);
         if !seen.insert(out.pos) {
             return None;
         }
@@ -67,6 +75,7 @@ pub(super) fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply>
             side: *side,
         }
         .opposite();
+        watch.insert(out.pos);
         if handler(&input.source) {
             if pumps.is_empty() || seen.contains(&out.pos) || out.pos == engine {
                 return None;
@@ -91,6 +100,10 @@ mod tests {
         runtime::Pump,
         transport::{Flow, FluidTransportBehaviour},
     };
+    fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply> {
+        super::supply(t, engine, fluid, &mut BTreeSet::new())
+    }
+
     fn line() -> Transport {
         let mut t = Transport::default();
         for x in 1..=3 {
@@ -125,6 +138,17 @@ mod tests {
         );
         t
     }
+    #[test]
+    fn idle_pump_is_watched_even_when_the_path_cannot_be_confirmed() {
+        let mut t = line();
+        let pump = [2, 0, 0];
+        t.pumps.get_mut(&pump).unwrap().speed = 0.;
+        let mut watch = BTreeSet::new();
+        assert!(super::supply(&t, [4, 0, 0], Fluid::Water, &mut watch).is_none());
+        assert!(watch.contains(&pump));
+        assert!(!watch.contains(&[0; 3]));
+    }
+
     #[test]
     fn trace_only_matching_stable_paths() {
         let mut t = line();
