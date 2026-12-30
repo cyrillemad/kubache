@@ -1,5 +1,5 @@
-//! Local stand only. A complete list in dispatch order, fixed drives,
-//! private inputs and one physical output in the controller column.
+//! Local stand only. Explicit dispatch order, one physical output,
+//! private inputs or ports bound to one common upstream inventory.
 //! No calls into the live world's unload, save or commit hooks.
 use super::Ticket;
 use crate::glue::factory::persist;
@@ -7,6 +7,7 @@ use crate::glue::factory::shadow::chests::offline::column;
 use factory::math::component::first_full;
 use std::collections::BTreeSet;
 
+mod shared;
 mod stand;
 mod tests;
 

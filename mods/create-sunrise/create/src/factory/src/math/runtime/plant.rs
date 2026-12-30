@@ -35,6 +35,21 @@ pub fn horizon(tanks: impl IntoIterator<Item = Tank>, ticks: u64) -> Option<(u64
     Some((safe, safe < ticks))
 }
 
+/// Choose a profitable, confirmed interval or let the host step normally.
+/// The minimum is a host measurement for the specific fallback and group.
+/// The final drain and any event outside this window still belong to the host.
+pub fn autonomous_ticks(
+    tanks: impl IntoIterator<Item = Tank>,
+    ticks: u64,
+    minimum: u64,
+) -> Option<u64> {
+    if ticks < minimum || ticks == 0 {
+        return None;
+    }
+    let (safe, _) = horizon(tanks, ticks)?;
+    (safe > 0 && safe >= minimum).then_some(safe)
+}
+
 pub struct Circuit {
     plant: Plant,
     motors: BTreeMap<Pos, Motor>,
@@ -145,6 +160,39 @@ impl Circuit {
 mod tests {
     use super::*;
     use crate::math::{Buffer, Graph, Operation};
+    #[test]
+    fn choose_using_confirmed_ticks_before_the_first_drain() {
+        let short = Tank {
+            amount: 3,
+            debt: 0.0,
+            rate: 0.25,
+        };
+        let long = Tank {
+            amount: 100,
+            ..short
+        };
+        assert_eq!(autonomous_ticks([], 10, 10), Some(10));
+        assert_eq!(autonomous_ticks([], 0, 0), None);
+        assert_eq!(autonomous_ticks([long], 9, 10), None);
+        assert_eq!(autonomous_ticks([long, short], 1000, 12), None);
+        assert_eq!(autonomous_ticks([short, long], 1000, 11), Some(11));
+        assert_eq!(
+            autonomous_ticks([Tank { amount: 0, ..long }], 1000, 10),
+            None
+        );
+        assert_eq!(
+            autonomous_ticks(
+                [Tank {
+                    rate: f32::NAN,
+                    ..long
+                }],
+                1000,
+                10
+            ),
+            None
+        );
+    }
+
     fn setup() -> Circuit {
         setup_with(50, 2, 0.25)
     }

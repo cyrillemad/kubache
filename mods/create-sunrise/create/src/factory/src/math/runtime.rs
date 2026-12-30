@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod fuel;
 pub use fuel::{Burn, Tank};
 mod plant;
-pub use plant::{Circuit, Motor, Prefix, horizon};
+pub use plant::{Circuit, Motor, Prefix, autonomous_ticks, horizon};
 
 struct Entry<T> {
     members: BTreeSet<Pos>,

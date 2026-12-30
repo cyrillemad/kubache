@@ -133,6 +133,12 @@ impl Ticket {
     }
 
     pub(super) fn project(&self, now: u64) -> Option<ResultLine> {
+        self.project_tracking(now, |_| {})
+    }
+
+    // Called on actual intake, not on delivery. A repeated phase contains
+    // exactly one intake, at the same offset in every skipped period.
+    fn project_tracking(&self, now: u64, mut feed: impl FnMut(Delivery)) -> Option<ResultLine> {
         if self.period == 0 {
             return None;
         }
@@ -156,6 +162,7 @@ impl Ticket {
         let mut steps = 0;
         let mut cooldown = self.cooldown;
         let mut taken = 0;
+        let mut last_feed = 0;
         let mut previous: Option<(u64, u32, Press, u32, Inventory)> = None;
         // Even a completely packed belt must either deliver or come to
         // rest within one full traverse and one stroke per occupied slot.
@@ -182,6 +189,12 @@ impl Ticket {
                 unit.inserted_from = Some(self.moving);
                 s.add_all(c, vec![unit]);
                 taken += 1;
+                last_feed = now - left + 1;
+                feed(Delivery {
+                    next: last_feed,
+                    period: self.period,
+                    units: 1,
+                });
                 cooldown = EXTRACTION_COOLDOWN;
             }
             line.press.tick(self.rpm);
@@ -228,6 +241,13 @@ impl Ticket {
                         .min(self.space - line.given)
                         .saturating_sub(1),
                 ));
+                if cycles > 0 {
+                    feed(Delivery {
+                        next: last_feed + self.period,
+                        period: self.period,
+                        units: cycles,
+                    });
+                }
                 taken += cycles as u32;
                 line.given += cycles as u32;
                 left -= cycles * self.period;

@@ -1,12 +1,12 @@
-//! Output clocks of isolated, continuously powered presses. Only the
-//! receiving port is shared. The host owns the turn that fills it.
+//! Bounded transfer clocks for a shared port. Each clock describes one
+//! periodic stream of withdrawals or deposits. The host owns the last turn.
 use crate::math::Error;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Delivery {
     pub next: u64,
     pub period: u64,
-    /// Includes units already travelling and all confirmed future inputs.
+    /// Number of confirmed transfers in this stream.
     pub units: u64,
 }
 
@@ -23,8 +23,8 @@ impl Delivery {
     }
 }
 
-/// First turn with enough demand to fill the port, inclusive. None means
-/// all outputs fit through 'until'. Resolve this turn in real dispatch order,
+/// First turn with enough demand to consume the budget, inclusive.
+/// None means all transfers fit. Resolve this turn in real dispatch order,
 /// never by dividing capacity or by the order of the clocks in this slice.
 pub fn first_full(
     now: u64,
