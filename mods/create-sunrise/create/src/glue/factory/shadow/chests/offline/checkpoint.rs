@@ -47,6 +47,13 @@ impl Ticket {
     }
 
     pub(super) fn decode(tag: &Tag, chunk: [i32; 2], lines: &[SavedLine]) -> Option<Self> {
+        let t = Self::decode_linked(tag, chunk, lines)?;
+        (column(t.route.source) == chunk && column(t.route.target) == chunk).then_some(t)
+    }
+
+    // Only the exclusive journal path may validate linked columns together.
+    // The ordinary per-column checkpoint above still requires both endpoints.
+    pub(super) fn decode_linked(tag: &Tag, chunk: [i32; 2], lines: &[SavedLine]) -> Option<Self> {
         let Tag::Compound(n) = tag else {
             return None;
         };
@@ -124,8 +131,9 @@ impl Ticket {
             target: pos(if forward { len } else { -1 }, 1),
             extended: extended == 1,
         };
-        if column(route.source) != chunk
-            || column(route.target) != chunk
+        if !belt::in_world_bounds(route.source)
+            || !belt::in_world_bounds(route.target)
+            || !belt::in_world_bounds(press_pos)
             || (if forward { len - 1 - seg } else { seg }) < 2
         {
             return None;

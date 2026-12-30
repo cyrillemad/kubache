@@ -4,6 +4,7 @@ pub(in crate::glue::factory) mod checkpoint;
 mod commit;
 pub(super) mod drive;
 mod exchange;
+pub mod journal;
 mod parking;
 pub(super) mod proof;
 mod simulate;

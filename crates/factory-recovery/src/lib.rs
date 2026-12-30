@@ -15,6 +15,7 @@ use sunrise_sim::save::{
     column_recovery::{self, JOURNAL_DIR},
 };
 
+pub mod press;
 mod slots;
 pub use slots::{Change, Material};
 
@@ -105,6 +106,12 @@ impl<'a> Columns<'a> {
 impl Storage for Columns<'_> {
     fn validate(&mut self, changes: &BTreeMap<Column, (Image, Image)>) -> io::Result<()> {
         self.plan.clear();
+        if changes
+            .values()
+            .any(|(a, _)| a.data.starts_with(press::MAGIC))
+        {
+            return press::validate(self, changes);
+        }
         let mut balance = BTreeMap::new();
         for (&c, (a, b)) in changes {
             if a.revision != self.version || b.revision != self.version + 1 {
@@ -125,6 +132,10 @@ impl Storage for Columns<'_> {
             return Err(invalid());
         }
         Ok(())
+    }
+
+    fn read_only(&self, c: Column) -> bool {
+        self.plan.get(&c).is_some_and(|p| p.before.0 == p.after.0)
     }
 
     fn read_durable(&mut self, c: Column) -> io::Result<Image> {
@@ -153,16 +164,21 @@ impl Storage for Columns<'_> {
     }
 }
 
-fn prepare(save: &mut SaveDir, dimension: &str, changes: &[Change]) -> io::Result<()> {
-    if dimension.is_empty() || changes.len() < 2 {
-        return Err(invalid());
-    }
+fn begin(save: &SaveDir) -> io::Result<(PathBuf, Epoch)> {
     let dir = save.root.join(JOURNAL_DIR);
     if !dir.try_exists()? {
         fs::create_dir(&dir)?;
     }
     let dir = directory(save)?;
     let epoch = Epoch::create(&dir)?;
+    Ok((dir, epoch))
+}
+
+fn prepare(save: &mut SaveDir, dimension: &str, changes: &[Change]) -> io::Result<()> {
+    if dimension.is_empty() || changes.len() < 2 {
+        return Err(invalid());
+    }
+    let (dir, epoch) = begin(save)?;
     let mut tx = Exchange::new(epoch.scope(dimension));
     for edit in changes {
         let c = edit.column();

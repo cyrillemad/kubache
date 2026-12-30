@@ -13,14 +13,14 @@ use sunrise_world::{
     region::{ChunkRecord, RegionFile},
 };
 
-const DIM: &str = "minecraft:overworld";
+pub(crate) const DIM: &str = "minecraft:overworld";
 const CHILD: &str = "KUBACHE_TEST_REGION_INTERRUPTION";
 const BEFORE: [u8; 3] = [64, 1, 0];
 const AFTER: [u8; 3] = [0, 64, 1];
 static REGISTER: Once = Once::new();
 
 thread_local! {
-    static STOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static STOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 pub(super) fn interrupt_after_write() {
     STOP.with(|n| match n.get() {
@@ -78,9 +78,16 @@ fn image(edit: Change, count: u8) -> NamedTag {
     }
 }
 
-struct World(PathBuf);
+pub(crate) struct World(pub(crate) PathBuf);
 impl World {
     fn new() -> Self {
+        Self::from_records(
+            changes()
+                .into_iter()
+                .map(|edit| (edit.column(), image(edit, edit.before))),
+        )
+    }
+    pub(crate) fn from_records(records: impl IntoIterator<Item = (Column, NamedTag)>) -> Self {
         REGISTER.call_once(install);
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).unwrap();
@@ -88,26 +95,20 @@ impl World {
             std::env::temp_dir().join(format!("kubache-anvil-{:032x}", u128::from_le_bytes(bytes)));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("region")).unwrap();
-        for edit in changes() {
-            let [x, z] = edit.column();
+        for ([x, z], tag) in records {
             let path = root.join(format!("region/r.{}.{}.mca", x >> 5, z >> 5));
-            let record = ChunkRecord::from_nbt(
-                &image(edit, edit.before),
-                Compression::Zlib,
-                0,
-                Limits::saved(),
-            )
-            .unwrap();
+            let record =
+                ChunkRecord::from_nbt(&tag, Compression::Zlib, 0, Limits::saved()).unwrap();
             let mut file = RegionFile::open_writable(path, true).unwrap();
             file.write(ChunkPos::new(x, z), &record).unwrap();
             file.sync_all().unwrap();
         }
         Self(root)
     }
-    fn open(&self) -> SaveDir {
+    pub(crate) fn open(&self) -> SaveDir {
         open(self.0.clone())
     }
-    fn wal(&self) -> PathBuf {
+    pub(crate) fn wal(&self) -> PathBuf {
         self.0.join(JOURNAL_DIR).join("pending.wal")
     }
     fn check(&self, counts: [u8; 3]) {
@@ -120,7 +121,7 @@ impl World {
         }
     }
 }
-fn open(root: PathBuf) -> SaveDir {
+pub(crate) fn open(root: PathBuf) -> SaveDir {
     let mut disk = SaveDir::new(root, LevelShape::OVERWORLD, None);
     disk.mark_server_owned();
     disk
@@ -178,13 +179,11 @@ fn process_exit_between_anvil_writes() {
     }
 }
 
-#[test]
-fn kill_background_writer_after_payload_before_header() {
+pub(crate) fn kill_writer(w: &World, test: &str, variable: &str, suffix: &str) {
     use std::{
         process::Stdio,
         time::{Duration, Instant},
     };
-    let w = World::new();
     let id =
         w.0.file_name()
             .unwrap()
@@ -195,14 +194,9 @@ fn kill_background_writer_after_payload_before_header() {
     let trace = w.0.join("writer.log");
     fs::write(w.0.join(".sunrise-save-fault-armed"), []).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "tests::process_exit_between_anvil_writes",
-            "--test-threads=1",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--test-threads=1", "--nocapture"])
         .current_dir(&w.0)
-        .env(CHILD, format!("{id}:9"))
+        .env(variable, format!("{id}:{suffix}"))
         .env("SUNRISE_CRASH_FIXTURE", "save-region:0,0")
         .stderr(Stdio::from(File::create(&trace).unwrap()))
         .stdout(Stdio::null())
@@ -224,6 +218,12 @@ fn kill_background_writer_after_payload_before_header() {
     let _ = child.kill();
     child.wait().unwrap();
     assert!(reached, "{}", fs::read_to_string(trace).unwrap());
+}
+
+#[test]
+fn kill_background_writer_after_payload_before_header() {
+    let w = World::new();
+    kill_writer(&w, "tests::process_exit_between_anvil_writes", CHILD, "9");
     // First region was forced. The second still references its old payload.
     w.check([0, 1, 0]);
     assert_eq!(w.open().recover_before_streaming(DIM).unwrap(), 2);

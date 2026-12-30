@@ -6,6 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+create = { path = "../create-builtin", features = ["math-shadow"] }
 factory = { path = "../../mods/create-sunrise/create/src/factory", features = ["math"] }
 sunrise-core = { path = "../../core/crates/sunrise-core" }
 sunrise-sim = { path = "../../core/crates/sunrise-sim" }
