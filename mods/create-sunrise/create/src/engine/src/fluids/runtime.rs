@@ -811,17 +811,20 @@ impl FluidNetwork {
                     if !target.provides_handler() {
                         return false;
                     }
-                    let identity = match target {
-                        Source::Open(open) => Capability::Open(open.identity()),
-                        _ => Capability::Handler(host.identity(*face)),
-                    };
-                    let previous = if execute {
-                        0
-                    } else {
-                        *accumulated.get(&identity).unwrap_or(&0)
-                    };
+                    // Execution sees actual writes. Only a multi-port dry run
+                    // needs to accumulate offers against each shared store.
+                    let reservation = (!execute && self.targets.len() > 1).then(|| {
+                        let identity = match target {
+                            Source::Open(open) => Capability::Open(open.identity()),
+                            _ => Capability::Handler(host.identity(*face)),
+                        };
+                        accumulated.entry(identity).or_default()
+                    });
+                    let previous = reservation.as_deref().copied().unwrap_or(0);
                     let filled = host.fill(*face, target, fluid, give + previous, execute);
-                    accumulated.insert(identity, filled);
+                    if let Some(total) = reservation {
+                        *total = filled;
+                    }
                     left = left.saturating_sub(filled.saturating_sub(previous));
                     filled >= give + previous
                 });
@@ -838,6 +841,7 @@ mod tests {
     use super::*;
     #[derive(Default)]
     struct World {
+        machines: Option<Box<crate::world::CreateWorld>>,
         cells: HashMap<Pos, Cell>,
         tanks: HashMap<Pos, (Fluid, u32)>,
         kept: u32,
@@ -888,6 +892,9 @@ mod tests {
             took
         }
         fn fill(&mut self, f: Face, _: &mut Source, fluid: Fluid, n: u32, execute: bool) -> u32 {
+            if let Some(w) = &mut self.machines {
+                return w.fill_fluids(0, f.connected(), fluid, n, execute).unwrap();
+            }
             let t = self.tanks.entry(f.connected()).or_insert((fluid, 0));
             let took = if t.0 == fluid { n.min(8000 - t.1) } else { 0 };
             if execute {
@@ -895,10 +902,63 @@ mod tests {
             }
             took
         }
+        fn identity(&self, face: Face) -> Pos {
+            self.machines
+                .as_ref()
+                .map_or(face.connected(), |w| w.fluid_identity(0, face.connected()))
+        }
         fn keep_alive(&mut self, _: Face) {
             self.kept += 1;
         }
     }
+    #[test]
+    fn three_engine_ports_reserve_the_last_millibucket_once() {
+        use crate::world::{CreateWorld, StateTable};
+        let props = [("facing", "east"), ("pipe", "true"), ("powered", "false")];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            [(
+                "createdieselgenerators:large_diesel_engine",
+                props.into_iter(),
+            )]
+            .into_iter(),
+        ));
+        let controller = [0, 64, 0];
+        for x in 0..3 {
+            w.block_changed(0, [x, 64, 0], 0, 10);
+        }
+        crate::diesel::engine::form_line(&mut w, 0, controller, crate::kinetics::Axis::X);
+        let fluid = Fluid::Water;
+        assert_eq!(w.fill_fluids(0, controller, fluid, 999, true), Some(999));
+        let source = Source::handler();
+        if let Source::Handler(h) = &source {
+            h.manage();
+        }
+        let face = |x| Face {
+            pos: [x, 65, 0],
+            side: Dir::Down,
+        };
+        let start = face(-1);
+        let mut net = FluidNetwork::new(start, source.clone());
+        net.pause = 0;
+        net.queued.clear();
+        net.transfer_speed = 48;
+        net.fluid = Some(fluid);
+        net.targets = (0..3).map(|x| (face(x), source.clone())).collect();
+        let mut host = World {
+            machines: Some(Box::new(w)),
+            ..World::default()
+        };
+        host.tanks.insert(start.connected(), (fluid, 100));
+        net.tick(&mut Transport::default(), &mut host);
+        assert_eq!(host.tanks[&start.connected()].1, 99);
+        let w = host.machines.unwrap();
+        assert_eq!(
+            w.dims[0].diesel.tank(controller).unwrap().1,
+            Some((fluid, 1000))
+        );
+    }
+
     fn register(world: &World) -> Transport {
         let mut transport = Transport::default();
         for (&p, &cell) in &world.cells {

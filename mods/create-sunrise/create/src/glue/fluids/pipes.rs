@@ -411,9 +411,7 @@ impl Host for TransportHost<'_, '_> {
         }
     }
     fn identity(&self, face: Face) -> [i32; 3] {
-        with_world(|w| w.tank(self.0.dim, face.connected()).map(|(p, _)| p))
-            .flatten()
-            .unwrap_or(face.connected())
+        with_world(|w| w.fluid_identity(self.0.dim, face.connected())).unwrap_or(face.connected())
     }
     fn keep_alive(&mut self, face: Face) {
         crate::glue::contraptions::actors::pfi_keep_flow(self.0, face.connected());
