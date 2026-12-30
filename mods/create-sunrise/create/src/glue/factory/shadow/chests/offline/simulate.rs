@@ -1,5 +1,8 @@
 //! Replay only the transient parts. At consecutive identical delivery
 //! boundaries we can skip entire periods, keeping both endpoints nonempty.
+#[cfg(test)]
+mod group;
+
 use super::Ticket;
 use crate::glue::factory::bridge::{side::OldWorld, store::Store};
 use create_engine::{
@@ -8,6 +11,7 @@ use create_engine::{
     kinetics::Dir,
     press::{self, Press},
 };
+use factory::math::component::Delivery;
 use factory::{Points, Pos};
 
 #[derive(Clone)]
@@ -120,7 +124,18 @@ impl Ticket {
         }
     }
 
+    fn delivery(&self) -> Delivery {
+        Delivery {
+            next: self.next_exit,
+            period: self.period,
+            units: self.belt.to_save().items.len() as u64 + u64::from(self.supply),
+        }
+    }
+
     pub(super) fn project(&self, now: u64) -> Option<ResultLine> {
+        if self.period == 0 {
+            return None;
+        }
         let mut left = now.checked_sub(self.at)?;
         if left == 0 {
             return None;
@@ -221,12 +236,9 @@ impl Ticket {
         }
         // The independent closed-form forecast starts at the last
         // confirmed handoff. Never publish a divergent delivery count.
-        let units = self.belt.to_save().items.len() as u64;
-        let expected = now
-            .checked_sub(self.next_exit)
-            .map_or(0, |ticks| 1 + ticks / self.period)
-            .min(u64::from(self.space))
-            .min(units + u64::from(self.supply));
+        let delivery = self.delivery();
+        let units = delivery.units - u64::from(self.supply);
+        let expected = delivery.by(now)?.min(u64::from(self.space));
         if expected != u64::from(line.given) {
             return None;
         }

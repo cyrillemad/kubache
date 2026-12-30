@@ -16,7 +16,7 @@ fn projected_exchange_spans_debited_and_credited_columns() {
     assert_eq!(x.columns().collect::<Vec<_>>(), [[0, -1], [0, 0], [0, 1]]);
 }
 
-fn sample() -> Ticket {
+pub(super) fn sample() -> Ticket {
     let c = [0, 8, 0];
     let mut item = belt::Item::new("iron", 1, 0, false);
     item.position = 0.2;
