@@ -9,6 +9,7 @@ pub(super) struct PipeClock {
     asleep: Option<Inputs>,
     quiet: u8,
     pub walks: u32,
+    pub flow: flow::Flow,
 }
 
 #[derive(PartialEq)]
@@ -25,9 +26,20 @@ impl PipeClock {
         })
     }
 
-    pub fn step(&mut self, l: &mut Level, tr: &mut Transport, order: &[Pos], events: bool) {
+    pub fn step(&mut self, l: &mut Level, tr: &mut Transport, order: &[Pos], mode: Mode) {
+        let events = mode != Mode::Tick;
         // FluidNetwork refreshes its targets on these turns even without input.
         let refresh = l.now % 40 == 0;
+        let learn = mode == Mode::Active && !refresh && flow::Flow::eligible(l);
+        if learn {
+            self.asleep = None;
+            self.quiet = 0;
+            if self.flow.start(l, tr) {
+                return;
+            }
+        } else {
+            self.flow.invalidate(tr);
+        }
         if events && !refresh && self.stable(l) {
             return;
         }
@@ -51,7 +63,7 @@ impl PipeClock {
             None
         };
         l.reads = before.as_ref().map(|_| Vec::new());
-        let inputs = events.then(|| {
+        let inputs = (events && !learn).then(|| {
             let g = l.graph;
             [up(g.pump), g.motor, g.fire, g.mix, g.vat, g.press].map(|p| (p, l.stock[&p].1))
         });
@@ -59,6 +71,9 @@ impl PipeClock {
         tr.prepare(l);
         for &p in order {
             tr.tick_pipe(l, p);
+        }
+        if learn {
+            self.flow.finish(l, tr);
         }
         if let Some(inputs) = inputs {
             let reads = l.reads.take();
@@ -88,15 +103,18 @@ impl PipeClock {
         if !self.stable(l) || b.tank.is_some() || b.heat != -1. || l.stock[&l.graph.fire].1 > 0 {
             return 0;
         }
-        let mut n = (39 - l.now % 40).min(44999 - l.now);
-        if l.now <= 100 {
-            n = n.min(100 - l.now);
-        }
-        if let Some(t) = refill {
-            n = n.min(t - l.now - 1);
-        }
-        n.max(0)
+        external_limit(l, refill)
     }
+}
+pub(super) fn external_limit(l: &Level, refill: Option<i64>) -> i64 {
+    let mut n = (39 - l.now % 40).min(44999 - l.now);
+    if l.now <= 100 {
+        n = n.min(100 - l.now);
+    }
+    if let Some(t) = refill {
+        n = n.min(t - l.now - 1);
+    }
+    n.max(0)
 }
 
 /// Deadlines use powered ticks. A blocked lane wakes when its consumer

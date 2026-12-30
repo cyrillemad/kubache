@@ -85,7 +85,7 @@ fn crusher_preserves_fractional_countdown_through_early_wake() {
 
 // A short synthetic plumbing network with the two fuel consumers, an
 // intermediate lava tank and a press. Item paths are already compiled here.
-fn fixture() -> (Site<'static>, Plant) {
+pub(super) fn fixture() -> (Site<'static>, Plant) {
     configure_fuel();
     let mut site = Site::parse(
         "0 2 0 create:mechanical_pump facing=down
@@ -93,7 +93,7 @@ fn fixture() -> (Site<'static>, Plant) {
 0 0 0 createdieselgenerators:large_diesel_engine facing=south _root=0,0,0
 1 1 0 create:mechanical_pump facing=east
 2 1 0 create:glass_fluid_pipe axis=x
-3 1 0 createdieselgenerators:burner _power=15 _tick=65510
+3 1 0 createdieselgenerators:burner _power=15 _tick=65000
 3 2 0 create:basin _minecraft:cobblestone=32
 3 4 0 create:mechanical_mixer
 4 2 0 create:glass_fluid_pipe axis=x
@@ -157,17 +157,17 @@ fn sleep_is_bounded_by_refill_crank_and_periodic_refresh() {
     let b = Burner::default();
     for tick in 1..=39 {
         l.now = tick;
-        clock.step(&mut l, &mut tr, &order, true);
+        clock.step(&mut l, &mut tr, &order, Mode::Active);
     }
     assert!(clock.walks < 39);
     assert_eq!(clock.horizon(&l, &b, None), 0);
     let before = clock.walks;
     l.now = 40;
-    clock.step(&mut l, &mut tr, &order, true);
+    clock.step(&mut l, &mut tr, &order, Mode::Active);
     assert_eq!(clock.walks, before + 1);
     for tick in 41..=94 {
         l.now = tick;
-        clock.step(&mut l, &mut tr, &order, true);
+        clock.step(&mut l, &mut tr, &order, Mode::Active);
     }
     assert_eq!(clock.horizon(&l, &b, None), 6);
     assert_eq!(clock.horizon(&l, &b, Some(97)), 2);
@@ -186,10 +186,13 @@ fn paired_replay_includes_rollover_restart_backpressure_and_refill() {
             delay: 30,
             initial: g.stock,
         };
-        let baseline = simulate(&site, &g, case, false);
-        let fast = simulate(&site, &g, case, true);
+        let baseline = simulate(&site, &g, case, Mode::Tick);
+        let fast = simulate(&site, &g, case, Mode::Active);
         assert_eq!(baseline.out, fast.out);
         assert_eq!(fast.out.made, if buckets == 0 { 0 } else { space });
+        if buckets == 2 && pause == 0 {
+            assert!(fast.hits > 0 && fast.batched > 0);
+        }
         assert!(fast.walks < baseline.walks);
         assert!(fast.steps < baseline.steps);
     }

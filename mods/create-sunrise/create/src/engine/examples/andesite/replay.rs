@@ -18,6 +18,7 @@ struct Level<'a> {
     // Captured only during a fixed-point probe. A tank rejected by role
     // without inspecting its contents isn't a dependency of this step.
     reads: Option<Vec<Pos>>,
+    probe: Option<flow::Probe>,
     aliases: BTreeMap<Pos, Pos>,
     cells: BTreeMap<Pos, Cell>,
     rpm: BTreeMap<Pos, f32>,
@@ -61,6 +62,9 @@ impl Host for Level<'_> {
     fn tank_fluids(&mut self, f: Face) -> Vec<Fluid> {
         let p = self.identity(f);
         self.observe(p);
+        if let Some(probe) = &mut self.probe {
+            probe.record(self.graph, p, self.stock[&p].1, 1, false);
+        }
         self.stock
             .get(&p)
             .filter(|t| t.1 > 0)
@@ -80,6 +84,9 @@ impl Host for Level<'_> {
         }
         self.observe(p);
         let &(fluid, k, _) = self.stock.get(&p)?;
+        if let Some(probe) = &mut self.probe {
+            probe.record(self.graph, p, k, n.max(1), false);
+        }
         (k > 0 && want.is_none_or(|x| x == fluid)).then_some((fluid, k.min(n)))
     }
     fn drain(&mut self, f: Face, _: &mut Source, fluid: Fluid, n: u32) -> u32 {
@@ -87,6 +94,9 @@ impl Host for Level<'_> {
         self.observe(p);
         let t = self.stock.get_mut(&p).unwrap();
         assert_eq!(t.0, fluid);
+        if let Some(probe) = &mut self.probe {
+            probe.record(self.graph, p, t.1, n, false);
+        }
         let q = n.min(t.1);
         t.1 -= q;
         q
@@ -109,6 +119,9 @@ impl Host for Level<'_> {
         };
         if t.0 != fluid {
             return 0;
+        }
+        if let Some(probe) = &mut self.probe {
+            probe.record(self.graph, p, t.2 - t.1, n, true);
         }
         let q = (t.2 - t.1).min(n);
         if execute {
@@ -166,6 +179,7 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
     let mut l = Level {
         graph: g,
         reads: None,
+        probe: None,
         aliases: BTreeMap::new(),
         cells: BTreeMap::new(),
         rpm: BTreeMap::new(),
@@ -235,6 +249,7 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
 }
 mod compare;
 mod events;
+mod flow;
 #[cfg(test)]
 mod tests;
 use create_engine::{crusher, drill};
@@ -295,9 +310,18 @@ struct Run {
     out: Output,
     steps: u32,
     walks: u32,
+    hits: u32,
+    batched: u32,
 }
 
-fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Tick,
+    Quiet,
+    Active,
+}
+
+fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
     let Case {
         buckets,
         delay,
@@ -387,7 +411,7 @@ fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
             l.stock.get_mut(&up(g.pump)).unwrap().1 = 1000;
         }
         let before = l.stock[&up(g.pump)].1;
-        clock.step(&mut l, &mut tr, &order, events);
+        clock.step(&mut l, &mut tr, &order, mode);
         if before > 0 && l.stock[&up(g.pump)].1 == 0 {
             refill_at = tick + 1 + pause;
         }
@@ -582,11 +606,16 @@ fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
         }
         // Commit only intervals in which no item can change hands. The tick
         // at the boundary still executes the reference ordering above.
-        if !events {
+        if mode == Mode::Tick {
             continue;
         }
         let pour = (poured < buckets && l.stock[&up(g.pump)].1 == 0).then_some(refill_at);
-        let limit = clock.horizon(&l, &b, pour);
+        let active = clock.flow.hot_limit(&l, &b, &m);
+        let limit = if active > 0 {
+            active.min(events::external_limit(&l, pour))
+        } else {
+            clock.horizon(&l, &b, pour)
+        };
         if limit == 0 {
             continue;
         }
@@ -601,7 +630,7 @@ fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
             tick += n;
             continue;
         }
-        if m.running || m.running_ticks >= 40 || l.stock[&g.motor].1 == 0 {
+        if (m.running && active == 0) || m.running_ticks >= 40 || l.stock[&g.motor].1 == 0 {
             continue;
         }
         let t = drive;
@@ -649,7 +678,15 @@ fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
         if window.n == 0 {
             continue;
         }
-        let n = events::drive(&mut e, window.n);
+        let n = if active > 0 {
+            let waiting = !pr.running && made < space && flint >= 2 && gravel > 0;
+            clock.flow.advance(&mut l, &mut e, window.n, waiting)
+        } else {
+            events::drive(&mut e, window.n)
+        };
+        if n == 0 {
+            continue;
+        }
         let tank = &mut l.stock.get_mut(&g.motor).unwrap().1;
         let left = e.tank.map_or(0, |q| q.1);
         motors += *tank - left;
@@ -672,15 +709,25 @@ fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
             }
         }
         b.tick = (b.tick + n as i32) & 0xffff;
+        if active > 0 {
+            // The identical dose in and out leaves the fire tank, heat,
+            // ignition state and accumulated effects unchanged.
+            fired += n as u32;
+            hot += n;
+            m.processing_ticks -= n as i32;
+        }
         drive += n;
         tick += n;
     }
+    clock.flow.flush(&mut tr);
     assert_eq!(poured, buckets);
     assert!(made <= space && l.now < 45000);
     assert_eq!(motors + fired, buckets * 1000);
     Run {
         steps,
         walks: clock.walks,
+        hits: clock.flow.hits,
+        batched: clock.flow.batched,
         out: Output {
             tick: l.now,
             drive,

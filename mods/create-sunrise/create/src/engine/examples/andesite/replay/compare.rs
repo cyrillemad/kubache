@@ -20,30 +20,42 @@ fn cases(space: u32, initial: u32) -> Vec<Case> {
     cases
 }
 
-fn pair(site: &Site, g: &Plant, c: Case, reverse: bool) -> (Run, [u128; 2]) {
-    let sample = |events| {
-        let start = Instant::now();
-        let r = simulate(site, g, c, events);
-        (r, start.elapsed().as_micros())
-    };
-    let ((a, slow), (b, fast)) = if reverse {
-        let b = sample(true);
-        (sample(false), b)
-    } else {
-        (sample(false), sample(true))
-    };
-    assert_eq!(a.steps as i64, a.out.tick);
-    assert_eq!(a.walks, a.steps);
-    assert!(b.walks <= b.steps && b.steps <= a.steps);
-    assert_eq!(a.out, b.out, "diverged on {c:?}");
-    (b, [slow, fast])
-}
+// Each mode runs in each position twice over the six measured passes.
+const ORDERS: [[Mode; 3]; 6] = {
+    use Mode::*;
+    [
+        [Tick, Quiet, Active],
+        [Active, Quiet, Tick],
+        [Quiet, Active, Tick],
+        [Tick, Active, Quiet],
+        [Active, Tick, Quiet],
+        [Quiet, Tick, Active],
+    ]
+};
 
+fn compare(site: &Site, g: &Plant, c: Case, index: usize) -> (Run, Run, [u128; 3]) {
+    let mut runs = [None, None, None];
+    let mut times = [0; 3];
+    for mode in ORDERS[index % 6] {
+        let start = Instant::now();
+        let r = simulate(site, g, c, mode);
+        times[mode as usize] = start.elapsed().as_micros();
+        runs[mode as usize] = Some(r);
+    }
+    let [reference, quiet, active] = runs.map(Option::unwrap);
+    assert_eq!(reference.steps as i64, reference.out.tick);
+    assert_eq!(reference.walks, reference.steps);
+    for other in [&quiet, &active] {
+        assert!(other.walks <= other.steps && other.steps <= reference.steps);
+        assert_eq!(reference.out, other.out, "diverged on {c:?}");
+    }
+    (quiet, active, times)
+}
 pub(super) fn run(site: &Site, g: &Plant, space: u32) {
     let cases = cases(space, g.stock);
     let bench = std::env::args().nth(2).as_deref() == Some("--bench");
     for (i, &c) in cases.iter().enumerate() {
-        let (r, [slow, fast]) = pair(site, g, c, i % 2 == 1);
+        let (q, r, [slow, quiet, fast]) = compare(site, g, c, i);
         let Case {
             buckets,
             delay,
@@ -68,33 +80,31 @@ pub(super) fn run(site: &Site, g: &Plant, space: u32) {
             ..
         } = r.out;
         println!(
-            "buckets={buckets} delay={delay} space={space} pause={pause} stock={initial} left={vault} mined={mined} crushed={crushed} motor={motors} burner={fired} heat={hot} rpmTicks={drive} mixed={rock} ground={ground} made={made} first={first} last={last} ticks={tick} steps={} walks={} tick_us={slow} event_us={fast}",
-            r.steps, r.walks
+            "buckets={buckets} delay={delay} space={space} pause={pause} stock={initial} left={vault} mined={mined} crushed={crushed} motor={motors} burner={fired} heat={hot} rpmTicks={drive} mixed={rock} ground={ground} made={made} first={first} last={last} ticks={tick} steps={} walks={} hits={} batched={} quiet_steps={} quiet_walks={} tick_us={slow} quiet_us={quiet} event_us={fast}",
+            r.steps, r.walks, r.hits, r.batched, q.steps, q.walks
         );
     }
     if bench {
-        let mut times = [Vec::new(), Vec::new()];
-        for pass in 0..5 {
-            let mut total = [0; 2];
+        let mut times = [[0u128; 6]; 3];
+        for (pass, _) in ORDERS.iter().enumerate() {
             for (i, &c) in cases.iter().enumerate() {
-                let (_, durations) = pair(site, g, c, (pass + i) % 2 == 0);
-                for j in 0..2 {
-                    total[j] += durations[j];
+                let (_, _, durations) = compare(site, g, c, pass + i);
+                for j in 0..3 {
+                    times[j][pass] += durations[j];
                 }
             }
             println!(
-                "pass={} tick_us={} event_us={}",
+                "pass={} tick_us={} quiet_us={} event_us={}",
                 pass + 1,
-                total[0],
-                total[1]
+                times[0][pass],
+                times[1][pass],
+                times[2][pass]
             );
-            for j in 0..2 {
-                times[j].push(total[j]);
-            }
         }
-        for t in &mut times {
+        let [slow, quiet, fast] = times.map(|mut t| {
             t.sort_unstable();
-        }
-        println!("median tick_us={} event_us={}", times[0][2], times[1][2]);
+            (t[2] + t[3]) as f64 / 2.
+        });
+        println!("median tick_us={slow} quiet_us={quiet} event_us={fast}");
     }
 }
