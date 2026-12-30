@@ -9,12 +9,15 @@ use create_engine::{
     },
     kinetics::{Axis, Dir},
     press::{Press, Tick},
-    processing::{self, Book, Millstone, Output, Recipe},
+    processing::{self, Book, Millstone, Output as RecipeOutput, Recipe},
 };
 use create_engine::{fluids::valve_pipe_axis, funnel};
 use std::collections::BTreeMap;
 struct Level<'a> {
     graph: &'a Plant,
+    // Captured only during a fixed-point probe. A tank rejected by role
+    // without inspecting its contents isn't a dependency of this step.
+    reads: Option<Vec<Pos>>,
     aliases: BTreeMap<Pos, Pos>,
     cells: BTreeMap<Pos, Cell>,
     rpm: BTreeMap<Pos, f32>,
@@ -22,6 +25,15 @@ struct Level<'a> {
     now: i64,
     on: bool,
     crank: bool,
+}
+impl Level<'_> {
+    fn observe(&mut self, p: Pos) {
+        if let Some(reads) = self.reads.as_mut()
+            && !reads.contains(&p)
+        {
+            reads.push(p);
+        }
+    }
 }
 impl Host for Level<'_> {
     fn keep_alive(&mut self, _: Face) {}
@@ -47,8 +59,10 @@ impl Host for Level<'_> {
             .unwrap_or_else(|| f.connected())
     }
     fn tank_fluids(&mut self, f: Face) -> Vec<Fluid> {
+        let p = self.identity(f);
+        self.observe(p);
         self.stock
-            .get(&self.identity(f))
+            .get(&p)
             .filter(|t| t.1 > 0)
             .map(|t| vec![t.0])
             .unwrap_or_default()
@@ -64,11 +78,13 @@ impl Host for Level<'_> {
         if ![up(self.graph.pump), self.graph.mix, self.graph.vat].contains(&p) {
             return None;
         }
+        self.observe(p);
         let &(fluid, k, _) = self.stock.get(&p)?;
         (k > 0 && want.is_none_or(|x| x == fluid)).then_some((fluid, k.min(n)))
     }
     fn drain(&mut self, f: Face, _: &mut Source, fluid: Fluid, n: u32) -> u32 {
         let p = self.identity(f);
+        self.observe(p);
         let t = self.stock.get_mut(&p).unwrap();
         assert_eq!(t.0, fluid);
         let q = n.min(t.1);
@@ -87,6 +103,7 @@ impl Host for Level<'_> {
         {
             return 0;
         }
+        self.observe(p);
         let Some(t) = self.stock.get_mut(&p) else {
             return 0;
         };
@@ -148,6 +165,7 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
     let gas = Fluid::of_key(GAS).unwrap();
     let mut l = Level {
         graph: g,
+        reads: None,
         aliases: BTreeMap::new(),
         cells: BTreeMap::new(),
         rpm: BTreeMap::new(),
@@ -215,15 +233,81 @@ fn plumbing<'a>(site: &Site, g: &'a Plant) -> (Level<'a>, Transport, Vec<Pos>) {
     order.sort();
     (l, t, order)
 }
-fn simulate(
-    site: &Site,
-    g: &Plant,
+mod compare;
+mod events;
+#[cfg(test)]
+mod tests;
+use create_engine::{crusher, drill};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug)]
+struct Case {
     buckets: u32,
     delay: i64,
     space: u32,
     pause: i64,
     initial: u32,
-) -> u32 {
+}
+
+#[derive(Debug, PartialEq)]
+struct Output {
+    tick: i64,
+    drive: i64,
+    hot: i64,
+    first: i64,
+    last: i64,
+    poured: u32,
+    motors: u32,
+    fired: u32,
+    mined: u32,
+    crushed: u32,
+    ground: u32,
+    rock: u32,
+    made: u32,
+    fed: u32,
+    millfed: u32,
+    stock: BTreeMap<Pos, (Fluid, u32, u32)>,
+    hopper: u32,
+    vault: u32,
+    cobble: u32,
+    input: u32,
+    flint: u32,
+    gravel: u32,
+    queues: [VecDeque<i64>; 7],
+    refill_at: i64,
+    refill: i64,
+    extract: i64,
+    side: bool,
+    branch: bool,
+    drills: Vec<(Pos, drill::Breaker, i64)>,
+    engine: engine::Engine,
+    burner: Burner,
+    mixer: Mixer,
+    press: Press,
+    mill: Millstone,
+    crusher: crusher::Crusher,
+    on: bool,
+    crank: bool,
+    transport: Transport,
+    products: Vec<i64>,
+}
+struct Run {
+    out: Output,
+    steps: u32,
+    walks: u32,
+}
+
+fn simulate(site: &Site, g: &Plant, case: Case, events: bool) -> Run {
+    let Case {
+        buckets,
+        delay,
+        space,
+        pause,
+        initial,
+    } = case;
+    let mut products = vec![];
+    let mut clock = events::PipeClock::default();
+    let mut steps = 0;
     let gas = Fluid::of_key(GAS).unwrap();
     let (mut l, mut tr, order) = plumbing(site, g);
     let mut e = engine::Engine::new(engine::Kind::Modular);
@@ -238,7 +322,7 @@ fn simulate(
     let book = Book::new(vec![Recipe {
         id: "create:milling/gravel".into(),
         ingredients: vec![vec!["minecraft:gravel".into()]],
-        results: vec![Output {
+        results: vec![RecipeOutput {
             item: "minecraft:flint".into(),
             count: 1,
             chance: 1.,
@@ -249,7 +333,7 @@ fn simulate(
         (0, 0, 0, 0, 0, 0, 0, 0);
     let mut fired = 0;
     let mut motors = 0;
-    use create_engine::{crusher, drill};
+
     let mut input = site.0[&g.mill].stock(GRAVEL);
     let mut flint = site.0[&g.press].stock(FLINT);
     let mut gravel = site.0[&g.press].stock(GRAVEL);
@@ -292,19 +376,18 @@ fn simulate(
     let due = |q: &std::collections::VecDeque<i64>, t: i64| q.front().is_some_and(|&a| a <= t);
 
     let mut refill_at = 1;
-    for tick in 1..=45000 {
+    let mut tick = 0;
+    while tick < 45000 {
+        tick += 1;
+        steps += 1;
         l.now = tick;
         l.crank = tick <= 100 && buckets > 0;
         if tick >= refill_at && poured < buckets && l.stock[&up(g.pump)].1 == 0 {
             poured += 1;
             l.stock.get_mut(&up(g.pump)).unwrap().1 = 1000;
         }
-        tr.begin_tick();
-        tr.prepare(&mut l);
         let before = l.stock[&up(g.pump)].1;
-        for &p in &order {
-            tr.tick_pipe(&mut l, p);
-        }
+        clock.step(&mut l, &mut tr, &order, events);
         if before > 0 && l.stock[&up(g.pump)].1 == 0 {
             refill_at = tick + 1 + pause;
         }
@@ -330,7 +413,7 @@ fn simulate(
             hot += 1;
         }
         if l.on {
-            let t = drive as i64;
+            let t = drive;
             if ready.len() < g.flint.capacity() + 1
                 && t >= extract
                 && input > 0
@@ -451,6 +534,7 @@ fn simulate(
                     gravel -= 1;
                     l.stock.get_mut(&g.press).unwrap().1 -= 100;
                     made += 1;
+                    products.push(tick);
                     last = tick;
                     if first == 0 {
                         first = tick;
@@ -496,16 +580,150 @@ fn simulate(
         if tick > 150 && !l.on && !heat && poured == buckets {
             break;
         }
+        // Commit only intervals in which no item can change hands. The tick
+        // at the boundary still executes the reference ordering above.
+        if !events {
+            continue;
+        }
+        let pour = (poured < buckets && l.stock[&up(g.pump)].1 == 0).then_some(refill_at);
+        let limit = clock.horizon(&l, &b, pour);
+        if limit == 0 {
+            continue;
+        }
+        if !l.on {
+            // The first stopped turn after 150 is observable even in an empty plant.
+            let n = if poured == buckets {
+                limit.min((150 - tick).max(0))
+            } else {
+                limit
+            };
+            b.tick = (b.tick + n as i32) & 0xffff;
+            tick += n;
+            continue;
+        }
+        if m.running || m.running_ticks >= 40 || l.stock[&g.motor].1 == 0 {
+            continue;
+        }
+        let t = drive;
+        let mut window = events::Window { t, n: limit };
+        window.arrival(&ready, flint < 64);
+        window.arrival(
+            &belt,
+            stone.len() < g.stone.capacity() || crush.len() < g.crush.capacity(),
+        );
+        window.arrival(&stone, vault < g.capacity);
+        window.arrival(&crush, !c.occupied());
+        window.arrival(
+            &grit,
+            to_mill.len() < g.grinding.capacity() || to_press.len() < g.direct.capacity(),
+        );
+        window.arrival(&to_mill, input < 64);
+        window.arrival(&to_press, gravel < 64);
+        if vault > 0 && cobble - rock < 64 {
+            window.before(refill);
+        }
+        if delay > 0 {
+            if hopper < 64 {
+                window.drills(&drills);
+            }
+            if hopper > 0 && belt.len() < g.feed.capacity() {
+                window.before((t / 8 + 1) * 8);
+            }
+        }
+        let mill_rate = processing::processing_speed(site.0[&g.mill].rpm);
+        let milling = ready.len() <= g.flint.capacity() && input > 0;
+        if milling {
+            window.mill(&mill, mill_rate, extract);
+        }
+        let press_rpm = site.0[&up(up(g.press))].rpm;
+        window.press(
+            &pr,
+            press_rpm,
+            made < space && flint >= 2 && gravel > 0 && l.stock[&g.press].1 >= 100,
+        );
+        if window.n == 0 {
+            continue;
+        }
+        let crusher_clock = (grit.len() < g.gravel.capacity() && c.occupied())
+            .then(|| events::crushing_window(&c, site.0[&g.wheel].rpm, &mut window));
+        if window.n == 0 {
+            continue;
+        }
+        let n = events::drive(&mut e, window.n);
+        let tank = &mut l.stock.get_mut(&g.motor).unwrap().1;
+        let left = e.tank.map_or(0, |q| q.1);
+        motors += *tank - left;
+        *tank = left;
+        if let Some(times) = crusher_clock {
+            c.remaining = times[n as usize];
+        }
+        if milling && extract <= t + 1 {
+            mill.timer -= mill_rate * n as i32;
+        }
+        events::advance_press(&mut pr, press_rpm, n);
+        if delay > 0 && hopper < 64 {
+            for (_, d, wake) in &mut drills {
+                if *wake <= t + 1 {
+                    d.ticks_until -= n as i32;
+                    for _ in 0..n {
+                        d.lazy.tick();
+                    }
+                }
+            }
+        }
+        b.tick = (b.tick + n as i32) & 0xffff;
+        drive += n;
+        tick += n;
     }
     assert_eq!(poured, buckets);
     assert!(made <= space && l.now < 45000);
     assert_eq!(motors + fired, buckets * 1000);
-    println!(
-        "buckets={buckets} delay={delay} space={space} pause={pause} stock={initial} left={vault} mined={mined} crushed={crushed} motor={motors} burner={fired} heat={hot} rpmTicks={drive} mixed={rock} ground={ground} made={made} first={first} last={last}"
-    );
-    made
+    Run {
+        steps,
+        walks: clock.walks,
+        out: Output {
+            tick: l.now,
+            drive,
+            hot,
+            first,
+            last,
+            poured,
+            motors,
+            fired,
+            mined,
+            crushed,
+            ground,
+            rock,
+            made,
+            fed,
+            millfed,
+            stock: l.stock,
+            hopper,
+            vault,
+            cobble: cobble - rock,
+            input,
+            flint,
+            gravel,
+            queues: [belt, stone, crush, grit, to_mill, to_press, ready],
+            refill_at,
+            refill,
+            extract,
+            side,
+            branch,
+            drills,
+            engine: e,
+            burner: b,
+            mixer: m,
+            press: pr,
+            mill,
+            crusher: c,
+            on: l.on,
+            crank: l.crank,
+            transport: tr,
+            products,
+        },
+    }
 }
-
 pub fn run(site: &Site, g: &Plant) {
     let (l, _, _) = plumbing(site, g);
     for (from, to, label) in [
@@ -545,17 +763,5 @@ pub fn run(site: &Site, g: &Plant) {
     if std::env::args().nth(2).as_deref() == Some("--check") {
         return;
     }
-    for n in 0..=4 {
-        simulate(site, g, n, 30, space, 0, g.stock);
-    }
-    simulate(site, g, 4, 30, space, 0, 0);
-    for delay in [0, 5, 60, 90, 120, 180] {
-        simulate(site, g, 4, delay, space, 0, g.stock);
-    }
-    for cap in [0, 12] {
-        simulate(site, g, 4, 30, cap.min(space), 0, g.stock);
-    }
-    for pause in [100, 600, 1200] {
-        simulate(site, g, 4, 30, space, pause, g.stock);
-    }
+    compare::run(site, g, space);
 }

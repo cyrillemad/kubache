@@ -194,6 +194,13 @@ fn main() {
         .expect("pass a normalized site snapshot");
     let data = std::fs::read_to_string(path).unwrap();
     let mut site = Site::parse(&data);
+    configure_fuel();
+    let motor = site.solve();
+    let graph = site.compile(motor);
+    replay::run(&site, &graph);
+}
+
+fn configure_fuel() {
     let per = |speed, strength| PerEngine {
         speed,
         strength,
@@ -210,7 +217,4 @@ fn main() {
         },
         vec![GAS.into()],
     )]));
-    let motor = site.solve();
-    let graph = site.compile(motor);
-    replay::run(&site, &graph);
 }

@@ -8,7 +8,7 @@ use create_engine::{
 use std::collections::{BTreeSet, VecDeque};
 
 pub struct Lane {
-    path: Vec<Pos>,
+    pub(super) path: Vec<Pos>,
     pub ticks: i64,
     pub due: VecDeque<i64>,
     pub end: Pos,
