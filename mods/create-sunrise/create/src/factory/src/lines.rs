@@ -20,6 +20,8 @@ use crate::surroundings::{Ending, Points, Surroundings};
 mod bench;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(any(test, feature = "math"))]
+mod motion;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
@@ -33,6 +35,14 @@ pub const DOZE_TICKS: u32 = 8;
 /// A moving line writes `Moved` at most once per this many ticks, and once more when it stops
 /// (design 4.5: saved positions lag at most 40 ticks).
 pub const MOVED_EVERY: u32 = 40;
+
+// Alarms are removed on the first visit to their slot. Cover the longest
+// interval and keep wrapping u32 ticks aligned to the same wheel.
+const WHEEL: u32 = if cfg!(any(test, feature = "math")) {
+    MOVED_EVERY.next_power_of_two()
+} else {
+    DOZE_TICKS
+};
 
 /// The shape of one belt: a chain of segments from its controller, up to 20 long.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +99,8 @@ pub(crate) enum State {
     /// The slot holds no line.
     Free,
     Awake,
+    #[cfg(any(test, feature = "math"))]
+    Projected,
     Asleep,
     /// Asleep until `alarm`.
     Dozing,
@@ -108,6 +120,12 @@ pub struct Lines {
     pub(crate) state: Vec<State>,
     /// The tick a dozing line wakes at.
     alarm: Vec<u32>,
+    #[cfg(any(test, feature = "math"))]
+    projected_at: Vec<u32>,
+    #[cfg(any(test, feature = "math"))]
+    motion_views: Vec<std::sync::OnceLock<Vec<[f32; 2]>>>,
+    #[cfg(any(test, feature = "math"))]
+    projected_steps: [u64; 2],
     /// Inserts that land on the line on the next tick (`toInsert`).
     pub(crate) queued: Vec<Vec<(Uid, NewItem)>>,
     /// What the end does, kept until `wake`.
@@ -122,7 +140,7 @@ pub struct Lines {
     free_lines: Vec<u32>,
     /// Lines to tick, unordered and possibly with repeats until the tick sorts them.
     awake: Vec<u32>,
-    /// Dozing lines by `alarm % DOZE_TICKS`.
+    /// Dozing lines by `alarm % WHEEL`.
     alarms: Vec<Vec<u32>>,
 
     // Item pool.
@@ -163,6 +181,12 @@ impl Lines {
             items_cap: Vec::new(),
             state: Vec::new(),
             alarm: Vec::new(),
+            #[cfg(any(test, feature = "math"))]
+            projected_at: Vec::new(),
+            #[cfg(any(test, feature = "math"))]
+            motion_views: Vec::new(),
+            #[cfg(any(test, feature = "math"))]
+            projected_steps: [0; 2],
             queued: Vec::new(),
             ending: Vec::new(),
             points: Vec::new(),
@@ -170,7 +194,7 @@ impl Lines {
             moved_pending: Vec::new(),
             free_lines: Vec::new(),
             awake: Vec::new(),
-            alarms: vec![Vec::new(); DOZE_TICKS as usize],
+            alarms: vec![Vec::new(); WHEEL as usize],
             uid: Vec::new(),
             item: Vec::new(),
             count: Vec::new(),
@@ -213,10 +237,10 @@ impl Lines {
             .map(|i| self.id(i))
     }
 
-    /// Whether `line` is ticked next tick (false for a line asleep, dozing or gone).
+    /// Logically active, including time advanced by a projection. Gates must still see it.
     pub fn is_awake(&self, line: LineId) -> bool {
         self.index(line)
-            .is_some_and(|i| self.state[i] == State::Awake)
+            .is_some_and(|i| !matches!(self.state[i], State::Asleep | State::Dozing))
     }
 
     /// The side it came in from of item `uid`, if it came from the side and is still on a line.
@@ -247,6 +271,10 @@ impl Lines {
                 self.items_cap.push(0);
                 self.state.push(State::Asleep);
                 self.alarm.push(u32::MAX);
+                #[cfg(any(test, feature = "math"))]
+                self.projected_at.push(0);
+                #[cfg(any(test, feature = "math"))]
+                self.motion_views.push(std::sync::OnceLock::new());
                 self.queued.push(Vec::new());
                 self.ending.push(None);
                 self.points.push(None);
@@ -264,6 +292,7 @@ impl Lines {
     /// end are put at its end.
     pub fn reshape(&mut self, line: LineId, shape: LineShape, journal: &mut Journal) {
         let i = self.live_index(line, "reshape");
+        self.resume_motion(i);
         let old = self.shape[i].controller;
         if self.at.get(&old) == Some(&line) {
             self.at.remove(&old);
@@ -288,6 +317,7 @@ impl Lines {
         };
         let s = self.items_start[i] as usize;
         let n = self.items_len[i] as usize;
+        self.resume_motion(i);
         let mut out = Vec::with_capacity(n + self.queued[i].len());
         for j in s..s + n {
             out.push(self.view(j));
@@ -352,6 +382,7 @@ impl Lines {
         if self.speed[i] == speed {
             return;
         }
+        self.resume_motion(i);
         self.speed[i] = speed;
         journal.push(Record::Speed { line, speed });
         self.wake_index(i);
@@ -371,6 +402,7 @@ impl Lines {
     /// subscriber predicts the same lateral motion without another wire field.
     pub(crate) fn place_replica(&mut self, line: LineId, uid: Uid, item: NewItem) {
         let i = self.live_index(line, "place_replica");
+        self.resume_motion(i);
         self.land(i, uid, &item);
         self.wake_index(i);
     }
@@ -381,6 +413,7 @@ impl Lines {
     pub fn place(&mut self, line: LineId, item: NewItem, journal: &mut Journal) -> Uid {
         let i = self.live_index(line, "place");
         let uid = self.fresh_uid();
+        self.resume_motion(i);
         self.land(i, uid, &item);
         journal.push(Record::Inserted {
             line,
@@ -401,6 +434,7 @@ impl Lines {
         let Some((i, j)) = self.find(line, uid) else {
             return;
         };
+        self.resume_motion(i);
         if held {
             self.flags[j] |= HELD;
         } else if self.flags[j] & HELD != 0 {
@@ -419,6 +453,7 @@ impl Lines {
         if (self.flags[j] & LOCKED != 0) == locked {
             return;
         }
+        self.resume_motion(i);
         let pos = self.pos[j];
         if locked {
             self.flags[j] |= LOCKED;
@@ -457,6 +492,7 @@ impl Lines {
             return None;
         }
         let (i, j) = self.find(line, uid)?;
+        self.resume_motion(i);
         let item = self.item[j];
         let taken = amount.min(self.count[j]);
         self.count[j] -= taken;
@@ -488,7 +524,17 @@ impl Lines {
             }
             None => 0..0,
         };
-        range.map(|j| self.view(j))
+        #[cfg(any(test, feature = "math"))]
+        let motion = self.index(line).and_then(|i| self.motion_view(i));
+        range.map(move |j| {
+            let item = self.view(j);
+            #[cfg(any(test, feature = "math"))]
+            if let Some((start, positions)) = motion {
+                let [pos, side] = positions[j - start];
+                return ItemView { pos, side, ..item };
+            }
+            item
+        })
     }
 
     /// Wakes `line`: something around it changed. It looks at its end and its points of
@@ -509,7 +555,16 @@ impl Lines {
         }
     }
 
+    #[inline]
+    fn resume_motion(&mut self, _i: usize) {
+        #[cfg(any(test, feature = "math"))]
+        if self.state[_i] == State::Projected {
+            self.finish_motion(_i, self.now);
+        }
+    }
+
     pub(crate) fn wake_index(&mut self, i: usize) {
+        self.resume_motion(i);
         if matches!(self.state[i], State::Asleep | State::Dozing) {
             self.state[i] = State::Awake;
             self.alarm[i] = u32::MAX;
@@ -521,10 +576,15 @@ impl Lines {
     pub fn tick(&mut self, world: &mut dyn Surroundings, journal: &mut Journal) {
         self.now = self.now.wrapping_add(1);
         let now = self.now;
-        let slot = (now % DOZE_TICKS) as usize;
+        let slot = (now % WHEEL) as usize;
         let mut due = std::mem::take(&mut self.alarms[slot]);
         for &i in &due {
             let i = i as usize;
+            // The alarm is the first ordinary tick, never part of the interval.
+            #[cfg(any(test, feature = "math"))]
+            if self.state[i] == State::Projected && self.alarm[i] == now {
+                self.finish_motion(i, now.wrapping_sub(1));
+            }
             if self.state[i] == State::Dozing && self.alarm[i] == now {
                 self.wake_index(i);
             }
@@ -549,7 +609,7 @@ impl Lines {
                     self.state[i] = State::Dozing;
                     let at = now.wrapping_add(DOZE_TICKS);
                     self.alarm[i] = at;
-                    self.alarms[(at % DOZE_TICKS) as usize].push(i as u32);
+                    self.alarms[(at % WHEEL) as usize].push(i as u32);
                 }
             }
         }

@@ -75,7 +75,13 @@ pub fn run(lv: &mut ServerLevel<'_>) {
     let (speeds, blocks) = (take(&SPEEDS, dim), take(&BLOCKS, dim));
     {
         let _t = timer("factory.sync");
-        with_world(|w| bridge::with_store(dim, |s| sync(w, dim, s, &speeds, &blocks)));
+        with_world(|w| {
+            bridge::with_store(dim, |s| {
+                sync(w, dim, s, &speeds, &blocks);
+                #[cfg(feature = "math-shadow")]
+                super::shadow::chests::live::before(w, dim, s);
+            })
+        });
     }
     {
         let _t = timer("factory.tick");
@@ -98,7 +104,10 @@ pub fn run(lv: &mut ServerLevel<'_>) {
         with_world(|w| {
             bridge::read_store(dim, |s| {
                 super::shadow::after_phase(dim, now, s, w, &records)
-            })
+            });
+            if super::shadow::chests::live::enabled() {
+                bridge::with_store(dim, |s| super::shadow::chests::live::after(w, dim, s, now));
+            }
         });
     }
     {

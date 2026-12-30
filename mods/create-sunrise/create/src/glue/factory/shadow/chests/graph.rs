@@ -164,7 +164,7 @@ pub(super) struct Index {
 
 impl Index {
     pub(super) fn admit(&mut self, c: Pos) {
-        if crate::glue::probe::on() {
+        if super::live::observing() {
             self.pending.insert(c);
         }
     }
@@ -375,7 +375,7 @@ pub(crate) fn received(
     collector: Pos,
     target: Pos,
 ) {
-    if !crate::glue::probe::on() {
+    if !super::live::observing() {
         return;
     }
     if after < stack.count() as u32 {

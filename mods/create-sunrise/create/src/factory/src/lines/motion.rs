@@ -1,0 +1,191 @@
+//! Short, interruptible intervals between observable belt events. No item
+//! leaves the pool. Read-only callers see the projected position; a write
+//! first catches up the same pool entries through the last completed tick.
+use super::*;
+
+// Keep the exact sequence of f32 operations. Multiplication by elapsed time
+// changes which tick a stack reaches the centre of a machine.
+pub(super) fn advance(mut item: ItemView, ticks: u32, speed: f32) -> ItemView {
+    let target = (item.uid.belt_angle() - 180) as f32 / 1080.0;
+    for _ in 0..ticks {
+        item.pos += speed;
+        let across = target - item.side;
+        item.side += (across * speed.abs() * 6.0).clamp(-across.abs(), across.abs());
+    }
+    item
+}
+
+impl Lines {
+    /// Actual completed steps, free travel and stationary holds respectively.
+    pub fn take_projected_steps(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.projected_steps)
+    }
+
+    pub fn is_projected(&self, line: LineId) -> bool {
+        self.index(line)
+            .is_some_and(|i| self.state[i] == State::Projected)
+    }
+
+    fn stationary(&self, i: usize) -> bool {
+        self.flags[self.items_start[i] as usize] & LOCKED != 0
+    }
+
+    /// On the first intermediate read, retain just the numeric trajectory
+    /// through the alarm. Repeated gate, save and client reads are then O(1)
+    /// per stack. An unread interval allocates nothing and stops on interrupt.
+    pub(super) fn motion_view(&self, i: usize) -> Option<(usize, &[[f32; 2]])> {
+        if self.state[i] != State::Projected || self.stationary(i) {
+            return None;
+        }
+        let offset = self.now.wrapping_sub(self.projected_at[i]).checked_sub(1)? as usize;
+        let start = self.items_start[i] as usize;
+        let n = self.items_len[i] as usize;
+        let frames = self.motion_views[i].get_or_init(|| {
+            let duration = (self.alarm[i].wrapping_sub(self.projected_at[i]) - 1) as usize;
+            let mut frames = vec![[0.; 2]; duration * n];
+            for j in 0..n {
+                let mut v = self.view(start + j);
+                for frame in frames.chunks_exact_mut(n) {
+                    v = advance(v, 1, self.speed[i]);
+                    frame[j] = [v.pos, v.side];
+                }
+            }
+            frames
+        });
+        Some((start, &frames[offset * n..(offset + 1) * n]))
+    }
+
+    pub(super) fn finish_motion(&mut self, i: usize, through: u32) {
+        let ticks = through.wrapping_sub(self.projected_at[i]);
+        debug_assert!(ticks < MOVED_EVERY);
+        let held = self.stationary(i);
+        self.projected_steps[usize::from(held)] += u64::from(ticks);
+        if ticks != 0 && !held {
+            let start = self.items_start[i] as usize;
+            let n = self.items_len[i] as usize;
+            let cache = self.motion_views[i].take();
+            for j in start..start + n {
+                let [pos, side] = if let Some(ref frames) = cache {
+                    frames[(ticks as usize - 1) * n + j - start]
+                } else {
+                    let v = advance(self.view(j), ticks, self.speed[i]);
+                    [v.pos, v.side]
+                };
+                self.pos[j] = pos;
+                self.side[j] = side;
+            }
+            self.moved_pending[i] = true;
+        }
+        self.alarm[i] = u32::MAX;
+        self.state[i] = State::Awake;
+        self.awake.push(i as u32);
+    }
+
+    /// Called only between phases. The owner supplies a confirmed horizon
+    /// in future ticks, zero on refusal. For a held stack it must also
+    /// recheck the actual press before each phase and rouse on any change.
+    /// No callback for unrelated shapes or for already projected lines.
+    pub fn project_motion(
+        &mut self,
+        mut horizon: impl FnMut(LineId, Pos, Option<u8>, u32) -> u32,
+    ) -> usize {
+        let mut awake = std::mem::take(&mut self.awake);
+        let mut armed = 0;
+        awake.retain(|&slot| {
+            let i = slot as usize;
+            if self.state[i] != State::Awake {
+                return false;
+            }
+            let Some((limit, held)) = self.corridor(i) else {
+                return true;
+            };
+            let ticks = limit.min(horizon(self.id(i), self.shape[i].controller, held, limit));
+            if ticks < 2 {
+                return true;
+            }
+            let at = self.now.wrapping_add(ticks + 1);
+            self.projected_at[i] = self.now;
+            self.alarm[i] = at;
+            self.state[i] = State::Projected;
+            self.alarms[(at % WHEEL) as usize].push(slot);
+            armed += 1;
+            false
+        });
+        self.awake = awake;
+        armed
+    }
+
+    fn corridor(&self, i: usize) -> Option<(u32, Option<u8>)> {
+        let shape = self.shape[i];
+        let len = shape.length;
+        let speed = self.speed[i];
+        if !(4..=20).contains(&len)
+            || shape.slope != Slope::Horizontal
+            || !(1.0 / 480.0..0.5).contains(&speed.abs())
+            || self.items_len[i] == 0
+            || !self.queued[i].is_empty()
+        {
+            return None;
+        }
+        let p = self.points[i]?;
+        if p.tunnels != 0 || p.funnels != 1 | (1 << (len - 1)) || p.machines.count_ones() != 1 {
+            return None;
+        }
+        let segment = p.machines.trailing_zeros() as u8;
+        if segment == 0 || segment >= len - 1 {
+            return None;
+        }
+        let start = self.items_start[i] as usize;
+        let end = start + self.items_len[i] as usize;
+        if self.stationary(i) {
+            return (end == start + 1
+                && self.flags[start] == LOCKED
+                && self.count[start] == 1
+                && self.pos[start] as i32 == i32::from(segment))
+            .then_some((MOVED_EVERY - 1, Some(segment)));
+        }
+        if self.moved_at[i] == u32::MAX {
+            return None;
+        }
+        // The next deferred Moved must be emitted by the ordinary tick.
+        let mut limit = (MOVED_EVERY - 1).saturating_sub(self.now.wrapping_sub(self.moved_at[i]));
+        let centre = f32::from(segment) + 0.5;
+        let far = f32::from(len) - 1.;
+        for j in start..end {
+            let pos = self.pos[j];
+            if self.flags[j] != 0
+                || self.count[j] != 1
+                || !self.side[j].is_finite()
+                || !(1.0..far).contains(&pos)
+                || pos == centre
+            {
+                return None;
+            }
+            // At positions up to 20 a rounded f32 addition errs by less
+            // than 2e-6. Leave more than two full intervals of drift.
+            if j > start && pos - self.pos[j - 1] <= 1.001 {
+                return None;
+            }
+            let distance = if speed > 0. {
+                if pos < centre {
+                    centre - pos
+                } else {
+                    far - pos
+                }
+            } else if pos > centre {
+                pos - centre
+            } else {
+                pos - 1.
+            };
+            // Never include a possible machine, funnel or end query.
+            limit = limit.min(((distance - 0.0002) / speed.abs()) as u32);
+            if limit < 2 {
+                return None;
+            }
+        }
+        Some((limit, None))
+    }
+}
+
+#[cfg(test)]
+mod tests;

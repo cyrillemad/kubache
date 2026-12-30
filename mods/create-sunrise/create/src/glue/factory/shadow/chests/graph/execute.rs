@@ -141,6 +141,7 @@ pub(super) struct Window {
 #[derive(Default)]
 pub(super) struct Checks {
     windows: Schedule<Window>,
+    revoked: Vec<Pos>,
     #[cfg(test)]
     results: (usize, usize),
 }
@@ -148,6 +149,9 @@ pub(super) struct Checks {
 impl Checks {
     pub(super) fn cancel(&mut self, p: Pos) {
         if let Some(window) = self.windows.take(p) {
+            if window.proof.is_some() && (cfg!(test) || super::super::live::enabled()) {
+                self.revoked.extend(window.projection.lines.keys().copied());
+            }
             count(
                 "factory.component_cancelled",
                 window.projection.lines.len() as u64,
@@ -187,6 +191,25 @@ impl Checks {
 }
 
 impl Index {
+    pub(in crate::glue::factory::shadow::chests) fn live_until(&self, c: Pos) -> Option<u64> {
+        let w = self.checks.windows.get(c)?;
+        w.proof.as_ref()?;
+        w.projection
+            .lines
+            .contains_key(&c)
+            .then_some(w.projection.through)
+    }
+
+    pub(in crate::glue::factory::shadow::chests) fn has_windows(&self) -> bool {
+        self.checks.windows.next().is_some()
+    }
+
+    pub(in crate::glue::factory::shadow::chests) fn revoked(
+        &mut self,
+    ) -> impl Iterator<Item = Pos> + '_ {
+        self.checks.revoked.drain(..)
+    }
+
     #[cfg(test)]
     pub(in crate::glue::factory::shadow::chests) fn results(&self) -> (usize, usize) {
         self.checks.results

@@ -1,6 +1,7 @@
 //! Read-only taps at the two successful handoffs. Combine the chest receipts
 //! with the journal only after the belt releases its mutable store borrow.
 pub(crate) mod graph;
+pub(crate) mod live;
 pub(crate) mod offline;
 mod run;
 use super::{Forecast, Stage, Store};
@@ -95,7 +96,7 @@ pub(in crate::glue::factory) fn changed(dim: usize, blocks: &[Pos], speeds: &[Po
 
 /// Emitted by the server's existing flow change detection, before publication.
 pub(crate) fn flow_changed(dim: usize, pos: Pos) {
-    if enabled() && crate::glue::probe::on() {
+    if enabled() && live::observing() {
         CHAINS.with_borrow_mut(|levels| {
             if let Some(level) = levels.get_mut(&dim) {
                 level.graph.flow_changed(pos);
@@ -191,7 +192,7 @@ pub(crate) fn fed(
     let empty = (0..size).all(|i| h.amount(&mut *lv.host, i) == 0);
     EVENTS.with_borrow_mut(|e| {
         let events = e.entry(lv.dim).or_default();
-        if crate::glue::probe::on() {
+        if live::observing() {
             events.samples.feed(route, stock);
         }
         events.feeds.insert(
@@ -259,7 +260,7 @@ pub(crate) fn received(
     };
     EVENTS.with_borrow_mut(|e| {
         let events = e.entry(lv.dim).or_default();
-        if crate::glue::probe::on() {
+        if live::observing() {
             events.samples.receive(target, outcome);
         }
         events.receipts.insert(
@@ -319,6 +320,7 @@ struct Chain {
 #[derive(Default)]
 struct Chains {
     graph: graph::Index,
+    live: live::Live,
     batches: Stats,
     columns: HashMap<[i32; 2], std::collections::BTreeSet<Pos>>,
     sites: HashMap<Pos, Chain>,
