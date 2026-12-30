@@ -8,9 +8,11 @@ from pathlib import Path
 CREATE = Path(__file__).resolve().parents[1] / "mods/create-sunrise/create/data/create/recipe"
 
 
-def check(resources, flint, clay, washed):
+def check(resources, flint, clay, washed, *, batches=1, keep_crusher_clay=False):
+    if batches < 1:
+        raise ValueError("need at least one batch")
     vanilla = resources / "data/minecraft/recipe"
-    stock = Counter(cobblestone=64)
+    stock = Counter(cobblestone=64 * batches)
 
     def recipe(root, name):
         return json.loads((root / (name + ".json")).read_text(encoding="utf8"))
@@ -56,18 +58,22 @@ def check(resources, flint, clay, washed):
             raise ValueError(name)
         stock[item(data["result"]["id"])] += runs * data["result"].get("count", 1)
 
-    finish("stone", 16)
-    finish("stone_bricks", 2)
-    process("mixing/lava_from_cobble", 8)
-    process("milling/cobblestone", 40)
-    process("milling/gravel", 8)
-    process("compacting/andesite_from_flint", 4)
-    process("crushing/gravel", 20, {"flint": (0.1, flint), "clay_ball": (0.05, clay)})
-    process("splashing/sand", 16, {"clay_ball": (0.25, washed)})
-    finish("brick", clay + washed)
-    finish("bricks", (clay + washed) // 4)
-    expected = Counter(stone=8, stone_bricks=8, andesite=4, gravel=8, sand=4,
-                       bricks=(clay + washed) // 4, brick=(clay + washed) % 4, flint=flint)
+    finish("stone", 16 * batches)
+    finish("stone_bricks", 2 * batches)
+    process("mixing/lava_from_cobble", 8 * batches)
+    process("milling/cobblestone", 40 * batches)
+    process("milling/gravel", 8 * batches)
+    process("compacting/andesite_from_flint", 4 * batches)
+    process("crushing/gravel", 20 * batches, {"flint": (0.1, flint), "clay_ball": (0.05, clay)})
+    process("splashing/sand", 16 * batches, {"clay_ball": (0.25, washed)})
+    fired = washed if keep_crusher_clay else clay + washed
+    finish("brick", fired)
+    finish("bricks", fired // 4)
+    expected = Counter(stone=8 * batches, stone_bricks=8 * batches, andesite=4 * batches,
+                       gravel=8 * batches, sand=4 * batches, bricks=fired // 4,
+                       brick=fired % 4, flint=flint)
+    if keep_crusher_clay:
+        expected["clay_ball"] = clay
     if stock != expected:
         raise ValueError(f"unexpected balance {stock} vs {expected}")
     return dict(expected)
@@ -77,6 +83,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resources", type=Path, required=True)
     parser.add_argument("--hits", type=int, nargs=3, metavar=("FLINT", "CLAY", "WASHED_CLAY"))
+    parser.add_argument("--batches", type=int, default=1, help="number of 64-cobblestone batches")
+    parser.add_argument("--keep-crusher-clay", action="store_true",
+                        help="fire only washed clay, leaving both crushers' byproducts in storage")
     args = parser.parse_args()
     for hits in ([args.hits] if args.hits else [(0, 0, 0), (2, 1, 4), (20, 20, 16)]):
-        print(hits, check(args.resources, *hits))
+        print(hits, check(args.resources, *hits, batches=args.batches,
+                          keep_crusher_clay=args.keep_crusher_clay))
