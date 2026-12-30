@@ -1550,9 +1550,26 @@ pub fn debug_command(
             }
             // One way to a station, for tests: there it waits `seconds` if given (then its
             // schedule ends), else it stays.
-            "to" => {
-                let Some(train) = assembly::present_train(dim, pos) else {
-                    return format!("no train at {pos:?}");
+            "to" | "dispatch" => {
+                // In an isolated benchmark a stopped train may start between
+                // stations. Give it a schedule without moving it or its cargo.
+                let (train, rest) = if *op == "dispatch" {
+                    if runner.is_some() || !std::env::var("KUBACHE_RAIL_LAB").is_ok_and(|v| v == "1") {
+                        return "dispatch requires the lab console".to_owned();
+                    }
+                    let Some((id, dest)) = rest.split_first() else { return "missing train id".to_owned(); };
+                    let Ok(id) = id.parse::<u32>() else { return "invalid train id".to_owned(); };
+                    if dest.is_empty() || !with_world(|w| w.railway.trains.iter().any(|t|
+                        t.id == id && t.players == 0 && t.train.speed == 0.0 && t.train.manual.is_none()
+                        && t.train.nav.is_none() && t.schedule.is_none())).unwrap_or(false) {
+                        return "need a stopped, unoccupied, unscheduled train and destination".to_owned();
+                    }
+                    (id, dest)
+                } else {
+                    let Some(train) = assembly::present_train(dim, pos) else {
+                        return format!("no train at {pos:?}");
+                    };
+                    (train, rest)
                 };
                 let (name, seconds) = match rest.split_last() {
                     Some((last, head)) if !head.is_empty() && last.parse::<i32>().is_ok() => {

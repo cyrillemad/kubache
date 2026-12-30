@@ -1,0 +1,53 @@
+item replace block 705 149 -2285 container.0 with minecraft:air 1
+item replace block 709 149 -2285 container.0 with minecraft:air 1
+item replace block 713 149 -2285 container.0 with minecraft:air 1
+item replace block 717 149 -2285 container.0 with minecraft:air 1
+item replace block 721 152 -2285 container.0 with minecraft:gravel 8
+item replace block 725 152 -2285 container.0 with minecraft:gravel 20
+setblock 707 152 -2294 minecraft:hopper
+item replace block 707 152 -2294 container.0 with minecraft:gravel 4
+item replace block 709 149 -2290 container.0 with minecraft:air 1
+item replace block 713 149 -2290 container.0 with minecraft:air 1
+item replace block 710 151 -2295 container.0 with minecraft:stone 1
+item replace block 710 151 -2295 container.1 with minecraft:stone 1
+item replace block 710 151 -2295 container.3 with minecraft:stone 1
+item replace block 710 151 -2295 container.4 with minecraft:stone 1
+setblock 710 152 -2295 minecraft:redstone_block
+item replace block 714 151 -2295 container.0 with minecraft:stone 1
+item replace block 714 151 -2295 container.1 with minecraft:stone 1
+item replace block 714 151 -2295 container.3 with minecraft:stone 1
+item replace block 714 151 -2295 container.4 with minecraft:stone 1
+setblock 714 152 -2295 minecraft:redstone_block
+tick sprint 100
+data get block 710 151 -2294 Items
+data get block 714 151 -2294 Items
+data get block 707 151 -2294
+data get block 725 151 -2285
+data get block 725 152 -2285 Items
+tick sprint 1000
+create_debug station 0 0 0 trains
+data get block 725 149 -2285 Items
+tick sprint 1000
+create_debug station 0 0 0 trains
+data get block 721 149 -2285 Items
+data get block 725 149 -2285 Items
+data get block 688 64 -2314 FluidTank
+setblock 721 152 -2295 create:creative_motor[facing=east]
+setblock 722 152 -2295 create:encased_fan[facing=east]
+setblock 724 151 -2295 create:depot
+setblock 724 151 -2296 minecraft:hopper[facing=south]
+setblock 723 151 -2295 minecraft:glass
+setblock 723 152 -2296 minecraft:glass
+setblock 723 152 -2294 minecraft:glass
+setblock 724 152 -2296 minecraft:glass
+setblock 724 152 -2294 minecraft:glass
+setblock 725 152 -2295 minecraft:glass
+setblock 723 152 -2295 minecraft:water
+tick sprint 10
+data get block 722 152 -2295 Theory
+data get block 721 149 -2285 Items
+data get block 725 149 -2285 Items
+data get block 725 152 -2285 Items
+data get block 725 151 -2285
+create_debug station 0 0 0 trains
+data get block 686 66 -2307 Psi

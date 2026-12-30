@@ -1,0 +1,7 @@
+create_debug station 693 64 -2309 name Quarry
+create_debug station 158 67 -209 name Terminal
+create_debug station 0 0 0 dispatch 1 Quarry 20
+forceload add 696 -2320 735 -2273
+tick sprint 100
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
