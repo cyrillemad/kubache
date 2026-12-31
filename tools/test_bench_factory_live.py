@@ -3,7 +3,7 @@ import re
 import unittest
 
 from bench_factory_live import TICKETS, check_handoffs, drain_cost, paired_stock, reports, stock
-from bench_factory_suite import summarize
+from bench_factory_suite import clock_spread, summarize
 
 
 class LiveTest(unittest.TestCase):
@@ -112,6 +112,14 @@ class LiveTest(unittest.TestCase):
             dict(source=[0, 0], target=23, belt=[0, 1])])
         with self.assertRaises(RuntimeError):
             measure("")
+
+    def test_clock_requires_both_latency_profiles(self):
+        stable = "screens=50 jitter=0 raw_p95_blocks=0.125 sync_p95_blocks=0 requests=500\n"
+        jitter = "screens=50 jitter=1 raw_p95_blocks=0.125 sync_p95_blocks=0.03125 requests=500\n"
+        self.assertEqual(clock_spread(stable + jitter)[1]["sync_p95_blocks"], 0.03125)
+        for log in (stable, stable + jitter.replace("0.03125", "0.125"), stable + jitter.replace("500", "0")):
+            with self.assertRaises(RuntimeError):
+                clock_spread(log)
 
     def test_window_values(self):
         log = """

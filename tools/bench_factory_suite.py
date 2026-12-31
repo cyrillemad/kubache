@@ -43,6 +43,20 @@ def shared_press(binary, output):
     return dict(zip(("ticks", "reference_ns", "graph_ns", "steps"), map(int, match.groups())))
 
 
+def clock_spread(log):
+    rows = re.findall(r"screens=50 jitter=([01]) raw_p95_blocks=([0-9.]+) "
+                      r"sync_p95_blocks=([0-9.]+) requests=(\d+)", log)
+    if [j for j, *_ in rows] != ["0", "1"]:
+        raise RuntimeError("missing display clock comparison")
+    results = []
+    for jitter, raw, synced, requests in rows:
+        if not 0 <= float(synced) < float(raw) or int(requests) == 0:
+            raise RuntimeError("display clock did not reduce position spread")
+        results.append(dict(jitter_ticks=int(jitter), raw_p95_blocks=float(raw),
+                            sync_p95_blocks=float(synced), requests=int(requests)))
+    return results
+
+
 def transport(binary, output):
     """Synthetic position equivalence. Timings exclude network and frame rendering."""
     command = [str(binary.resolve()), "net::flow::compare_transport", "--exact", "--ignored",
@@ -57,7 +71,8 @@ def transport(binary, output):
         raise RuntimeError("missing transport comparison, check the factory test binary")
     if any(int(n) != 100000 * int(v) for v, _, _, n in rows):
         raise RuntimeError("transport trace was incomplete")
-    return dict(tick_loop_us=int(header[1]), anchor_and_end_only_us=int(header[2]),
+    return dict(clock_50_clients=clock_spread(run.stdout),
+                tick_loop_us=int(header[1]), anchor_and_end_only_us=int(header[2]),
                 initial_snapshot_bytes=int(header[3]),
                 clients=[dict(viewers=int(v), replica_view_us=int(r), axial_only_us=int(a),
                               checks=int(n)) for v, r, a, n in rows])

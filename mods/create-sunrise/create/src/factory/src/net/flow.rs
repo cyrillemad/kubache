@@ -58,6 +58,10 @@ impl Flow {
         })
     }
 
+    pub(super) fn covers_age(&self, age: u64) -> bool {
+        age <= self.end - self.at
+    }
+
     fn offset(&self, tick: u64) -> Option<i32> {
         if tick > self.end {
             return None;
@@ -73,6 +77,38 @@ impl Flow {
                 .iter()
                 .map(move |&(x, id)| (id, (x + dx) as f32 / SCALE as f32)),
         )
+    }
+
+    /// Re-time only a complete line whose local copy still matches free
+    /// travel. No partial corrections if even one UID has stopped or split.
+    pub(super) fn retime(
+        &self,
+        local_age: u64,
+        (prev, now): (u64, u64),
+        out: &mut [(crate::ItemView, f32)],
+    ) -> bool {
+        let Some(local) = self.at.checked_add(local_age).and_then(|t| self.offset(t)) else {
+            return false;
+        };
+        let (Some(before), Some(after)) = (self.offset(prev), self.offset(now)) else {
+            return false;
+        };
+        if out.len() != self.items.len()
+            || !self
+                .items
+                .iter()
+                .zip(out.iter())
+                .all(|(&(x, uid), (v, _))| {
+                    v.uid == uid && !v.locked && v.pos == (x + local) as f32 / SCALE as f32
+                })
+        {
+            return false;
+        }
+        for (&(x, _), (v, old)) in self.items.iter().zip(out) {
+            *old = (x + before) as f32 / SCALE as f32;
+            v.pos = (x + after) as f32 / SCALE as f32;
+        }
+        true
     }
 
     // Candidates only. Inventory mutation still belongs to the host.
@@ -321,5 +357,75 @@ fn compare_transport() {
             start.elapsed().as_micros(),
             viewers * 100_000
         );
+    }
+
+    // Each viewer gets the same authoritative state, at a different time.
+    // Compare simultaneous screens, including one tick of asymmetric jitter.
+    for jitter in [false, true] {
+        let mut raw = vec![(f32::INFINITY, f32::NEG_INFINITY); 80];
+        let mut sync = raw.clone();
+        let mut pings = 0;
+        for viewer in 0..50u64 {
+            let delay = viewer % 5;
+            let mut r = Replica::new(Lines::new());
+            r.sync_motion();
+            assert!(r.apply(&packets[0]));
+            let mut reply = None;
+            let mut out = Vec::new();
+            for now in delay + 1..=99 {
+                r.tick(&mut HoldAtEnd);
+                if let Some(bytes) = r.clock_request() {
+                    let token = super::playback::request(&bytes).unwrap();
+                    let outbound = delay + u64::from(jitter && (viewer + now / 10) % 3 == 0);
+                    let inbound = delay + u64::from(jitter && (viewer + now / 10) % 3 == 1);
+                    reply = Some((
+                        now + outbound + inbound,
+                        super::playback::response(token, now + outbound),
+                    ));
+                    pings += 1;
+                }
+                if let Some((when, bytes)) = reply
+                    && when == now
+                {
+                    assert!(r.clock_response(&bytes));
+                    reply = None;
+                }
+                if now < 20 {
+                    continue;
+                }
+                let index = (now - 20) as usize;
+                let mut record = |row: &mut (f32, f32), display: bool| {
+                    let c = snapshots[0].shape.controller;
+                    if display {
+                        r.display_view(c, &mut out).unwrap();
+                    } else {
+                        r.view(c, &mut out).unwrap();
+                    }
+                    let item = &out[0].0;
+                    assert_eq!(item.uid, snapshots[0].items[0].uid);
+                    row.0 = row.0.min(item.pos);
+                    row.1 = row.1.max(item.pos);
+                    if display && !jitter {
+                        assert_eq!(
+                            item.pos,
+                            snapshots[0].items[0].pos + (now - 1) as f32 * snapshots[0].speed
+                        );
+                    }
+                };
+                record(&mut raw[index], false);
+                record(&mut sync[index], true);
+            }
+        }
+        let p95 = |rows: Vec<(f32, f32)>| {
+            let mut spread = rows.into_iter().map(|(lo, hi)| hi - lo).collect::<Vec<_>>();
+            spread.sort_by(f32::total_cmp);
+            spread[75]
+        };
+        let (a, b) = (p95(raw), p95(sync));
+        println!(
+            "screens=50 jitter={} raw_p95_blocks={a} sync_p95_blocks={b} requests={pings}",
+            u8::from(jitter)
+        );
+        assert!(b < a);
     }
 }

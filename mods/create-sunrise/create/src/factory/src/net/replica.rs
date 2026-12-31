@@ -106,6 +106,7 @@ pub const ASK_AGAIN_TICKS: u64 = 40;
 
 struct Known {
     anchor: Option<Box<super::flow::Flow>>,
+    installed: u64,
     local: LineId,
     shape: LineShape,
     /// The number of the next event expected.
@@ -142,6 +143,8 @@ pub struct MotionStats {
     pub expired: u64,
     pub max_tick_drift: u64,
     pub max_position_error: f32,
+    pub clock_requests: u64,
+    pub clock_replies: u64,
     pub arrival_samples: u64,
     pub max_arrival_error: f32,
 }
@@ -149,6 +152,8 @@ pub struct MotionStats {
 pub struct Replica<S: Store> {
     telemetry: Option<MotionStats>,
     clock: super::flow::Clock,
+    playback: Option<super::playback::Playback>,
+    moving_anchor: bool,
     store: S,
     /// By the server's line id.
     lines: FxHashMap<LineId, Known>,
@@ -167,6 +172,8 @@ impl<S: Store> Replica<S> {
         Replica {
             telemetry: None,
             clock: Default::default(),
+            playback: None,
+            moving_anchor: false,
             store,
             lines: FxHashMap::default(),
             by_controller: FxHashMap::default(),
@@ -176,6 +183,33 @@ impl<S: Store> Replica<S> {
             server_tick: 0,
             scratch: Vec::new(),
         }
+    }
+
+    /// Opt-in only. A peer without the clock extension keeps regular views.
+    pub fn sync_motion(&mut self) {
+        self.playback = Some(Default::default());
+    }
+
+    pub fn clock_request(&mut self) -> Option<[u8; 8]> {
+        if !self.moving_anchor {
+            return None;
+        }
+        let packet = self.playback.as_mut()?.poll(self.ticks)?;
+        if let Some(stats) = &mut self.telemetry {
+            stats.clock_requests += 1;
+        }
+        Some(packet)
+    }
+
+    pub fn clock_response(&mut self, bytes: &[u8]) -> bool {
+        let accepted = self
+            .playback
+            .as_mut()
+            .is_some_and(|p| p.receive(self.ticks, bytes));
+        if let Some(stats) = &mut self.telemetry {
+            stats.clock_replies += u64::from(accepted);
+        }
+        accepted
     }
 
     pub fn monitor_motion(&mut self) {
@@ -272,13 +306,17 @@ impl<S: Store> Replica<S> {
                     stats.expired += 1;
                 }
             }
+        }
+        if self.playback.is_some() || self.telemetry.is_some() {
             anchor = super::flow::Flow::capture(
                 &s,
                 self.server_tick,
                 self.server_tick.saturating_add(super::server::SAFETY_TICKS),
             )
             .map(Box::new);
-            stats.anchors += u64::from(anchor.is_some());
+            if let Some(stats) = &mut self.telemetry {
+                stats.anchors += u64::from(anchor.is_some());
+            }
         }
         self.unknown.remove(&s.line);
         if let Some(&other) = self.by_controller.get(&s.shape.controller)
@@ -290,6 +328,7 @@ impl<S: Store> Replica<S> {
         let local = self.store.create(s.shape, s.speed);
         let mut k = Known {
             anchor,
+            installed: self.ticks,
             local,
             shape: s.shape,
             next: s.seq,
@@ -338,7 +377,17 @@ impl<S: Store> Replica<S> {
     /// One client tick: remembers where each item is, then moves the lines.
     pub fn tick(&mut self, world: &mut dyn Surroundings) {
         self.ticks += 1;
+        if let Some(p) = &mut self.playback {
+            p.advance(self.ticks);
+        }
+        self.moving_anchor = false;
         for k in self.lines.values_mut() {
+            if self.playback.is_some() && !self.moving_anchor {
+                self.moving_anchor = k
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|a| a.covers_age(self.ticks - k.installed));
+            }
             self.store.items(k.local, &mut self.scratch);
             k.prev.clear();
             k.prev.extend(self.scratch.iter().map(|i| (i.uid, i.pos)));
@@ -359,6 +408,25 @@ impl<S: Store> Replica<S> {
             (i, prev)
         }));
         Some(k.shape)
+    }
+
+    /// Rendering only. The underlying copy and item ownership never change.
+    pub fn display_view(
+        &self,
+        controller: Pos,
+        out: &mut Vec<(ItemView, f32)>,
+    ) -> Option<LineShape> {
+        let shape = self.view(controller, out)?;
+        if let Some(frame) = self.playback.as_ref().and_then(|p| p.frame())
+            && let Some(k) = self
+                .by_controller
+                .get(&controller)
+                .and_then(|id| self.lines.get(id))
+            && let Some(anchor) = &k.anchor
+        {
+            anchor.retime(self.ticks - k.installed, frame, out);
+        }
+        Some(shape)
     }
 
     /// The key item number `id` means, as the server last said.
@@ -422,6 +490,10 @@ impl<S: Store> Replica<S> {
     /// Forgets every line and key.
     pub fn reset(&mut self) {
         self.clock = Default::default();
+        self.moving_anchor = false;
+        if let Some(p) = &mut self.playback {
+            *p = Default::default();
+        }
         let all: Vec<LineId> = self.lines.keys().copied().collect();
         for l in all {
             self.drop_line(l);
@@ -604,7 +676,9 @@ mod tests {
                 if t == 0 || t == 100 + delay {
                     let tick = if t == 0 { 0 } else { 100 };
                     let Frame::Line(mut s) = snap(0, 0, vec![item(1, 1. + tick as f32 / 32.)])
-                    else { unreachable!() };
+                    else {
+                        unreachable!()
+                    };
                     s.speed = 1. / 32.;
                     assert!(copy.apply(&proto::encode(tick, &[Frame::Line(s)])));
                 }
@@ -614,6 +688,63 @@ mod tests {
             assert_eq!((stats.compared, stats.divergent), (1, 0));
             assert_eq!(stats.max_tick_drift, delay);
             assert_eq!(stats.max_arrival_error, delay as f32 / 32.);
+        }
+    }
+
+    #[test]
+    fn synchronized_views_match_across_latency_without_mutating_local_items() {
+        use crate::net::playback;
+        for speed in [-0.03125, 0.03125] {
+            for delay in [0, 1, 2, 3, 4, 5] {
+                let mut copy = Replica::new(crate::Lines::new());
+                copy.sync_motion();
+                let Frame::Line(mut s) = snap(0, 0, vec![item(1, 3.), item(2, 6.)]) else {
+                    unreachable!()
+                };
+                s.speed = speed;
+                assert!(copy.apply(&encode(500, &[Frame::Line(s)])));
+                let mut reply = None;
+                for local in 1..=40 - delay {
+                    copy.tick(&mut HoldAtEnd);
+                    if let Some(bytes) = copy.clock_request() {
+                        let token = playback::request(&bytes).unwrap();
+                        reply = Some((
+                            local + delay * 2,
+                            playback::response(token, 500 + local + delay * 2),
+                        ));
+                    }
+                    if let Some((due, bytes)) = reply
+                        && due == local
+                    {
+                        assert!(copy.clock_response(&bytes));
+                        reply = None;
+                    }
+                    if local + delay >= 18 {
+                        let mut view = Vec::new();
+                        copy.display_view([0, 64, 0], &mut view).unwrap();
+                        assert_eq!(view.len(), 2);
+                        for (i, previous) in view {
+                            let initial = if i.uid == Uid(1) { 3. } else { 6. };
+                            assert_eq!(i.pos, initial + (local + delay - 1) as f32 * speed);
+                            assert_eq!(previous, i.pos - speed);
+                        }
+                    }
+                }
+                let mut raw = Vec::new();
+                copy.view([0, 64, 0], &mut raw).unwrap();
+                let a = raw.iter().find(|(i, _)| i.uid == Uid(1)).unwrap();
+                assert_eq!(a.0.pos, 3. + (40 - delay) as f32 * speed);
+                // A speed change is a hard boundary; never apply the old formula.
+                assert!(copy.apply(&encode(541, &[ev(0, 0, vec![Event::Speed { speed: 0. }])])));
+                copy.tick(&mut HoldAtEnd);
+                let mut drawn = Vec::new();
+                copy.display_view([0, 64, 0], &mut drawn).unwrap();
+                copy.view([0, 64, 0], &mut raw).unwrap();
+                assert_eq!(raw, drawn);
+                assert!(copy.clock_request().is_none());
+                copy.reset();
+                assert!(!copy.clock_response(&playback::response(1, 800)));
+            }
         }
     }
 

@@ -13,6 +13,7 @@
 pub mod double;
 pub mod flow;
 pub mod lines_impl;
+pub mod playback;
 pub mod proto;
 pub mod replica;
 pub mod server;
