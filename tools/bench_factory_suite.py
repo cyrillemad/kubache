@@ -71,13 +71,15 @@ def main():
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"))
     parser.add_argument("--paired", action="store_true",
                         help="also place opposing press pairs with a common output (even COUNT)")
+    parser.add_argument("--split", action="store_true",
+                        help="compare loaded and unloaded pairs sharing an odd input stock (even COUNT)")
     parser.add_argument("--repeat", type=int, default=2, help="loaded runs per mode, alternating order")
     args = parser.parse_args()
     if not args.graph_only and (not all((args.game, args.resources, args.home, args.snapshot,
                                         args.seeds, args.eula, args.press)) or args.press[3] < 1):
         parser.error("server runs require all local inputs and --press with a positive count")
-    if args.paired and (args.graph_only or args.press[3] % 2):
-        parser.error("--paired requires an even number of presses and server inputs")
+    if (args.paired or args.split) and (args.graph_only or args.press[3] % 2):
+        parser.error("--paired and --split require an even number of presses and server inputs")
     if args.repeat < 1:
         parser.error("positive --repeat required")
     args.output.mkdir(parents=True)
@@ -104,6 +106,14 @@ def main():
             paired = live.run(args, args.output / "paired", "paired")
             data["paired"] = paired["samples"]
             data["paired_drain"] = paired["drain"]
+            save()
+        if args.split:
+            args.press = [*press[:3], press[3] // 2]
+            control = live.run(args, args.output / "split-control", "split-control")
+            split = live.run(args, args.output / "split", "split")
+            if live.split_signature(control) != live.split_signature(split):
+                raise RuntimeError("shared source diverged from loaded Create")
+            data["split"] = {"loaded": control["samples"], "offline": split["samples"]}
             save()
         for label, args.press, args.supply in (("world", None, 64), ("single", press, 1),
                                                ("continuous", press, 64)):

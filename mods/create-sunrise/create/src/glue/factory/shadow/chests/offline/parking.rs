@@ -171,14 +171,14 @@ impl Owners {
         let mut seen = BTreeSet::new();
         let mut groups = std::collections::BTreeMap::<Pos, Vec<&Ticket>>::new();
         for t in tickets {
-            if t.outlets > 1 {
-                groups.entry(t.route.target).or_default().push(t);
+            if t.group_size > 1 {
+                groups.entry(t.common_port()).or_default().push(t);
             }
             for p in t.resources() {
                 if column(p) != chunk || self.claims.contains_key(&p) {
                     return false;
                 }
-                if t.outlets > 1 && p == t.route.target {
+                if t.group_size > 1 && p == t.common_port() {
                     continue;
                 }
                 if !seen.insert(p) {
@@ -192,7 +192,7 @@ impl Owners {
     }
 
     pub(super) fn insert(&mut self, t: Ticket, missing: Option<Chunk>) -> bool {
-        if t.outlets != 1 {
+        if t.group_size != 1 {
             return false;
         }
         if t.resources().iter().any(|p| self.claims.contains_key(p)) {
@@ -271,8 +271,8 @@ impl Owners {
         }
         let mut groups = std::collections::BTreeMap::<Pos, Vec<Ticket>>::new();
         for t in sites {
-            if t.outlets > 1 {
-                groups.entry(t.route.target).or_default().push(t);
+            if t.group_size > 1 {
+                groups.entry(t.common_port()).or_default().push(t);
             } else {
                 let c = t.shape.controller;
                 if self.insert(t, Some(k)) {
@@ -294,6 +294,7 @@ impl Owners {
     fn arm(&mut self, c: Pos) {
         let e = self.entries.get_mut(&c).unwrap();
         if e.frozen
+            && e.ticket.input_turn.is_none()
             && e.ticket.power.is_some()
             && e.ticket.route.columns().len() == 1
             && let Some(at) = e.ticket.terminal_alarm()

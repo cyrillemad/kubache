@@ -22,7 +22,8 @@ pub(super) fn sample() -> Ticket {
     item.position = 0.2;
     item.inserted_from = Some(Dir::South);
     Ticket {
-        outlets: 1,
+        group_size: 1,
+        input_turn: None,
         power: None,
         at: 1,
         shape: LineShape {
@@ -278,6 +279,99 @@ fn host_abort_restores_live_belt_press_and_funnel_then_one_commit() {
 }
 
 #[test]
+fn shared_source_spends_once_in_registered_order() {
+    use crate::glue::factory::persist;
+    let mut a = sample();
+    a.shape.controller = [8, 8, 7];
+    a.inlet_pos = [8, 9, 7];
+    a.press_pos = [8, 10, 9];
+    a.route.source = [8, 9, 6];
+    a.route.target = [8, 9, 12];
+    a.power = Some(vec![1; drive::POWER_FIELDS]);
+    a.supply = 18;
+    let mut b = a.clone();
+    b.shape.controller = [8, 8, 5];
+    b.inlet_pos = [8, 9, 5];
+    b.press_pos = [8, 10, 3];
+    b.moving = Dir::North;
+    b.shape.facing = Facing::North;
+    b.belt.items[0].inserted_from = Some(b.moving);
+    b.route.target = [8, 9, 0];
+    b.supply = 17;
+    let uses = HashMap::from([
+        (a.route.source, 2),
+        (a.route.target, 1),
+        (b.route.target, 1),
+    ]);
+    let select = |at, stock| {
+        shared::select(
+            vec![b.clone(), a.clone()],
+            &uses,
+            &HashMap::from([
+                (
+                    a.shape.controller,
+                    shared::Reading {
+                        at: 1,
+                        stock: 24,
+                        fed: 6,
+                        order: Some(7),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    b.shape.controller,
+                    shared::Reading {
+                        at,
+                        stock,
+                        fed: 6,
+                        order: Some(9),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        )
+    };
+    assert!(select(2, 23).is_empty());
+    assert!(select(1, 24).is_empty());
+    let mut group = select(1, 23);
+    assert_eq!(group.len(), 2);
+    assert!(
+        group
+            .iter()
+            .all(|t| t.input_turn.is_some() && t.supply == 12)
+    );
+    let decoded = group
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect();
+    let mut owners = parking::Owners::default();
+    assert!(!owners.restore([0, 0], vec![group[0].clone()]));
+    let mut owners = parking::Owners::default();
+    assert!(owners.restore([0, 0], decoded));
+    let project = |g: &[Ticket], tick| shared::distribute(&[&g[0], &g[1]], tick);
+    let results = project(&group, 5000).unwrap();
+    assert!(
+        results
+            .iter()
+            .all(|r| r.taken == 6 && r.given == 7 && r.belt.is_empty())
+    );
+    for t in &mut group {
+        t.supply = 11;
+    }
+    assert!(project(&group, 20).is_some());
+    let odd = project(&group, 5000).unwrap();
+    assert_eq!((odd[0].taken, odd[1].taken), (5, 6));
+    group.reverse();
+    let odd = project(&group, 5000).unwrap();
+    assert_eq!((odd[0].taken, odd[1].taken), (6, 5));
+    group[1].input_turn = group[0].input_turn;
+    assert!(!shared::valid(&[&group[0], &group[1]]));
+}
+
+#[test]
 fn shared_output_claims_and_restores_only_complete_groups() {
     use crate::glue::factory::persist;
     let mut a = sample();
@@ -306,8 +400,24 @@ fn shared_output_claims_and_restores_only_complete_groups() {
             vec![a.clone(), b.clone()],
             &uses,
             &HashMap::from([
-                (a.shape.controller, (1, space, 3)),
-                (b.shape.controller, (at, space, 3)),
+                (
+                    a.shape.controller,
+                    shared::Reading {
+                        at: 1,
+                        space,
+                        given: 3,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    b.shape.controller,
+                    shared::Reading {
+                        at,
+                        space,
+                        given: 3,
+                        ..Default::default()
+                    },
+                ),
             ]),
         )
     };
@@ -315,7 +425,7 @@ fn shared_output_claims_and_restores_only_complete_groups() {
     assert!(select(20, 2).is_empty()); // inconsistent observation
     let group = select(20, 1);
     assert_eq!(group.len(), 2);
-    assert!(group.iter().all(|t| t.space == 14 && t.outlets == 2));
+    assert!(group.iter().all(|t| t.space == 14 && t.group_size == 2));
     let mut owners = parking::Owners::default();
     assert!(!owners.restore([0, 0], vec![group[0].clone()]));
     let mut owners = parking::Owners::default();
@@ -412,7 +522,7 @@ fn chest_refusal_and_stale_belt_abort_all_writes() {
             // projected belt. Both input withdrawals, the common output
             // and the first line's machine clocks must roll back together.
             let mut first = t.clone();
-            first.outlets = 2;
+            first.group_size = 2;
             let mut second = first.clone();
             second.shape.controller = [5, 8, 0];
             second.inlet_pos = [5, 9, 0];

@@ -33,7 +33,8 @@ use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
 #[derive(Clone)]
 struct Ticket {
-    outlets: u8,
+    group_size: u8,
+    input_turn: Option<u8>,
     // Absent for legacy clocks and observation-only projections.
     power: Option<Vec<i32>>,
     at: u64,
@@ -137,7 +138,8 @@ impl Ticket {
             );
         }
         Some(Self {
-            outlets: 1,
+            group_size: 1,
+            input_turn: None,
             power: None,
             at: game_tick,
             shape,
@@ -471,11 +473,14 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                             if let Some(r) = &chain.run {
                                 readings.insert(
                                     *c,
-                                    (
-                                        r.sampled_at,
-                                        r.space - r.sampled_delivered,
-                                        r.delivered - r.sampled_delivered,
-                                    ),
+                                    shared::Reading {
+                                        at: r.sampled_at,
+                                        space: r.space - r.sampled_delivered,
+                                        given: r.delivered - r.sampled_delivered,
+                                        stock: r.supply - r.sampled_fed,
+                                        fed: r.fed - r.sampled_fed,
+                                        order: w.block_entity_turn(dim, t.inlet_pos),
+                                    },
                                 );
                             }
                             tickets.push(t);
@@ -554,9 +559,9 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
     }
     let mut groups = std::collections::BTreeMap::<Pos, Vec<_>>::new();
     for (ticket, frozen, settled) in pending {
-        if ticket.outlets > 1 {
+        if ticket.group_size > 1 {
             groups
-                .entry(ticket.route.target)
+                .entry(ticket.common_port())
                 .or_default()
                 .push((ticket, frozen, settled));
         } else if ticket.try_resume(lv, apply && frozen, settled).is_none() {

@@ -40,7 +40,7 @@ def prepare(args, dest):
         "pause-when-empty-seconds=0\nenable-query=false\nenable-rcon=false\n", encoding="utf8")
 
 
-def rig(cmd, x, y, z, phase, supply, reverse=False):
+def rig(cmd, x, y, z, phase, supply, reverse=False, split=False):
     """Only in the disposable copy. Place belts first so funnels see their support."""
     def put(dx, dy, dz, block):
         if reverse:
@@ -55,14 +55,15 @@ def rig(cmd, x, y, z, phase, supply, reverse=False):
         put(-1, 0, 0, "create:creative_motor[facing=east]")
         put(0, 2, 2, "create:mechanical_press[facing=west]")
         put(-1, 2, 2, "create:creative_motor[facing=east]")
-        if not reverse:
+        if not reverse or split:
             put(0, 1, 5, "minecraft:chest[facing=north]")
-        put(0, 1, -1, "minecraft:chest[facing=south]")
+        if not (reverse and split):
+            put(0, 1, -1, "minecraft:chest[facing=south]")
     elif phase == 1:
         put(0, 1, 4, "create:andesite_belt_funnel[facing=north,shape=retracted,powered=false]")
         put(0, 1, 0, "create:andesite_belt_funnel[facing=south,shape=pushing,powered=false]")
-    else:
-        cmd(f"item replace block {x} {y+1} {z+11 if reverse else z-1} container.0 with minecraft:iron_ingot {supply}")
+    elif not (split and reverse):
+        cmd(f"item replace block {x} {y+1} {z+11 if reverse else z-1} container.0 with minecraft:iron_ingot {2 * supply - 1 if split else supply}")
 
 
 def reports(log):
@@ -169,30 +170,35 @@ def stock(cmd, wait, press, supply=64):
     return result
 
 
-def paired_stock(cmd, wait, press, supply):
+def paired_stock(cmd, wait, press, supply, split=False):
     x, y, z, n = press
     result = []
     for i in range(n):
         a, h = x + 3 * (i % 2), y + 5 * (i // 2)
         counts = []
-        for pos, item in ((z-1, "minecraft:iron_ingot"), (z+11, "minecraft:iron_ingot"),
-                          (z+5, "create:iron_sheet")):
+        outer, center = "minecraft:iron_ingot", "create:iron_sheet"
+        if split:
+            outer, center = center, outer
+        for pos, item in ((z-1, outer), (z+11, outer), (z+5, center)):
             cmd(f"data get block {a} {h+1} {pos} Items")
             counts.append(chest_count(wait, a, h, pos, item))
         belts = []
         for start in (z, z+6):
             cmd(f"create_debug belts {a} {h} {start} {a} {h} {start+4}")
             belts.append(sum(belt_counts(wait, a, h, start).values()))
-        if sum(counts) + sum(belts) != 2 * supply:
+        if sum(counts) + sum(belts) != 2 * supply - int(split):
             raise RuntimeError(f"pair {(a,h,z)} lost balance: {counts}, {belts}")
-        result.append(dict(source=counts[:2], target=counts[2], belt=belts))
+        if split:
+            result.append(dict(source=[counts[2]], target=sum(counts[:2]), outputs=counts[:2], belt=belts))
+        else:
+            result.append(dict(source=counts[:2], target=counts[2], belt=belts))
     return result
 
 
 TICKETS = r"holding (\d+)(?: of max \d+)? chunks"
 
 
-def execute(proc, log, press, supply, gap=False, paired=False):
+def execute(proc, log, press, supply, gap=False, paired=False, split=False):
     lines = queue.Queue()
 
     def consume():
@@ -245,16 +251,17 @@ def execute(proc, log, press, supply, gap=False, paired=False):
             x, y, z, count = press
             for phase in range(3):
                 for i in range(count):
-                    rig(cmd, x + 3 * (i % 2), y + 5 * (i // 2), z, phase, supply)
+                    a, h = x + 3 * (i % 2), y + 5 * (i // 2)
+                    rig(cmd, a, h, z+6 if split else z, phase, supply, False, split)
                     if paired:
-                        rig(cmd, x + 3 * (i % 2), y + 5 * (i // 2), z, phase, supply, True)
+                        rig(cmd, a, h, z-6 if split else z, phase, supply, True, split)
                 if phase < 2:
                     sprint(10)
         warm = stats()
         if warm["tick"] - initial["tick"] != (220 if press else 200):
             raise RuntimeError("unexpected warm-up length")
         samples = []
-        if gap:
+        if gap or split:
             # The two ticket changes happen only on a disposable save.
             windows = [600, 2400, 240]
         else:
@@ -273,7 +280,8 @@ def execute(proc, log, press, supply, gap=False, paired=False):
             if gap and i == 1 and state["tickets"]:
                 raise RuntimeError("Create did not release all tickets")
             if press and not (gap and i == 1):
-                state["stock"] = (paired_stock if paired else stock)(cmd, wait, press, supply)
+                state["stock"] = (paired_stock(cmd, wait, press, supply, split) if paired
+                                  else stock(cmd, wait, press, supply))
                 if paired and i == 0 and any(not all(l["source"] + l["belt"]) for l in state["stock"]):
                     raise RuntimeError(f"inactive shared outlet: {state['stock']}")
                 if gap and i == 0 and any(not lane["belt"] or not lane["source"]
@@ -299,21 +307,23 @@ def execute(proc, log, press, supply, gap=False, paired=False):
         reader.join(5)
 
 def run(args, dest, mode):
-    paired = mode == "paired"
+    split = mode in ("split", "split-control")
+    paired = mode == "paired" or split
+    gap = mode in ("offline", "paired", "split")
     prepare(args, dest)
     env = dict(os.environ, SUNRISE_HOME=str(args.home.resolve()), KUBACHE_FACTORY="new",
                KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if mode == "base" else "1",
                KUBACHE_MATH_LIVE="press" if mode == "live" else "0", KUBACHE_CREATE_PROBE="1",
                CREATE_DEBUG_LOG="probe.log", SUNRISE_STILL="1")
     env.pop("KUBACHE_MATH_OFFLINE", None)
-    if mode == "offline" or paired:
+    if gap:
         env["KUBACHE_MATH_OFFLINE"] = "closed"
     command = [str(args.game.resolve()), "--resources", str(args.resources.resolve()),
                "--dedicated", "--nogui", "--port", "28744", "--world", "world"]
     with (dest / "server.log").open("w", encoding="utf8", buffering=1) as log:
         with subprocess.Popen(command, cwd=dest, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace") as proc:
-            result = execute(proc, log, args.press, args.supply, mode == "offline" or paired, paired)
+            result = execute(proc, log, args.press, args.supply, gap, paired, split)
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
     probe = dest / "sunrise-mod-data/create/probe.log"
@@ -323,27 +333,36 @@ def run(args, dest, mode):
         raise RuntimeError("missing shadow timer, check build features")
     if mode == "live" and not any("factory.live" in row for row in windows):
         raise RuntimeError("live mode is not running")
-    if mode == "offline" or paired:
+    if gap and not split:
         result["drain"] = drain_cost(text)
     result.update(mode=mode, press=args.press, supply=args.supply, probe=windows)
     (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(dest.name, [row["mspt"] for row in result["samples"]], flush=True)
-    if mode == "offline" or paired:
-        check_handoffs(text, args.press)
+    if gap:
+        if not split:
+            check_handoffs(text, args.press)
         if paired:
             x, y, z, n = args.press
             paired_text = "\n".join(line for line in text.splitlines() if line.endswith(" shared=2"))
-            check_handoffs(paired_text, args.press)
-            check_handoffs(text, (x, y, z+10, n))
-            check_handoffs(paired_text, (x, y, z+10, n))
+            for offset in ((4, 6) if split else (0, 10)):
+                check_handoffs(text, (x, y, z+offset, n))
+                check_handoffs(paired_text, (x, y, z+offset, n))
+            if split and any(sorted(row["outputs"]) != [args.supply - 1, args.supply] for row in result["samples"][-1]["stock"]):
+                raise RuntimeError("unexpected shared input allocation")
             if not any("factory.shared_commits" in w for w in windows):
                 raise RuntimeError("missing atomic shared handoff")
-        for event in ("parked", "settled", "cache_hit", "applied"):
+        for event in (("parked", "applied") if split else ("parked", "settled", "cache_hit", "applied")):
             if not any("factory.offline_" + event in row for row in windows):
                 raise RuntimeError(f"missing offline {event}, inspect offline counters")
-        if any(lane["target"] != args.supply * (2 if paired else 1) for lane in result["samples"][-1]["stock"]):
+        if any(lane["target"] != args.supply * (2 if paired else 1) - int(split) for lane in result["samples"][-1]["stock"]):
             raise RuntimeError("offline press did not finish its batch")
     return result
+
+
+def split_signature(result):
+    """Compare both ends of the gap, including which funnel won the odd item."""
+    samples = result["samples"]
+    return [(s["tick"], s["stock"]) for s in (samples[0], samples[-1])]
 
 
 def main():
@@ -351,17 +370,20 @@ def main():
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
-                        help="COUNT presses (pairs in paired mode) in loaded air, two per layer")
+                        help="COUNT presses (pairs in paired/split modes) in loaded air, two per layer")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline", "paired"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline", "paired", "split", "split-control"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
         parser.error("supply must be between 1 and 64")
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
-    if "paired" in args.modes and (not args.press or set(args.modes) != {"paired"} or not 10 <= args.supply <= 16):
-        parser.error("use --modes paired separately with --press and --supply 10..16")
+    modes = set(args.modes)
+    if modes.intersection({"paired", "split", "split-control"}) and (
+            not args.press or not 10 <= args.supply <= 16 or
+            (modes != {"paired"} and not modes <= {"split", "split-control"})):
+        parser.error("use paired alone or split-control/split with --press and --supply 10..16")
     if "offline" in args.modes and (not args.press or set(args.modes) != {"offline"}):
         parser.error("use --modes offline separately with --press")
     if "offline" in args.modes and not 10 <= args.supply <= 16:
@@ -372,6 +394,8 @@ def main():
         result = run(args, args.output / f"{i}-{mode}", mode)
         signature = [(s["tick"], s["tickets"], s["checks"], s.get("stock"))
                      for s in [result["warm"], *result["samples"]]]
+        if mode in ("split-control", "split"):
+            signature = split_signature(result)
         if baseline is not None and signature != baseline:
             raise RuntimeError("runs differ in time, chunk tickets, ledger coverage or press stock")
         baseline = signature

@@ -1800,6 +1800,11 @@ pub fn dimension_index(id: &str) -> Option<usize> {
 }
 
 impl CreateWorld {
+    /// Both the full and awake ticker walks use registration sequence.
+    pub fn block_entity_turn(&self, dim: usize, pos: [i32; 3]) -> Option<u64> {
+        self.dims.get(dim)?.block_entities.registration_order(pos)
+    }
+
     pub fn new(table: StateTable) -> CreateWorld {
         CreateWorld {
             table,

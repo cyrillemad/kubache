@@ -81,6 +81,22 @@ class LiveTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 measure(n)
 
+    def test_split_counts_the_shared_input_once(self):
+        def measure(ingots):
+            lines = iter([
+                '139, 171, -350 has the following block data: [{id: "create:iron_sheet", count: 3}]',
+                '139, 171, -338 has the following block data: [{id: "create:iron_sheet", count: 4}]',
+                '139, 171, -344 has the following block data: [{id: "minecraft:iron_ingot", count: %d}]' % ingots,
+                "belts 1: create:iron_sheet x1, minecraft:iron_ingot x2",
+                "belts 1: create:iron_sheet x1, minecraft:iron_ingot x1",
+            ])
+            return paired_stock(lambda _: None, lambda p: re.search(p, next(lines)),
+                                (139, 170, -349, 1), 12, split=True)
+        self.assertEqual(measure(11), [dict(source=[11], target=7, outputs=[3, 4], belt=[3, 2])])
+        for n in (10, 12):
+            with self.assertRaises(RuntimeError):
+                measure(n)
+
     def test_window_values(self):
         log = """
 [main] [probe] report over 200 server ticks

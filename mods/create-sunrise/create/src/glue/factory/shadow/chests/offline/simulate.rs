@@ -148,7 +148,11 @@ impl Ticket {
 
     // Called on actual intake, not on delivery. A repeated phase contains
     // exactly one intake, at the same offset in every skipped period.
-    fn project_tracking(&self, now: u64, mut feed: impl FnMut(Delivery)) -> Option<ResultLine> {
+    pub(super) fn project_tracking(
+        &self,
+        now: u64,
+        mut feed: impl FnMut(Delivery),
+    ) -> Option<ResultLine> {
         if self.period == 0 {
             return None;
         }

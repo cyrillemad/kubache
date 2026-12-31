@@ -98,17 +98,25 @@ pub(super) fn commit_all(
     let (first, _, _) = *lanes.first()?;
     let dim = lv.dim;
     let mut free = first.space;
+    let mut stock = first.supply;
     let mut prepared = Vec::new();
     for &(ticket, source, r) in lanes {
-        if ticket.route.target != first.route.target
-            || ticket.space != first.space
-            || ticket.output != first.output
+        if ticket.common_port() != first.common_port()
+            || ticket.input_turn.is_some() != first.input_turn.is_some()
+            || (first.input_turn.is_some()
+                && (ticket.supply != first.supply || ticket.input != first.input))
+            || (first.input_turn.is_none()
+                && (ticket.space != first.space || ticket.output != first.output))
             || super::column(ticket.shape.controller) != super::column(first.shape.controller)
-            || usize::from(ticket.outlets) != lanes.len()
+            || usize::from(ticket.group_size) != lanes.len()
         {
             return None;
         }
-        free = free.checked_sub(r.given)?;
+        if first.input_turn.is_some() {
+            stock = stock.checked_sub(r.taken)?;
+        } else {
+            free = free.checked_sub(r.given)?;
+        }
         // Validate the exchange at the ownership boundary as well as in
         // the projector. A pending press result counts as one belt item.
         if r.taken > ticket.supply

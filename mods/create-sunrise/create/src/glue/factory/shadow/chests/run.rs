@@ -44,6 +44,7 @@ pub(super) fn stock(
 
 pub(super) struct Run {
     pub(super) sampled_at: u64,
+    pub(super) sampled_fed: u64,
     pub(super) sampled_delivered: u64,
     pub(super) batch: Batch,
     stroke: Stroke,
@@ -107,6 +108,7 @@ impl Stats {
         }
         Some(Run {
             sampled_at: stroke.feed,
+            sampled_fed: 0,
             sampled_delivered: 0,
             batch,
             stroke,
@@ -189,6 +191,7 @@ impl Run {
             return None;
         }
         self.sampled_at = now;
+        self.sampled_fed = self.fed;
         self.sampled_delivered = self.delivered;
         self.supply = supply;
         self.space = space;

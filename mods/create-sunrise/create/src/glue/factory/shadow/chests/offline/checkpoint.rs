@@ -43,8 +43,15 @@ impl Ticket {
             ("input".into(), Tag::String(self.input.as_str().into())),
             ("output".into(), Tag::String(self.output.as_str().into())),
         ]);
-        if self.outlets > 1 {
-            fields.insert("outlets".into(), Tag::Int(self.outlets.into()));
+        if self.group_size > 1 {
+            // A negative count makes older readers reject this clock
+            // instead of treating a shared source as a private one.
+            let mut count = i32::from(self.group_size);
+            if let Some(turn) = self.input_turn {
+                count = -count;
+                fields.insert("input_turn".into(), Tag::Int(turn.into()));
+            }
+            fields.insert("outlets".into(), Tag::Int(count));
         }
         if let Some(power) = &self.power {
             fields.insert("power_v1".into(), Tag::IntArray(power.clone()));
@@ -186,13 +193,18 @@ impl Ticket {
             }
             _ => return None,
         };
-        let outlets = match n.get(&"outlets".into()) {
-            None => 1,
-            Some(Tag::Int(v @ 2..=4)) => *v as u8,
+        let (group_size, input_turn) = match (n.get(&"outlets".into()), n.get(&"input_turn".into()))
+        {
+            (None, None) => (1, None),
+            (Some(Tag::Int(v @ 2..=4)), None) => (*v as u8, None),
+            (Some(Tag::Int(v @ -4..=-2)), Some(Tag::Int(turn))) if (0..-*v).contains(turn) => {
+                ((-*v) as u8, Some(*turn as u8))
+            }
             _ => return None,
         };
         Some(Self {
-            outlets,
+            group_size,
+            input_turn,
             power,
             at,
             next_exit,
