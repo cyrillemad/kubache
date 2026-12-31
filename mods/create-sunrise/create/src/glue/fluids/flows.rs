@@ -33,7 +33,9 @@ pub(super) fn reset() {
 }
 pub(super) fn forget(dim: usize, pos: [i32; 3]) {
     SHOWN.with_borrow_mut(|s| {
-        s.remove(&(dim, pos));
+        if s.remove(&(dim, pos)).is_some() && super::super::persist::incremental() {
+            super::super::persist::mark_pos_unsaved(dim, pos);
+        }
     });
 }
 pub(super) fn forget_column(dim: usize, chunk: [i32; 2]) {
@@ -84,6 +86,17 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
             .fluid_transport
             .pipes
             .iter()
+            .filter(|(p, b)| {
+                !super::super::persist::incremental()
+                    || !SHOWN.with_borrow(|s| {
+                        s.get(&(dim, **p)).is_some_and(|old| {
+                            b.interfaces
+                                .iter()
+                                .map(|(side, c)| (*side, c.write()))
+                                .eq(old.iter().copied())
+                        })
+                    })
+            })
             .map(|(p, b)| (*p, b.clone()))
             .collect::<Vec<_>>()
     })
@@ -117,10 +130,20 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
                 i32::MAX,
             ]);
         }
+        let mut data = super::connections::encode(&b);
+        if super::super::persist::incremental() {
+            let block = with_world(|w| w.block_at(dim, pos)).flatten();
+            if let Some(block) = block
+                && SHOWN.with_borrow(|s| s.contains_key(&(dim, pos)))
+            {
+                super::super::persist::patch(dim, pos, block, data.clone());
+            } else {
+                super::super::persist::mark_pos_unsaved(dim, pos);
+            }
+        }
         let Some(entity) = lv.host.block_entity(lv.level, pos) else {
             continue;
         };
-        let mut data = super::connections::encode(&b);
         data.insert(FLOW.into(), Tag::IntArray(v.clone()));
         data.insert(
             FLOW_FLUIDS.into(),

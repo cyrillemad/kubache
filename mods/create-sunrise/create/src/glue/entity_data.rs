@@ -255,6 +255,54 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         .collect();
     let dirty = super::probe::time("entity_data.changed", || changed(lv.level, chunk, fresh));
     super::probe::count("entity_data.changed_entities", dirty.len() as u64);
+    mark_dirty(lv, dirty);
+}
+
+// Never merge a sparse set with merge_column: an omitted position there
+// means removal. Validate the complete batch before touching any record.
+fn patch_column(
+    column: &mut Column,
+    entries: BTreeMap<[i32; 3], (Block, Compound)>,
+) -> Option<Vec<[i32; 3]>> {
+    for (p, (block, fields)) in &entries {
+        let old = column.get(p)?;
+        if old.block != *block
+            || fields.is_empty()
+            || !old.fields.contains_key(&MARKER.into())
+            || fields.keys().any(|k| !old.fields.contains_key(k))
+        {
+            return None;
+        }
+    }
+    let mut dirty = vec![];
+    for (p, (_, fields)) in entries {
+        let record = column.get_mut(&p)?;
+        if fields.iter().any(|(k, v)| record.fields.get(k) != Some(v)) {
+            record.fields.extend(fields);
+            dirty.push(p);
+        }
+    }
+    Some(dirty)
+}
+
+pub(super) fn patch_mechanisms(
+    lv: &mut ServerLevel<'_>,
+    chunk: [i32; 2],
+    entries: BTreeMap<[i32; 3], (Block, Compound)>,
+) -> bool {
+    let n = entries.len();
+    let Some(dirty) =
+        RECORDS.with_borrow_mut(|r| patch_column(r.0.get_mut(&(lv.level, chunk))?, entries))
+    else {
+        return false;
+    };
+    super::probe::count("entity_data.patched_positions", n as u64);
+    super::probe::count("entity_data.changed_entities", dirty.len() as u64);
+    mark_dirty(lv, dirty);
+    true
+}
+
+fn mark_dirty(lv: &mut ServerLevel<'_>, dirty: Vec<[i32; 3]>) {
     let mark = |lv: &mut ServerLevel<'_>, pos| {
         lv.host
             .block_entity(lv.level, pos)
@@ -532,6 +580,37 @@ pub fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_update_is_atomic_and_preserves_unmentioned_records_and_keys() {
+        let a = [0, 1, 0];
+        let b = [1, 2, 3];
+        let block = Block::FluidPipe;
+        let fields = |n| Compound::from([("Connections".into(), Tag::Int(n))]);
+        let mut record = Record {
+            block,
+            fields: fields(1),
+        };
+        record.fields.insert(MARKER.into(), Tag::Byte(1));
+        record.fields.insert("Other".into(), Tag::Int(42));
+        let mut column = Column::from([(a, record.clone()), (b, record.clone())]);
+        let before = column.clone();
+        let mut edits = BTreeMap::from([
+            (a, (block, fields(2))),
+            (b, (Block::MechanicalPump, fields(3))),
+        ]);
+        assert!(patch_column(&mut column, edits.clone()).is_none());
+        assert_eq!(column, before);
+        edits.remove(&b);
+        assert_eq!(patch_column(&mut column, edits.clone()), Some(vec![a]));
+        assert_eq!(patch_column(&mut column, edits), Some(vec![]));
+        assert_eq!(column[&b], record);
+        assert_eq!(column[&a].fields.get(&"Other".into()), Some(&Tag::Int(42)));
+        assert_eq!(
+            column[&a].fields.get(&"Connections".into()),
+            Some(&Tag::Int(2))
+        );
+    }
 
     #[test]
     fn ordered_delta_matches_full_snapshot_across_removal_and_replacement() {

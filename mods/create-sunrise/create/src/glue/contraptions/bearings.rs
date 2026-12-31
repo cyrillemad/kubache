@@ -1869,6 +1869,18 @@ pub(super) fn gantries_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
     }
 }
 
+/// The same single-anchor record as chunk_save followed by entity_data::split.
+pub(crate) fn pumpjack_fields(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
+    let m = with_world(|w| w.dims[lv.dim].windmills.get(&pos).cloned())??;
+    if m.kind != BearingKind::Pumpjack {
+        return None;
+    }
+    let data = Compound::from([("windmills".into(), windmills_to_nbt(lv, &[(pos, m)]))]);
+    let mut out = crate::glue::entity_data::Entities::default();
+    crate::glue::entity_data::split(&data, "pos", &[("windmills", "Bearing")], &mut out);
+    out.remove(&pos)
+}
+
 fn windmills_to_nbt(
     lv: &ServerLevel<'_>,
     all: &[([i32; 3], create_engine::world::Windmill)],

@@ -121,6 +121,9 @@ impl Kinetics {
         let shown = if n.state.overstressed { 0.0 } else { speed };
         let changed = n.state.theoretical != speed || n.state.speed != shown;
         n.state.theoretical = speed;
+        if n.state.speed != shown {
+            self.speed_revision = self.speed_revision.wrapping_add(1);
+        }
         n.state.speed = shown;
         // KineticBlockEntity.setSpeed/onSpeedChanged do not enroll members.
         // switchToBlockState detaches while the old network id is still present.

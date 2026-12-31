@@ -8101,6 +8101,12 @@ pub(crate) mod tests {
             crate::chute::fall(2.9802322e-8, true),
             crate::chute::Fall::Out
         );
+        let _ = w.take_unsaved(0);
+        w.clear_chute_position(0, pos);
+        assert_eq!(w.take_unsaved(0), vec![(0, 0)]);
+        assert!(w.column_chutes(0, 0, 0).is_empty());
+        w.clear_chute_position(0, pos);
+        assert!(w.take_unsaved(0).is_empty());
     }
 
     #[test]

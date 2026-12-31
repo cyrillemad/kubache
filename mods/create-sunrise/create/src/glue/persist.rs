@@ -15,7 +15,25 @@ use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar,
 };
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) fn incremental() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KUBACHE_SAVE_DELTA").is_ok_and(|v| v == "1"))
+}
+
+type Patches = BTreeMap<(usize, [i32; 2]), BTreeMap<[i32; 3], (create_engine::Block, Compound)>>;
+
+/// Complete field groups only. A full invalidation always takes precedence.
+pub(crate) fn patch(dim: usize, pos: [i32; 3], block: create_engine::Block, fields: Compound) {
+    let chunk = [pos[0] >> 4, pos[2] >> 4];
+    PATCHES.with_borrow_mut(|pending| {
+        pending
+            .entry((dim, chunk))
+            .or_default()
+            .insert(pos, (block, fields));
+    });
+}
 use std::sync::RwLock;
 
 /// The column's data. Saved under `create:column`; the key is issued when the mod registers.
@@ -44,6 +62,7 @@ fn column_key() -> Option<AttachmentKey<Compound>> {
 }
 
 thread_local! {
+    static PATCHES: RefCell<Patches> = const { RefCell::new(BTreeMap::new()) };
     /// Columns whose data changed since they were last written, by level index.
     static UNSAVED: RefCell<BTreeSet<(usize, [i32; 2])>> = const { RefCell::new(BTreeSet::new()) };
 }
@@ -63,6 +82,7 @@ pub fn mark_pos_unsaved(dim: usize, pos: [i32; 3]) {
 /// Forgets every mark (the world closed).
 pub fn clear() {
     UNSAVED.with_borrow_mut(BTreeSet::clear);
+    PATCHES.with_borrow_mut(BTreeMap::clear);
 }
 
 /// The saved data of column `chunk` of `lv`, read when it loads. Empty for a column Create
@@ -145,6 +165,35 @@ pub fn flush(lv: &mut ServerLevel<'_>, systems: &[&dyn Subsystem]) {
         return;
     }
     let dim = lv.dim;
+    if incremental() {
+        let pending = PATCHES.with_borrow_mut(|patches| {
+            let mut mine = Vec::new();
+            patches.retain(|(d, chunk), entries| {
+                if *d != dim {
+                    return true;
+                }
+                mine.push((*chunk, std::mem::take(entries)));
+                false
+            });
+            mine
+        });
+        for (chunk, entries) in pending {
+            if UNSAVED.with_borrow(|u| u.contains(&(dim, chunk))) {
+                continue;
+            }
+            if !lv.in_place()
+                || !lv
+                    .level
+                    .chunk_ref(&*lv.host, chunk)
+                    .is_some_and(|c| c.loaded(&*lv.host))
+                || !super::entity_data::patch_mechanisms(lv, chunk, entries)
+            {
+                mark_unsaved(dim, chunk);
+            } else {
+                super::chunkload::note_work(dim, chunk);
+            }
+        }
+    }
     let columns: Vec<[i32; 2]> = UNSAVED.with_borrow_mut(|u| {
         let mine: Vec<_> = u.iter().filter(|(d, _)| *d == dim).copied().collect();
         for key in &mine {
