@@ -105,6 +105,17 @@ impl Stand {
         })
     }
 
+    pub(super) fn refuel(&mut self, reserve: &mut u32, limit: u32) {
+        let Owner::Running(_, Some(shared)) = &mut self.owner else {
+            panic!()
+        };
+        let moved = limit
+            .min(*reserve)
+            .min(create_engine::diesel::engine::TANK - shared.tank.amount);
+        shared.tank.amount += moved;
+        *reserve -= moved;
+    }
+
     pub(super) fn supply(&self) -> Option<Supply> {
         match &self.owner {
             Owner::Running(_, s) => *s,

@@ -1,14 +1,18 @@
-//! Local stand only. Explicit dispatch order, one physical output,
+//! Isolated forecast. Explicit dispatch order, one physical output,
 //! private inputs or ports bound to one common upstream inventory.
 //! No calls into the live world's unload, save or commit hooks.
 use super::Ticket;
+#[cfg(test)]
 use crate::glue::factory::persist;
 use crate::glue::factory::shadow::chests::offline::column;
 use factory::math::component::first_full;
 use std::collections::BTreeSet;
 
+pub mod forecast;
 mod shared;
+#[cfg(test)]
 mod stand;
+#[cfg(test)]
 mod tests;
 
 struct Group(Vec<Ticket>);
@@ -29,6 +33,7 @@ impl Group {
                 || !claimed.insert(t.route.source)
                 || !claimed.insert(t.press_pos)
                 || !claimed.insert(t.inlet_pos)
+                || !claimed.insert(create_engine::funnel::behind(t.route.target, t.moving))
                 || t.route.columns().len() != 1
                 || column(t.shape.controller) != home
             {
@@ -46,6 +51,7 @@ impl Group {
         Some(())
     }
 
+    #[cfg(test)]
     fn save(&self) -> Option<Vec<u8>> {
         self.check()?;
         let mut lines = Vec::new();
@@ -84,6 +90,7 @@ impl Group {
         persist::tests::write_clocks(lines, tags)
     }
 
+    #[cfg(test)]
     fn load(bytes: &[u8]) -> Option<Self> {
         let (lines, tags) = persist::tests::read_clocks(bytes)?;
         if lines.len() != tags.len() {
@@ -116,6 +123,7 @@ impl Group {
 
     // Work on a private candidate decoded from the parked image. Failure
     // discards all lanes together, even after an earlier lane has advanced.
+    #[cfg(test)]
     fn project(mut self, until: u64) -> Option<(Self, u64)> {
         let before = self.total()?;
         let first = self.0.first()?;

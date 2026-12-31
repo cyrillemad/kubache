@@ -1,7 +1,6 @@
 //! Replay only the transient parts. At consecutive identical delivery
 //! boundaries we can skip entire periods, keeping both endpoints nonempty.
-#[cfg(test)]
-mod group;
+pub(super) mod group;
 
 use super::Ticket;
 use crate::glue::factory::bridge::{side::OldWorld, store::Store};

@@ -8,6 +8,8 @@ use crate::{
 };
 use factory::save::SavedLine;
 
+pub use super::simulate::group::forecast::{Feed, SharedForecast, SharedLane, forecast_shared};
+
 pub const INPUT: &str = "minecraft:iron_ingot";
 pub const OUTPUT: &str = "create:iron_sheet";
 
@@ -43,7 +45,7 @@ impl Window {
         [self.fields[0], self.fields[1], self.fields[2]]
     }
 
-    pub fn project(&self, line: &SavedLine) -> Option<Projection> {
+    pub(super) fn ticket(&self, line: &SavedLine) -> Option<Ticket> {
         if self.through > i64::MAX as u64 || self.through <= self.tick {
             return None;
         }
@@ -55,7 +57,12 @@ impl Window {
             ("output".into(), Tag::String(OUTPUT.into())),
         ]));
         let c = self.controller();
-        let t = Ticket::decode_linked(&tag, column(c), std::slice::from_ref(line))?;
+        Ticket::decode_linked(&tag, column(c), std::slice::from_ref(line))
+    }
+
+    pub fn project(&self, line: &SavedLine) -> Option<Projection> {
+        let c = self.controller();
+        let t = self.ticket(line)?;
         let r = t.project(self.through)?;
         let saved = r.belt.to_save();
         // A disk save flattens deferred insertions. Do not lose that phase

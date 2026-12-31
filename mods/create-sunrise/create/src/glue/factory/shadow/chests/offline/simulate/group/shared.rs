@@ -21,6 +21,7 @@ impl Supply {
 
     // Local envelope only. The existing column format and engine save
     // contract remain untouched. Preserve both fractional values bitwise.
+    #[cfg(test)]
     pub(super) fn encode(self, mut column: Vec<u8>) -> Vec<u8> {
         for v in [
             self.stock,
@@ -33,6 +34,7 @@ impl Supply {
         column
     }
 
+    #[cfg(test)]
     pub(super) fn decode(bytes: &[u8]) -> Option<(Group, Self)> {
         let (column, tail) = bytes.split_at_checked(bytes.len().checked_sub(16)?)?;
         let [stock, amount, debt, rate]: [u32; 4] =

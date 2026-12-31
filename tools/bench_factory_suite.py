@@ -30,6 +30,19 @@ def graph(exe, control, output):
                 mismatches={k: int(v) for k, v in mismatches.items()})
 
 
+def shared_press(binary, output):
+    """Use a matching Create test binary. The independent reference runs real belt stores."""
+    command = [str(binary.resolve()), "measure_shared_supply", "--ignored", "--nocapture",
+               "--test-threads=1"]
+    run = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (output / "shared-press.txt").write_text(run.stdout, encoding="utf8")
+    run.check_returncode()
+    match = re.search(r"shared ticks=(\d+) reference_ns=(\d+) graph_ns=(\d+) steps=(\d+)", run.stdout)
+    if not match or "test result: ok. 1 passed" not in run.stdout:
+        raise RuntimeError("missing shared press comparison, check the Create test binary")
+    return dict(zip(("ticks", "reference_ns", "graph_ns", "steps"), map(int, match.groups())))
+
+
 def signature(result):
     return [(s["tick"], s["tickets"], s["checks"], s.get("stock"))
             for s in [result["warm"], *result["samples"]]]
@@ -51,6 +64,8 @@ def main():
     parser.add_argument("--workshop", required=True, type=Path, help="release stone_workshop executable")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--graph-only", action="store_true")
+    parser.add_argument("--shared-tests", type=Path,
+                        help="Create lib test executable with math-shadow, for the shared diesel scenario")
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"))
@@ -69,6 +84,9 @@ def main():
 
     for control in (False, True):
         data["graph"]["control" if control else "ice"] = graph(args.workshop, control, args.output)
+        save()
+    if args.shared_tests:
+        data["shared_press"] = shared_press(args.shared_tests, args.output)
         save()
     if not args.graph_only:
         press = args.press

@@ -3,6 +3,7 @@ use crate::glue::factory::shadow::chests::offline::tests::sample;
 use create_engine::kinetics::Dir;
 use factory::Dir as Facing;
 
+mod forecast;
 mod power;
 
 fn pair(space: u32) -> Group {
