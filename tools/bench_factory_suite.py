@@ -43,6 +43,26 @@ def shared_press(binary, output):
     return dict(zip(("ticks", "reference_ns", "graph_ns", "steps"), map(int, match.groups())))
 
 
+def transport(binary, output):
+    """Synthetic position equivalence. Timings exclude network and frame rendering."""
+    command = [str(binary.resolve()), "net::flow::compare_transport", "--exact", "--ignored",
+               "--nocapture", "--test-threads=1"]
+    run = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (output / "transport.txt").write_text(run.stdout, encoding="utf8")
+    run.check_returncode()
+    header = re.search(r"server lines=125 stacks=1000 ticks=100 tick_loop_us=(\d+) "
+                       r"anchor_and_end_only_us=(\d+) initial_snapshot_bytes=(\d+)", run.stdout)
+    rows = re.findall(r"viewers=(\d+) replica_view_us=(\d+) axial_only_us=(\d+) checks=(\d+)", run.stdout)
+    if not header or [int(v) for v, *_ in rows] != [0, 1, 10, 50] or "1 passed" not in run.stdout:
+        raise RuntimeError("missing transport comparison, check the factory test binary")
+    if any(int(n) != 100000 * int(v) for v, _, _, n in rows):
+        raise RuntimeError("transport trace was incomplete")
+    return dict(tick_loop_us=int(header[1]), anchor_and_end_only_us=int(header[2]),
+                initial_snapshot_bytes=int(header[3]),
+                clients=[dict(viewers=int(v), replica_view_us=int(r), axial_only_us=int(a),
+                              checks=int(n)) for v, r, a, n in rows])
+
+
 def signature(result):
     return [(s["tick"], s["tickets"], s["checks"], s.get("stock"))
             for s in [result["warm"], *result["samples"]]]
@@ -64,6 +84,8 @@ def main():
     parser.add_argument("--workshop", required=True, type=Path, help="release stone_workshop executable")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--graph-only", action="store_true")
+    parser.add_argument("--flow-tests", type=Path,
+                        help="release factory test executable for the 125-line position comparison")
     parser.add_argument("--shared-tests", type=Path,
                         help="Create lib test executable with math-shadow, for the shared diesel scenario")
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula"):
@@ -71,6 +93,8 @@ def main():
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"))
     parser.add_argument("--paired", action="store_true",
                         help="also place opposing press pairs with a common output (even COUNT)")
+    parser.add_argument("--scarce", action="store_true",
+                        help="compare press pairs competing for the last output slot (even COUNT)")
     parser.add_argument("--split", action="store_true",
                         help="compare loaded and unloaded pairs sharing an odd input stock (even COUNT)")
     parser.add_argument("--repeat", type=int, default=2, help="loaded runs per mode, alternating order")
@@ -78,8 +102,8 @@ def main():
     if not args.graph_only and (not all((args.game, args.resources, args.home, args.snapshot,
                                         args.seeds, args.eula, args.press)) or args.press[3] < 1):
         parser.error("server runs require all local inputs and --press with a positive count")
-    if (args.paired or args.split) and (args.graph_only or args.press[3] % 2):
-        parser.error("--paired and --split require an even number of presses and server inputs")
+    if (args.paired or args.split or args.scarce) and (args.graph_only or args.press[3] % 2):
+        parser.error("--paired, --scarce and --split require an even number of presses and server inputs")
     if args.repeat < 1:
         parser.error("positive --repeat required")
     args.output.mkdir(parents=True)
@@ -90,6 +114,14 @@ def main():
 
     for control in (False, True):
         data["graph"]["control" if control else "ice"] = graph(args.workshop, control, args.output)
+        save()
+    # Completion means all requested stages ran. A final balance can match
+    # while intermediate world observations disagree with the graph.
+    data["sampled_products_match_world"] = all(
+        not any(result["mismatches"].values()) for result in data["graph"].values())
+    save()
+    if args.flow_tests:
+        data["synthetic_transport"] = transport(args.flow_tests, args.output)
         save()
     if args.shared_tests:
         data["shared_press"] = shared_press(args.shared_tests, args.output)
@@ -107,13 +139,16 @@ def main():
             data["paired"] = paired["samples"]
             data["paired_drain"] = paired["drain"]
             save()
-        if args.split:
+        for family in ("split", "scarce"):
+            if not getattr(args, family):
+                continue
             args.press = [*press[:3], press[3] // 2]
-            control = live.run(args, args.output / "split-control", "split-control")
-            split = live.run(args, args.output / "split", "split")
-            if live.split_signature(control) != live.split_signature(split):
-                raise RuntimeError("shared source diverged from loaded Create")
-            data["split"] = {"loaded": control["samples"], "offline": split["samples"]}
+            ref = family + "-control"
+            control = live.run(args, args.output / ref, ref)
+            projected = live.run(args, args.output / family, family)
+            if live.split_signature(control) != live.split_signature(projected):
+                raise RuntimeError(f"{family} diverged from loaded Create")
+            data[family] = {"loaded": control["samples"], "offline": projected["samples"]}
             save()
         for label, args.press, args.supply in (("world", None, 64), ("single", press, 1),
                                                ("continuous", press, 64)):

@@ -11,6 +11,7 @@
 //! - [`double`]: a small stand-in line store for tests, both sides.
 
 pub mod double;
+pub mod flow;
 pub mod lines_impl;
 pub mod proto;
 pub mod replica;

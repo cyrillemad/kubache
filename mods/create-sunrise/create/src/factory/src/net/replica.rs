@@ -105,6 +105,7 @@ impl Surroundings for HoldAtEnd {
 pub const ASK_AGAIN_TICKS: u64 = 40;
 
 struct Known {
+    anchor: Option<Box<super::flow::Flow>>,
     local: LineId,
     shape: LineShape,
     /// The number of the next event expected.
@@ -133,7 +134,21 @@ impl Known {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy)]
+pub struct MotionStats {
+    pub anchors: u64,
+    pub compared: u64,
+    pub divergent: u64,
+    pub expired: u64,
+    pub max_tick_drift: u64,
+    pub max_position_error: f32,
+    pub arrival_samples: u64,
+    pub max_arrival_error: f32,
+}
+
 pub struct Replica<S: Store> {
+    telemetry: Option<MotionStats>,
+    clock: super::flow::Clock,
     store: S,
     /// By the server's line id.
     lines: FxHashMap<LineId, Known>,
@@ -150,6 +165,8 @@ pub struct Replica<S: Store> {
 impl<S: Store> Replica<S> {
     pub fn new(store: S) -> Self {
         Replica {
+            telemetry: None,
+            clock: Default::default(),
             store,
             lines: FxHashMap::default(),
             by_controller: FxHashMap::default(),
@@ -161,6 +178,14 @@ impl<S: Store> Replica<S> {
         }
     }
 
+    pub fn monitor_motion(&mut self) {
+        self.telemetry = Some(MotionStats::default());
+    }
+
+    pub fn motion_stats(&self) -> Option<MotionStats> {
+        self.telemetry
+    }
+
     pub fn store(&self) -> &S {
         &self.store
     }
@@ -170,6 +195,11 @@ impl<S: Store> Replica<S> {
         let Some(m) = proto::decode(bytes) else {
             return false;
         };
+        if let Some(stats) = &mut self.telemetry
+            && let Some(drift) = self.clock.observe(m.tick, self.ticks)
+        {
+            stats.max_tick_drift = stats.max_tick_drift.max(drift.unsigned_abs());
+        }
         self.server_tick = m.tick;
         for f in m.frames {
             match f {
@@ -202,6 +232,54 @@ impl<S: Store> Replica<S> {
     }
 
     fn install(&mut self, s: Snapshot) {
+        // Read-only comparison at the packet tick, before replacing the line.
+        // Never extrapolate through an intervening event, gap or new generation.
+        let mut anchor = None;
+        if let Some(stats) = &mut self.telemetry {
+            if let Some(k) = self.lines.get(&s.line)
+                && !k.stale
+                && k.next == s.seq
+                && k.shape == s.shape
+                && let Some(old) = &k.anchor
+            {
+                // Measure the uncorrected local replica at packet arrival
+                // separately. This includes latency and local tick skew.
+                self.store.items(k.local, &mut self.scratch);
+                for item in &self.scratch {
+                    if let Some(uid) = k.back.get(&item.uid)
+                        && let Some(remote) = s.items.iter().find(|v| v.uid == *uid)
+                    {
+                        stats.arrival_samples += 1;
+                        stats.max_arrival_error =
+                            stats.max_arrival_error.max((item.pos - remote.pos).abs());
+                    }
+                }
+                if let Some(items) = old.positions(self.server_tick) {
+                    let expected: FxHashMap<_, _> = items.collect();
+                    stats.compared += 1;
+                    let mut different = expected.len() != s.items.len();
+                    for item in &s.items {
+                        if let Some(&x) = expected.get(&item.uid) {
+                            let error = (x - item.pos).abs();
+                            stats.max_position_error = stats.max_position_error.max(error);
+                            different |= x != item.pos;
+                        } else {
+                            different = true;
+                        }
+                    }
+                    stats.divergent += u64::from(different);
+                } else {
+                    stats.expired += 1;
+                }
+            }
+            anchor = super::flow::Flow::capture(
+                &s,
+                self.server_tick,
+                self.server_tick.saturating_add(super::server::SAFETY_TICKS),
+            )
+            .map(Box::new);
+            stats.anchors += u64::from(anchor.is_some());
+        }
         self.unknown.remove(&s.line);
         if let Some(&other) = self.by_controller.get(&s.shape.controller)
             && other != s.line
@@ -211,6 +289,7 @@ impl<S: Store> Replica<S> {
         self.drop_line(s.line);
         let local = self.store.create(s.shape, s.speed);
         let mut k = Known {
+            anchor,
             local,
             shape: s.shape,
             next: s.seq,
@@ -239,6 +318,7 @@ impl<S: Store> Replica<S> {
         }
         let ahead = first.wrapping_sub(k.next) as i32;
         if ahead > 0 {
+            k.anchor = None;
             // Numbers between were missed.
             k.stale = true;
             return;
@@ -247,6 +327,7 @@ impl<S: Store> Replica<S> {
         if skip >= events.len() {
             return; // all in the snapshot already
         }
+        k.anchor = None;
         let n = events.len() as u32;
         for e in &events[skip..] {
             apply_event(&mut self.store, k, e);
@@ -340,6 +421,7 @@ impl<S: Store> Replica<S> {
 
     /// Forgets every line and key.
     pub fn reset(&mut self) {
+        self.clock = Default::default();
         let all: Vec<LineId> = self.lines.keys().copied().collect();
         for l in all {
             self.drop_line(l);
@@ -480,6 +562,58 @@ mod tests {
             count: 1,
             pos,
             side: 0.0,
+        }
+    }
+
+    #[test]
+    fn shadow_compares_at_server_time_and_invalidates_on_gap() {
+        let mut copy = Replica::new(TestLines::new());
+        copy.monitor_motion();
+        let packet = |tick, pos| {
+            let Frame::Line(mut s) = snap(0, 0, vec![item(1, pos)]) else {
+                unreachable!()
+            };
+            s.speed = 0.0625;
+            proto::encode(tick, &[Frame::Line(s)])
+        };
+        assert!(copy.apply(&packet(10, 1.)));
+        assert!(copy.apply(&packet(26, 2.)));
+        assert_eq!(copy.motion_stats().unwrap().compared, 1);
+        assert_eq!(copy.motion_stats().unwrap().arrival_samples, 1);
+        assert_eq!(copy.motion_stats().unwrap().max_arrival_error, 1.);
+        assert_eq!(copy.motion_stats().unwrap().divergent, 0);
+        assert!(copy.apply(&packet(42, 3.5)));
+        assert_eq!(copy.motion_stats().unwrap().divergent, 1);
+        assert!(copy.apply(&proto::encode(
+            43,
+            &[ev(0, 2, vec![Event::Removed { uid: Uid(1) }])]
+        )));
+        assert!(copy.apply(&packet(44, 1.)));
+        assert_eq!(copy.motion_stats().unwrap().compared, 2);
+        copy.forget_column([0, 0]);
+        assert!(copy.apply(&packet(48, 1.)));
+        assert_eq!(copy.motion_stats().unwrap().compared, 2);
+    }
+
+    #[test]
+    fn delayed_clients_measure_clock_skew_separately_from_formula_error() {
+        for delay in [0, 1, 2, 4, 6] {
+            let mut copy = Replica::new(crate::Lines::new());
+            copy.monitor_motion();
+            for t in 0..=120 {
+                if t == 0 || t == 100 + delay {
+                    let tick = if t == 0 { 0 } else { 100 };
+                    let Frame::Line(mut s) = snap(0, 0, vec![item(1, 1. + tick as f32 / 32.)])
+                    else { unreachable!() };
+                    s.speed = 1. / 32.;
+                    assert!(copy.apply(&proto::encode(tick, &[Frame::Line(s)])));
+                }
+                copy.tick(&mut HoldAtEnd);
+            }
+            let stats = copy.motion_stats().unwrap();
+            assert_eq!((stats.compared, stats.divergent), (1, 0));
+            assert_eq!(stats.max_tick_drift, delay);
+            assert_eq!(stats.max_arrival_error, delay as f32 / 32.);
         }
     }
 

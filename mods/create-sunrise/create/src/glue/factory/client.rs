@@ -25,7 +25,11 @@ use crate::platform::ClientHost;
 type ClientCopy = Replica<Box<dyn Store>>;
 
 fn fresh() -> ClientCopy {
-    Replica::new(Box::new(Lines::new()))
+    let mut copy = Replica::new(Box::new(Lines::new()) as Box<dyn Store>);
+    if std::env::var("KUBACHE_FLOW_PROBE").is_ok_and(|v| v == "1") {
+        copy.monitor_motion();
+    }
+    copy
 }
 
 thread_local! {
@@ -68,7 +72,12 @@ pub fn client_tick(host: &mut dyn ClientHost) {
 /// The client left its world (`Subsystem::client_reset`): drop the copy.
 pub fn client_reset() {
     ACTIVE.set(false);
-    COPY.with_borrow_mut(|c| *c = fresh());
+    COPY.with_borrow_mut(|c| {
+        if let Some(stats) = c.motion_stats() {
+            crate::create_log!("[math] client flow {stats:?}");
+        }
+        *c = fresh();
+    });
 }
 
 /// A chunk left the client's view (`Subsystem::client_chunk_unload`): the lines whose
