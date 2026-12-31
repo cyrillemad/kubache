@@ -17,7 +17,7 @@ pub(crate) enum After {
 fn margin(e: Ending) -> f32 {
     match e {
         Ending::Eject => 0.0,
-        Ending::Insert => 0.25,
+        Ending::Insert => super::INSERT_MARGIN,
         Ending::Blocked => 0.45,
     }
 }
@@ -330,9 +330,7 @@ impl Lines {
             self.pos[j] = moved_to;
             // BeltInventory.tickItems: a stack entering from a perpendicular belt
             // starts outside the lane. Ease it in by distance actually travelled.
-            let target = (self.uid[j].belt_angle() - 180) as f32 / 1080.0;
-            let across = target - self.side[j];
-            self.side[j] += (across * limited.abs() * 6.0).clamp(-across.abs(), across.abs());
+            self.side[j] = super::eased_side(self.uid[j], self.side[j], limited);
             seen.moved = true;
             // Past the end's margin (a shorter shape, an insert there) it slides back to it,
             // possibly behind items that stand still.

@@ -3,7 +3,7 @@ import re
 import unittest
 
 from bench_factory_live import TICKETS, check_handoffs, drain_cost, paired_stock, reports, stock
-from bench_factory_suite import clock_spread, summarize
+from bench_factory_suite import clock_spread, lazy_display, summarize
 
 
 class LiveTest(unittest.TestCase):
@@ -112,6 +112,16 @@ class LiveTest(unittest.TestCase):
             dict(source=[0, 0], target=23, belt=[0, 1])])
         with self.assertRaises(RuntimeError):
             measure("")
+
+    def test_lazy_requires_complete_views_and_unchanged_clock_payload(self):
+        trace = "".join(f"visible={v} normal_us=100 lazy_us=75 checks={v * 800} "
+                        "normal_bytes=15358 lazy_bytes=15358\n" for v in (0, 13, 125))
+        self.assertEqual(lazy_display(trace, 15118)[2]["checks"], 100000)
+        for log in (trace.split("\n", 1)[1], trace.replace("10400", "0"),
+                    trace.replace("lazy_bytes=15358", "lazy_bytes=15359"),
+                    trace.replace("15358", "15118")):
+            with self.assertRaises(RuntimeError):
+                lazy_display(log, 15118)
 
     def test_clock_requires_both_latency_profiles(self):
         stable = "screens=50 jitter=0 raw_p95_blocks=0.125 sync_p95_blocks=0 requests=500\n"

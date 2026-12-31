@@ -28,6 +28,15 @@ mod props;
 mod tests;
 mod tick;
 
+pub(crate) const INSERT_MARGIN: f32 = 0.25;
+
+/// Same rounding for a live step and for replaying the client's lateral easing.
+pub(crate) fn eased_side(uid: Uid, side: f32, distance: f32) -> f32 {
+    let target = (uid.belt_angle() - 180) as f32 / 1080.0;
+    let across = target - side;
+    side + (across * distance.abs() * 6.0).clamp(-across.abs(), across.abs())
+}
+
 /// How many ticks a dozing line waits before it looks at its end and funnels again (design 4.3,
 /// starting N = 8).
 pub const DOZE_TICKS: u32 = 8;

@@ -57,6 +57,22 @@ def clock_spread(log):
     return results
 
 
+def lazy_display(log, snapshot_bytes):
+    rows = re.findall(r"visible=(\d+) normal_us=(\d+) lazy_us=(\d+) checks=(\d+) "
+                      r"normal_bytes=(\d+) lazy_bytes=(\d+)", log)
+    if [int(v) for v, *_ in rows] != [0, 13, 125]:
+        raise RuntimeError("missing client visibility comparison")
+    results = []
+    for v, normal, lazy, checks, base_bytes, lazy_bytes in rows:
+        if int(checks) != int(v) * 800:
+            raise RuntimeError("incomplete display trace")
+        if int(base_bytes) != int(lazy_bytes) or int(base_bytes) != snapshot_bytes + 10 * (8 + 16):
+            raise RuntimeError("unexpected snapshot or clock payload")
+        results.append(dict(visible_lines=int(v), normal_us=int(normal), lazy_us=int(lazy),
+                            checks=int(checks), normal_bytes=int(base_bytes), lazy_bytes=int(lazy_bytes)))
+    return results
+
+
 def transport(binary, output):
     """Synthetic position equivalence. Timings exclude network and frame rendering."""
     command = [str(binary.resolve()), "net::flow::compare_transport", "--exact", "--ignored",
@@ -72,6 +88,7 @@ def transport(binary, output):
     if any(int(n) != 100000 * int(v) for v, _, _, n in rows):
         raise RuntimeError("transport trace was incomplete")
     return dict(clock_50_clients=clock_spread(run.stdout),
+                lazy_display=lazy_display(run.stdout, int(header[3])),
                 tick_loop_us=int(header[1]), anchor_and_end_only_us=int(header[2]),
                 initial_snapshot_bytes=int(header[3]),
                 clients=[dict(viewers=int(v), replica_view_us=int(r), axial_only_us=int(a),

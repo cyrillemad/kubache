@@ -17,7 +17,9 @@ use std::cell::{Cell, RefCell};
 
 use create_engine::belt;
 use create_engine::kinetics::Dir as EDir;
-use factory::net::{HoldAtEnd, Replica, Store, playback, proto};
+#[cfg(test)]
+use factory::net::HoldAtEnd;
+use factory::net::{Replica, Store, playback, proto};
 use factory::{Dir, Lines, Slope};
 
 use crate::platform::ClientHost;
@@ -26,6 +28,9 @@ type ClientCopy = Replica<Box<dyn Store>>;
 
 fn fresh() -> ClientCopy {
     let mut copy = Replica::new(Box::new(Lines::new()) as Box<dyn Store>);
+    if std::env::var("KUBACHE_FLOW_LAZY").is_ok_and(|v| v == "1") {
+        copy.defer_motion();
+    }
     if std::env::var("KUBACHE_FLOW_SYNC").is_ok_and(|v| v == "1") {
         copy.sync_motion();
     }
@@ -68,7 +73,7 @@ pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) ->
 /// the server is asked for the lines the copy lost track of.
 pub fn client_tick(host: &mut dyn ClientHost) {
     let (wants, ping) = COPY.with_borrow_mut(|c| {
-        c.tick(&mut HoldAtEnd);
+        c.tick_display();
         (c.wants(), c.clock_request())
     });
     if let Some(data) = ping {

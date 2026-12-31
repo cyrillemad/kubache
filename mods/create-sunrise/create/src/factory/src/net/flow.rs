@@ -58,6 +58,20 @@ impl Flow {
         })
     }
 
+    /// HoldAtEnd uses an insertion stop, earlier than the physical belt edge.
+    pub(super) fn capture_client(s: &Snapshot, at: u64, until: u64) -> Option<Self> {
+        let mut flow = Self::capture(s, at, until)?;
+        let room = if flow.speed > 0 {
+            i32::from(s.shape.length) * SCALE - flow.items.last()?.0
+        } else {
+            flow.items.first()?.0
+        };
+        let margin = (crate::lines::INSERT_MARGIN * SCALE as f32) as i32;
+        let steps = (room - margin).max(0) / flow.speed.abs();
+        flow.end = flow.end.min(at.saturating_add(steps as u64));
+        (flow.end > at).then_some(flow)
+    }
+
     pub(super) fn covers_age(&self, age: u64) -> bool {
         age <= self.end - self.at
     }
@@ -356,6 +370,73 @@ fn compare_transport() {
             replica.as_micros(),
             start.elapsed().as_micros(),
             viewers * 100_000
+        );
+    }
+
+    // Same client interface, sync, packet bytes and rendering queries. Include
+    // snapshot decoding/installation, exclude correctness checks from timing.
+    for visible in [0, 13, 125] {
+        let run = |lazy: bool, verify: bool| {
+            let mut r = Replica::new(Box::new(Lines::new()) as Box<dyn super::Store>);
+            r.sync_motion();
+            if lazy {
+                r.defer_motion();
+            }
+            if verify {
+                r.monitor_motion();
+            }
+            let mut views = Vec::new();
+            let mut out = Vec::new();
+            let mut bytes = 0;
+            let begin = Instant::now();
+            for packet in &packets {
+                assert!(r.apply(packet));
+                bytes += packet.len();
+            }
+            for tick in 1..=100 {
+                r.tick_display();
+                assert!(r.wants().is_empty());
+                if let Some(ping) = r.clock_request() {
+                    let pong = super::playback::response(u64::from_le_bytes(ping), tick);
+                    bytes += ping.len() + pong.len();
+                    assert!(r.clock_response(&pong));
+                }
+                for s in &snapshots[..visible] {
+                    r.display_view(s.shape.controller, &mut out).unwrap();
+                    black_box(&out);
+                    if verify {
+                        views.extend_from_slice(&out);
+                    }
+                }
+            }
+            let elapsed = begin.elapsed();
+            if verify {
+                assert_eq!(
+                    r.motion_stats().unwrap().skipped_stack_ticks,
+                    if lazy { 100_000 } else { 0 }
+                );
+            }
+            (elapsed, views, bytes)
+        };
+        let (_, expected, base_bytes) = run(false, true);
+        let (_, actual, lazy_bytes) = run(true, true);
+        assert_eq!(actual.len(), visible * 800);
+        assert_eq!(actual, expected);
+        assert_eq!(base_bytes, lazy_bytes);
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..9 {
+            for lazy in [i % 2 == 0, i % 2 != 0] {
+                samples[usize::from(lazy)].push(run(lazy, false).0);
+            }
+        }
+        for times in &mut samples {
+            times.sort_unstable();
+        }
+        println!(
+            "visible={visible} normal_us={} lazy_us={} checks={} normal_bytes={base_bytes} lazy_bytes={lazy_bytes}",
+            samples[0][4].as_micros(),
+            samples[1][4].as_micros(),
+            actual.len()
         );
     }
 

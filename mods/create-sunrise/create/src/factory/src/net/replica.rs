@@ -16,6 +16,10 @@ use crate::surroundings::{Ending, FunnelOnBelt, Points, Process, Surroundings, T
 
 /// What the copy needs of a line store. Uids are the store's own: the copy maps the server's.
 pub trait Store {
+    /// Opt in only for stores with Lines' UID, spacing and movement semantics.
+    fn supports_deferred_motion(&self) -> bool {
+        false
+    }
     fn create(&mut self, shape: LineShape, speed: f32) -> LineId;
     fn remove(&mut self, line: LineId);
     fn set_speed(&mut self, line: LineId, speed: f32);
@@ -33,6 +37,9 @@ pub trait Store {
 
 /// A boxed store, so the glue can hold any (`Lines` in game, the test double in tests).
 impl<S: Store + ?Sized> Store for Box<S> {
+    fn supports_deferred_motion(&self) -> bool {
+        (**self).supports_deferred_motion()
+    }
     fn create(&mut self, shape: LineShape, speed: f32) -> LineId {
         (**self).create(shape, speed)
     }
@@ -104,7 +111,60 @@ impl Surroundings for HoldAtEnd {
 /// Client ticks between two requests for the same line's snapshot.
 pub const ASK_AGAIN_TICKS: u64 = 40;
 
+/// While present, the store holds only an empty line. The snapshot owns the
+/// stacks. Longitudinal positions stay anchored, only lateral easing is cached.
+struct Deferred {
+    items: std::cell::RefCell<Vec<ItemView>>,
+    eased: std::cell::Cell<u64>,
+    speed: f32,
+}
+
+impl Deferred {
+    fn capture(s: &mut Snapshot) -> Option<Box<Self>> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        if s.items
+            .iter()
+            .any(|i| !i.side.is_finite() || !seen.insert(i.uid))
+        {
+            return None;
+        }
+        let mut items = std::mem::take(&mut s.items);
+        items.sort_unstable_by(|a, b| a.pos.total_cmp(&b.pos));
+        Some(Box::new(Self {
+            items: std::cell::RefCell::new(items),
+            eased: std::cell::Cell::new(0),
+            speed: s.speed,
+        }))
+    }
+
+    fn read(&self, age: u64, mut emit: impl FnMut(ItemView, f32)) {
+        debug_assert!(self.eased.get() <= age && age <= super::server::SAFETY_TICKS);
+        // Flow guarantees that both products and sums are exact on its lattice.
+        let dx = self.speed * age as f32;
+        let before = self.speed * age.saturating_sub(1) as f32;
+        let start = self.eased.get();
+        for item in self.items.borrow_mut().iter_mut() {
+            for _ in start..age {
+                let next = crate::lines::eased_side(item.uid, item.side, self.speed);
+                if next == item.side {
+                    break;
+                }
+                item.side = next;
+            }
+            emit(
+                ItemView {
+                    pos: item.pos + dx,
+                    ..*item
+                },
+                item.pos + before,
+            );
+        }
+        self.eased.set(age);
+    }
+}
+
 struct Known {
+    deferred: Option<Box<Deferred>>,
     anchor: Option<Box<super::flow::Flow>>,
     installed: u64,
     local: LineId,
@@ -122,6 +182,21 @@ struct Known {
 }
 
 impl Known {
+    fn materialize(&mut self, store: &mut impl Store, now: u64, stats: &mut Option<MotionStats>) {
+        let Some(d) = self.deferred.take() else {
+            return;
+        };
+        d.read(now - self.installed, |item, prev| {
+            let mine = store.place(self.local, &item);
+            self.uids.insert(item.uid, mine);
+            self.back.insert(mine, item.uid);
+            self.prev.insert(mine, prev);
+        });
+        if let Some(stats) = stats {
+            stats.materialized += 1;
+        }
+    }
+
     /// Server item `server`, the store's `old`, is the store's `new` now.
     fn remap(&mut self, server: Uid, old: Uid, new: Uid) {
         if old != new {
@@ -138,6 +213,9 @@ impl Known {
 #[derive(Default, Debug, Clone, Copy)]
 pub struct MotionStats {
     pub anchors: u64,
+    pub deferred: u64,
+    pub skipped_stack_ticks: u64,
+    pub materialized: u64,
     pub compared: u64,
     pub divergent: u64,
     pub expired: u64,
@@ -154,6 +232,7 @@ pub struct Replica<S: Store> {
     clock: super::flow::Clock,
     playback: Option<super::playback::Playback>,
     moving_anchor: bool,
+    lazy: bool,
     store: S,
     /// By the server's line id.
     lines: FxHashMap<LineId, Known>,
@@ -174,6 +253,7 @@ impl<S: Store> Replica<S> {
             clock: Default::default(),
             playback: None,
             moving_anchor: false,
+            lazy: false,
             store,
             lines: FxHashMap::default(),
             by_controller: FxHashMap::default(),
@@ -210,6 +290,12 @@ impl<S: Store> Replica<S> {
             stats.clock_replies += u64::from(accepted);
         }
         accepted
+    }
+
+    /// Project proven free segments on demand when driven by tick_display.
+    /// The raw store omits deferred stacks. Read them via view or display_view.
+    pub fn defer_motion(&mut self) {
+        self.lazy = self.store.supports_deferred_motion();
     }
 
     pub fn monitor_motion(&mut self) {
@@ -265,7 +351,7 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    fn install(&mut self, s: Snapshot) {
+    fn install(&mut self, mut s: Snapshot) {
         // Read-only comparison at the packet tick, before replacing the line.
         // Never extrapolate through an intervening event, gap or new generation.
         let mut anchor = None;
@@ -278,11 +364,15 @@ impl<S: Store> Replica<S> {
             {
                 // Measure the uncorrected local replica at packet arrival
                 // separately. This includes latency and local tick skew.
-                self.store.items(k.local, &mut self.scratch);
+                if let Some(d) = &k.deferred {
+                    self.scratch.clear();
+                    d.read(self.ticks - k.installed, |v, _| self.scratch.push(v));
+                } else {
+                    self.store.items(k.local, &mut self.scratch);
+                }
                 for item in &self.scratch {
-                    if let Some(uid) = k.back.get(&item.uid)
-                        && let Some(remote) = s.items.iter().find(|v| v.uid == *uid)
-                    {
+                    let uid = k.back.get(&item.uid).copied().unwrap_or(item.uid);
+                    if let Some(remote) = s.items.iter().find(|v| v.uid == uid) {
                         stats.arrival_samples += 1;
                         stats.max_arrival_error =
                             stats.max_arrival_error.max((item.pos - remote.pos).abs());
@@ -307,8 +397,8 @@ impl<S: Store> Replica<S> {
                 }
             }
         }
-        if self.playback.is_some() || self.telemetry.is_some() {
-            anchor = super::flow::Flow::capture(
+        if self.lazy || self.playback.is_some() || self.telemetry.is_some() {
+            anchor = super::flow::Flow::capture_client(
                 &s,
                 self.server_tick,
                 self.server_tick.saturating_add(super::server::SAFETY_TICKS),
@@ -326,7 +416,18 @@ impl<S: Store> Replica<S> {
         }
         self.drop_line(s.line);
         let local = self.store.create(s.shape, s.speed);
+        let deferred = if self.lazy {
+            anchor.as_deref().and_then(|_| Deferred::capture(&mut s))
+        } else {
+            None
+        };
+        if deferred.is_some()
+            && let Some(stats) = &mut self.telemetry
+        {
+            stats.deferred += 1;
+        }
         let mut k = Known {
+            deferred,
             anchor,
             installed: self.ticks,
             local,
@@ -356,17 +457,17 @@ impl<S: Store> Replica<S> {
             return;
         }
         let ahead = first.wrapping_sub(k.next) as i32;
+        let skip = ahead.unsigned_abs() as usize;
+        if ahead <= 0 && skip >= events.len() {
+            return; // all in the snapshot already
+        }
+        k.materialize(&mut self.store, self.ticks, &mut self.telemetry);
+        k.anchor = None;
         if ahead > 0 {
-            k.anchor = None;
             // Numbers between were missed.
             k.stale = true;
             return;
         }
-        let skip = ahead.unsigned_abs() as usize;
-        if skip >= events.len() {
-            return; // all in the snapshot already
-        }
-        k.anchor = None;
         let n = events.len() as u32;
         for e in &events[skip..] {
             apply_event(&mut self.store, k, e);
@@ -376,17 +477,35 @@ impl<S: Store> Replica<S> {
 
     /// One client tick: remembers where each item is, then moves the lines.
     pub fn tick(&mut self, world: &mut dyn Surroundings) {
+        self.tick_inner(world, false);
+    }
+
+    /// Only this path guarantees no world interaction before the insertion stop.
+    pub fn tick_display(&mut self) {
+        self.tick_inner(&mut HoldAtEnd, true);
+    }
+
+    fn tick_inner(&mut self, world: &mut dyn Surroundings, display: bool) {
         self.ticks += 1;
         if let Some(p) = &mut self.playback {
             p.advance(self.ticks);
         }
         self.moving_anchor = false;
         for k in self.lines.values_mut() {
-            if self.playback.is_some() && !self.moving_anchor {
-                self.moving_anchor = k
-                    .anchor
-                    .as_ref()
-                    .is_some_and(|a| a.covers_age(self.ticks - k.installed));
+            let covered = k
+                .anchor
+                .as_ref()
+                .is_some_and(|a| a.covers_age(self.ticks - k.installed));
+            self.moving_anchor |= self.playback.is_some() && covered;
+            if let Some(d) = &k.deferred {
+                if display && covered {
+                    if let Some(stats) = &mut self.telemetry {
+                        stats.skipped_stack_ticks += d.items.borrow().len() as u64;
+                    }
+                    continue;
+                }
+                // Recreate the pre-step state, then let the normal tick see contact.
+                k.materialize(&mut self.store, self.ticks - 1, &mut self.telemetry);
             }
             self.store.items(k.local, &mut self.scratch);
             k.prev.clear();
@@ -400,6 +519,12 @@ impl<S: Store> Replica<S> {
     pub fn view(&self, controller: Pos, out: &mut Vec<(ItemView, f32)>) -> Option<LineShape> {
         out.clear();
         let k = &self.lines[self.by_controller.get(&controller)?];
+        if let Some(d) = &k.deferred {
+            d.read(self.ticks - k.installed, |item, prev| {
+                out.push((item, prev))
+            });
+            return Some(k.shape);
+        }
         let mut items = Vec::new();
         self.store.items(k.local, &mut items);
         out.extend(items.into_iter().map(|mut i| {
@@ -439,6 +564,9 @@ impl<S: Store> Replica<S> {
         let Some(k) = self.by_controller.get(&controller).map(|l| &self.lines[l]) else {
             return false;
         };
+        if k.deferred.is_some() {
+            return true;
+        }
         let mut items = Vec::new();
         self.store.items(k.local, &mut items);
         !items.is_empty()
@@ -745,6 +873,171 @@ mod tests {
                 copy.reset();
                 assert!(!copy.clock_response(&playback::response(1, 800)));
             }
+        }
+    }
+
+    fn moving(speed: f32, a: f32, b: f32) -> Frame {
+        let mut first = item(9, a);
+        first.side = -0.45;
+        Frame::Line(Snapshot {
+            line: line(0),
+            seq: 5,
+            shape: shape(0),
+            speed,
+            items: vec![item(4, b), first],
+        })
+    }
+
+    fn pair(frame: Frame) -> [Replica<crate::Lines>; 2] {
+        let mut clients = std::array::from_fn(|_| Replica::new(crate::Lines::new()));
+        clients[1].defer_motion();
+        for r in &mut clients {
+            r.monitor_motion();
+            r.sync_motion();
+            assert!(r.apply(&encode(0, &[frame.clone()])));
+        }
+        clients
+    }
+
+    fn compare_views([a, b]: &[Replica<crate::Lines>; 2]) {
+        let c = shape(0).controller;
+        assert_eq!(a.carrying(c), b.carrying(c));
+        let (mut left, mut right) = (vec![], vec![]);
+        assert_eq!(a.view(c, &mut left), b.view(c, &mut right));
+        assert_eq!(left, right);
+        assert_eq!(a.display_view(c, &mut left), b.display_view(c, &mut right));
+        assert_eq!(left, right);
+    }
+
+    #[test]
+    fn lazy_views_match_through_stop_and_horizon_in_both_directions() {
+        for speed in [0.03125, -0.03125, 0.0625, -0.0625] {
+            let mut clients = pair(moving(speed, 3.75, 6.25));
+            let k = &clients[1].lines[&line(0)];
+            assert_eq!(clients[1].store().items(k.local).count(), 0);
+            compare_views(&clients);
+            for t in 1..=132 {
+                for r in &mut clients {
+                    r.tick_display();
+                    if let Some(p) = r.clock_request() {
+                        let reply = super::super::playback::response(u64::from_le_bytes(p), t + 1);
+                        assert!(r.clock_response(&reply));
+                    }
+                }
+                if t > 31 {
+                    compare_views(&clients);
+                }
+            }
+            let stats = clients[1].motion_stats().unwrap();
+            assert_eq!(stats.materialized, 1);
+            assert_eq!(
+                stats.skipped_stack_ticks,
+                if speed.abs() == 0.03125 { 200 } else { 112 }
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_events_resume_at_local_tick_once_even_after_a_gap() {
+        for (first, change) in [
+            (5, Event::Speed { speed: -0.125 }),
+            (
+                5,
+                Event::Locked {
+                    uid: Uid(9),
+                    pos: 3.5,
+                },
+            ),
+            (
+                5,
+                Event::Count {
+                    uid: Uid(9),
+                    count: 17,
+                },
+            ),
+            (5, Event::Removed { uid: Uid(4) }),
+            (5, inserted(22, 6.)),
+            (6, Event::Removed { uid: Uid(4) }),
+        ] {
+            let mut clients = pair(moving(0.03125, 2., 4.));
+            let packet = encode(40, &[ev(0, first, vec![change])]);
+            for r in &mut clients {
+                for _ in 0..17 {
+                    r.tick_display();
+                }
+                assert!(r.apply(&encode(
+                    35,
+                    &[ev(0, 4, vec![Event::Removed { uid: Uid(9) }])]
+                )));
+                assert_eq!(r.motion_stats().unwrap().materialized, 0);
+                assert!(r.apply(&packet));
+                assert!(r.apply(&packet));
+                assert_eq!(r.wants().len(), usize::from(first == 6));
+            }
+            assert_eq!(clients[1].motion_stats().unwrap().materialized, 1);
+            compare_views(&clients);
+            for _ in 0..12 {
+                for r in &mut clients {
+                    r.tick_display();
+                }
+                compare_views(&clients);
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_refresh_and_unload_discard_the_old_snapshot_without_replay() {
+        let mut clients = pair(moving(0.03125, 2., 4.));
+        for r in &mut clients {
+            for _ in 0..16 {
+                r.tick_display();
+            }
+            assert!(r.apply(&encode(16, &[moving(0.03125, 2.5, 4.5)])));
+            let stats = r.motion_stats().unwrap();
+            assert_eq!(stats.arrival_samples, 2);
+            assert_eq!(stats.max_arrival_error, 0.);
+            assert_eq!(stats.divergent, 0);
+            r.forget_column([0, 0]);
+            assert!(!r.carrying(shape(0).controller));
+            assert_eq!(r.motion_stats().unwrap().materialized, 0);
+            assert!(r.apply(&encode(17, &[moving(-0.03125, 3., 5.)])));
+            r.tick(&mut HoldAtEnd); // custom world path always restores the store
+        }
+        assert_eq!(clients[1].motion_stats().unwrap().materialized, 1);
+        compare_views(&clients);
+    }
+
+    #[test]
+    fn lazy_without_clock_never_projects_beyond_insertion_stop() {
+        let mut copy = Replica::new(Box::new(crate::Lines::new()) as Box<dyn Store>);
+        copy.defer_motion();
+        assert!(copy.apply(&encode(40, &[moving(0.125, 2., 9.5)])));
+        let anchor = copy.lines[&line(0)].anchor.as_ref().unwrap();
+        assert!(anchor.positions(42).is_some());
+        assert!(anchor.positions(43).is_none());
+        for t in 1..=3 {
+            copy.tick_display();
+            assert!(copy.clock_request().is_none());
+            assert_eq!(copy.lines[&line(0)].deferred.is_some(), t <= 2);
+        }
+        let mut out = vec![];
+        copy.display_view(shape(0).controller, &mut out).unwrap();
+        assert_eq!((out[1].0.pos, out[1].1), (9.75, 9.75));
+    }
+
+    #[test]
+    fn lazy_declines_queue_and_immediate_contact() {
+        for frame in [
+            moving(0.125, 1., 2.),
+            moving(0.125, 2., 9.6875),
+            moving(-0.125, 0.125, 4.),
+        ] {
+            let mut clients = pair(frame);
+            assert_eq!(clients[1].motion_stats().unwrap().deferred, 0);
+            for r in &mut clients {
+                r.tick_display();
+            }
+            compare_views(&clients);
         }
     }
 
