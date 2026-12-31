@@ -7,3 +7,7 @@ description = "Create's rules as plain Rust, no game types"
 
 [dependencies]
 flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs"] }
+
+[dev-dependencies]
+# Offline production graph examples only.
+factory = { path = "../factory", features = ["math"] }

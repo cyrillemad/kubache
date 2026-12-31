@@ -21,7 +21,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use factory::net::{Dictionary, Frame, Part, Publisher, View, proto};
+use factory::net::{Dictionary, Frame, Part, Publisher, View, playback, proto};
 use factory::{ItemId, LineId, Pos};
 
 use crate::glue::server::ServerLevel;
@@ -38,6 +38,7 @@ struct Owed {
     reset: bool,
     controllers: Vec<Pos>,
     lines: Vec<LineId>,
+    clock: Option<u64>,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ fn owe(dim: usize, player: PlayerRef, f: impl FnOnce(&mut Owed)) {
                 reset: false,
                 controllers: Vec::new(),
                 lines: Vec::new(),
+                clock: None,
             });
         f(owed);
     });
@@ -163,6 +165,19 @@ pub fn publish(lv: &mut ServerLevel<'_>, records: &[factory::Record], view: &dyn
         if let Some((_, owed)) = &extra {
             refs.extend(owed.iter());
         }
+        if let Some(nonce) = extra.as_ref().and_then(|(o, _)| o.clock)
+            && !reset
+        {
+            crate::glue::net::send_to_player(
+                &mut *lv.host,
+                player,
+                playback::CHANNEL,
+                &playback::response(nonce, tick),
+            );
+        }
+        if refs.is_empty() && !reset {
+            continue;
+        }
         let messages = NET.with_borrow_mut(|n| n.dict.messages(uuid, tick, reset, &refs, view));
         for m in messages {
             crate::glue::net::send_to_player(&mut *lv.host, player, proto::CHANNEL, &m);
@@ -242,6 +257,7 @@ pub fn player_entered(host: &mut dyn ServerHost, player: PlayerRef) {
     });
     owe(dim, player, |o| {
         o.reset = true;
+        o.clock = None;
         o.controllers.extend(controllers);
     });
 }
@@ -268,6 +284,16 @@ pub fn client_message(
     channel: &str,
     data: &[u8],
 ) -> bool {
+    if channel == playback::CHANNEL {
+        if let Some(nonce) = playback::request(data)
+            && let Some(level) = player.level(&*host)
+            && let Some(dim) = level.dimension().id(&*host).and_then(level_index)
+        {
+            // Coalesce clock observations in the existing level outbox.
+            owe(dim, player, |o| o.clock = Some(nonce));
+        }
+        return true;
+    }
     if channel != proto::CHANNEL {
         return false;
     }
@@ -344,6 +370,33 @@ mod tests {
     }
 
     #[test]
+    fn clock_replies_coalesce_and_expire_on_disconnect() {
+        world_closed();
+        let mut host = FakeHost::new();
+        host.join(7, 7);
+        let player = host.player(7).unwrap();
+        assert!(client_message(
+            &mut host,
+            player,
+            playback::CHANNEL,
+            &[1, 2]
+        ));
+        assert!(NET.with_borrow(|n| n.owed.is_empty()));
+        for nonce in 1..=8 {
+            owe(0, player, |o| o.clock = Some(nonce));
+        }
+        NET.with_borrow(|n| {
+            let by = &n.owed[&0];
+            assert_eq!(by.len(), 1);
+            assert_eq!(by[&7].clock, Some(8));
+            assert!(by[&7].lines.is_empty());
+        });
+        player_connection_changed(7);
+        assert!(NET.with_borrow(|n| n.owed.values().all(|by| by.is_empty())));
+        world_closed();
+    }
+
+    #[test]
     fn only_its_channel_is_taken() {
         world_closed();
         let mut host = FakeHost::new();
@@ -383,6 +436,7 @@ mod tests {
             reset: true,
             controllers: vec![[3, 64, 3], [100, 64, 100]],
             lines: vec![a, missing],
+            clock: None,
         };
         let mut p = Publisher::new();
         let parts = owed_parts(&mut p, &o, &lines);

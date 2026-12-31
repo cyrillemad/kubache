@@ -1,0 +1,19 @@
+setblock 691 65 -2318 create:shaft[axis=z]
+setblock 691 65 -2319 create:shaft[axis=z]
+tick sprint 200
+data get block 691 65 -2320 Theory
+data get block 689 64 -2310 Theory
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 686 66 -2307 Psi
+tick sprint 1100
+data get block 707 151 -2294 Items
+data get block 707 150 -2294 Items
+data get block 724 150 -2295 Items
+data get block 724 151 -2295 Items
+data get block 724 151 -2296 Items
+data get block 691 65 -2320 Theory
+data get block 689 64 -2310 Theory
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 686 66 -2307 Psi

@@ -16,12 +16,16 @@ fn projected_exchange_spans_debited_and_credited_columns() {
     assert_eq!(x.columns().collect::<Vec<_>>(), [[0, -1], [0, 0], [0, 1]]);
 }
 
-fn sample() -> Ticket {
+pub(super) fn sample() -> Ticket {
     let c = [0, 8, 0];
     let mut item = belt::Item::new("iron", 1, 0, false);
     item.position = 0.2;
     item.inserted_from = Some(Dir::South);
     Ticket {
+        group_size: 1,
+        input_turn: None,
+        output_turn: None,
+        power: None,
         at: 1,
         shape: LineShape {
             controller: c,
@@ -111,6 +115,99 @@ fn compose_across_impact_landing_and_release() {
 }
 
 #[test]
+fn simultaneous_drains_share_only_the_projection() {
+    let lane = |x| {
+        let mut t = sample();
+        t.power = Some(vec![1; drive::POWER_FIELDS]);
+        t.shape.controller = [x, 8, 2];
+        t.inlet_pos = [x, 9, 2];
+        t.press_pos = [x, 10, 4];
+        t.route.source = [x, 9, 1];
+        t.route.target = [x, 9, 7];
+        t.supply = 6;
+        t
+    };
+    let a = lane(1);
+    let mut b = lane(3);
+    b.belt.items[0].side_offset = 0.1;
+    b.belt.items[0].angle = 90;
+    b.press.operator.removed = true;
+    let mut different = lane(5);
+    different.cooldown -= 1;
+    let mut blocked = lane(7);
+    blocked.space = 1;
+    let mut owners = parking::Owners::default();
+    owners.unload([0, 0], vec![a, b, different, blocked]);
+    assert_eq!(owners.settle_due(1000), 1);
+    assert_eq!(owners.settle_due(1001), 0);
+    owners.loaded([0, 0]);
+    let ready = owners.take();
+    assert_eq!(ready.len(), 4);
+    for (t, frozen, result) in ready {
+        assert!(frozen);
+        let direct = t.project(1000).unwrap();
+        let cached = result.unwrap();
+        assert_eq!(
+            (
+                cached.taken,
+                cached.given,
+                cached.press,
+                cached.cooldown,
+                cached.settled_at
+            ),
+            (
+                direct.taken,
+                direct.given,
+                direct.press,
+                direct.cooldown,
+                direct.settled_at
+            )
+        );
+        assert!(cached.belt.saved_eq(&direct.belt));
+    }
+    assert!(owners.take().is_empty());
+}
+
+#[test]
+fn unloaded_line_wakes_once_and_keeps_the_original_owner_until_return() {
+    for space in [5, 1728] {
+        let mut t = sample();
+        t.route.source = [0, 9, 1];
+        t.power = Some(vec![1; 10]);
+        t.space = space;
+        let mut owners = parking::Owners::default();
+        let alarm = t.terminal_alarm().unwrap();
+        for early in [true, false] {
+            owners.unload([0, 0], vec![t.clone()]);
+            owners.settle_due(alarm - 1);
+            if !early {
+                owners.settle_due(alarm);
+            }
+            owners.loaded([0, 0]);
+            let (original, frozen, cache) = owners.take().pop().unwrap();
+            assert!(frozen);
+            assert_eq!(original.supply, t.supply);
+            assert_eq!(original.at, t.at);
+            owners.settle_due(u64::MAX);
+            assert!(owners.take().is_empty());
+            if early {
+                assert!(cache.is_none());
+                continue;
+            }
+            let r = cache.unwrap();
+            let stop = r.settled_at.unwrap();
+            assert!(stop >= alarm);
+            let direct = original.project(stop + 1000).unwrap();
+            assert_eq!(
+                (r.taken, r.given, r.press, r.cooldown),
+                (direct.taken, direct.given, direct.press, direct.cooldown)
+            );
+            assert!(r.belt.saved_eq(&direct.belt));
+        }
+    }
+}
+
+#[test]
 fn load_consumes_once_and_reset_drops_parked_work() {
     reset();
     let park = || {
@@ -180,6 +277,196 @@ fn host_abort_restores_live_belt_press_and_funnel_then_one_commit() {
         .unwrap();
     });
     bridge::forget_all();
+}
+
+#[test]
+fn shared_source_spends_once_in_registered_order() {
+    use crate::glue::factory::persist;
+    let mut a = sample();
+    a.shape.controller = [8, 8, 7];
+    a.inlet_pos = [8, 9, 7];
+    a.press_pos = [8, 10, 9];
+    a.route.source = [8, 9, 6];
+    a.route.target = [8, 9, 12];
+    a.power = Some(vec![1; drive::POWER_FIELDS]);
+    a.supply = 18;
+    let mut b = a.clone();
+    b.shape.controller = [8, 8, 5];
+    b.inlet_pos = [8, 9, 5];
+    b.press_pos = [8, 10, 3];
+    b.moving = Dir::North;
+    b.shape.facing = Facing::North;
+    b.belt.items[0].inserted_from = Some(b.moving);
+    b.route.target = [8, 9, 0];
+    b.supply = 17;
+    let uses = HashMap::from([
+        (a.route.source, 2),
+        (a.route.target, 1),
+        (b.route.target, 1),
+    ]);
+    let select = |at, stock| {
+        shared::select(
+            vec![b.clone(), a.clone()],
+            &uses,
+            &HashMap::from([
+                (
+                    a.shape.controller,
+                    shared::Reading {
+                        at: 1,
+                        stock: 24,
+                        fed: 6,
+                        order: Some(7),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    b.shape.controller,
+                    shared::Reading {
+                        at,
+                        stock,
+                        fed: 6,
+                        order: Some(9),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        )
+    };
+    assert!(select(2, 23).is_empty());
+    assert!(select(1, 24).is_empty());
+    let mut group = select(1, 23);
+    assert_eq!(group.len(), 2);
+    assert!(
+        group
+            .iter()
+            .all(|t| t.input_turn.is_some() && t.supply == 12)
+    );
+    let decoded = group
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect();
+    let mut owners = parking::Owners::default();
+    assert!(!owners.restore([0, 0], vec![group[0].clone()]));
+    let mut owners = parking::Owners::default();
+    assert!(owners.restore([0, 0], decoded));
+    let project = |g: &[Ticket], tick| shared::distribute(&[&g[0], &g[1]], tick);
+    let results = project(&group, 5000).unwrap();
+    assert!(
+        results
+            .iter()
+            .all(|r| r.taken == 6 && r.given == 7 && r.belt.is_empty())
+    );
+    for t in &mut group {
+        t.supply = 11;
+    }
+    assert!(project(&group, 20).is_some());
+    let odd = project(&group, 5000).unwrap();
+    assert_eq!((odd[0].taken, odd[1].taken), (5, 6));
+    group.reverse();
+    let odd = project(&group, 5000).unwrap();
+    assert_eq!((odd[0].taken, odd[1].taken), (6, 5));
+    group[1].input_turn = group[0].input_turn;
+    assert!(!shared::valid(&[&group[0], &group[1]]));
+}
+
+#[test]
+fn shared_output_claims_and_restores_only_complete_groups() {
+    use crate::glue::factory::persist;
+    let mut a = sample();
+    a.shape.controller = [8, 8, 3];
+    a.inlet_pos = [8, 9, 3];
+    a.press_pos = [8, 10, 5];
+    a.route.source = [8, 9, 2];
+    a.route.target = [8, 9, 8];
+    a.power = Some(vec![1; drive::POWER_FIELDS]);
+    a.supply = 6;
+    let mut b = a.clone();
+    b.shape.controller = [3, 8, 8];
+    b.inlet_pos = [3, 9, 8];
+    b.press_pos = [5, 10, 8];
+    b.moving = Dir::East;
+    b.shape.facing = Facing::East;
+    b.belt.items[0].inserted_from = Some(b.moving);
+    b.route.source = [2, 9, 8];
+    let uses = HashMap::from([
+        (a.route.source, 1),
+        (b.route.source, 1),
+        (a.route.target, 2),
+    ]);
+    let select = |space, at| {
+        shared::select(
+            vec![a.clone(), b.clone()],
+            &uses,
+            &HashMap::from([
+                (
+                    a.shape.controller,
+                    shared::Reading {
+                        at: 1,
+                        line_index: Some(9),
+                        space,
+                        given: 3,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    b.shape.controller,
+                    shared::Reading {
+                        at,
+                        line_index: Some(3),
+                        space,
+                        given: 3,
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        )
+    };
+    let scarce = select(19, 1);
+    assert_eq!(scarce.len(), 2);
+    assert_eq!(scarce[0].shape.controller, b.shape.controller);
+    let scarce = scarce
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let ordered = [&scarce[1], &scarce[0]];
+    assert!(shared::valid(&ordered));
+    let mut stale = scarce[1].clone();
+    stale.output_turn = scarce[0].output_turn;
+    assert!(!shared::valid(&[&stale, &scarce[0]]));
+    let r = shared::outlets(&ordered, 5000).unwrap();
+    assert_eq!((r[0].given, r[1].given), (6, 7));
+    assert_eq!(r[0].belt.to_save().items.len(), 1);
+    let early = shared::outlets(&ordered, 43).unwrap();
+    assert_eq!((early[0].given, early[1].given), (1, 1));
+    let full = select(6, 1);
+    let r = shared::outlets(&[&full[0], &full[1]], 5000).unwrap();
+    assert!(r.iter().all(|r| r.given == 0));
+    assert!(select(20, 2).is_empty()); // inconsistent observation
+    let group = select(20, 1);
+    assert_eq!(group.len(), 2);
+    assert!(group.iter().all(|t| t.space == 14 && t.group_size == 2));
+    let mut owners = parking::Owners::default();
+    assert!(!owners.restore([0, 0], vec![group[0].clone()]));
+    let mut owners = parking::Owners::default();
+    let decoded = group
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect();
+    assert!(owners.restore([0, 0], decoded));
+    assert!(!owners.insert(a.clone(), None));
+    owners.loaded([0, 0]);
+    assert_eq!(owners.take().len(), 2);
+    assert!(owners.take().is_empty());
+    assert!(owners.insert(a, None));
 }
 
 #[test]
@@ -256,6 +543,54 @@ fn chest_refusal_and_stale_belt_abort_all_writes() {
                 let src = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
                 t.commit(&mut lv, &src, 5000, &r)
             };
+            // The second line goes stale after the first installed its
+            // projected belt. Both input withdrawals, the common output
+            // and the first line's machine clocks must roll back together.
+            let mut first = t.clone();
+            first.group_size = 2;
+            let mut second = first.clone();
+            second.shape.controller = [5, 8, 0];
+            second.inlet_pos = [5, 9, 0];
+            second.press_pos = [5, 10, 2];
+            second.route.source = [6, 9, 0];
+            let other = second.route.source;
+            let stack = items::stack_of(&h, &t.input, 64).unwrap();
+            let one = items::stack_of(&h, &t.input, 1).unwrap();
+            let inv = h
+                .level
+                .block_entity(other)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap();
+            inv.slots[0] = Some(stack);
+            inv.slots[1] = Some(one);
+            {
+                let mut lv = ServerLevel {
+                    level: h.level.level(),
+                    host: &mut h,
+                    dim: 0,
+                    dimension: "minecraft:overworld",
+                };
+                let a = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
+                let b = items::items_at(&mut lv, other, Some(items::face(t.moving))).unwrap();
+                assert!(
+                    commit::commit_all(&mut lv, 5000, &[(&first, &a, &r), (&second, &b, &r)])
+                        .is_none()
+                );
+            }
+            assert_eq!(counts(&h), (65, 63));
+            assert_eq!(
+                h.level
+                    .block_entity_at(other)
+                    .unwrap()
+                    .items
+                    .as_ref()
+                    .unwrap()
+                    .count(&t.input),
+                65
+            );
+            assert!(with_world(|w| t.matches(w, 0)).unwrap());
             // Enough room to insert a few sheets, but not the entire batch.
             h.level.block_entity(target).items.as_mut().unwrap().limit = 1;
             assert!(attempt(&mut h).is_none());
@@ -311,6 +646,52 @@ pub(in crate::glue::factory::shadow::chests) fn reference(
 }
 
 #[test]
+fn power_evidence_survives_the_codec_but_excludes_a_remote_drive() {
+    use crate::glue::factory::persist;
+    let world = bridge::parity::long_belt_world(5, 96);
+    let motor = [-1, 8, 0];
+    let belt = [0, 8, 0];
+    assert!(drive::local_power(&world, 0, [belt, motor]).is_none());
+    let motor = [1, 8, 0];
+    let fresh = || {
+        let mut w = bridge::parity::table("south", true);
+        w.apply_block_change(0, motor, 0, 10, false);
+        bridge::parity::set_motor(&mut w, motor, 96);
+        w
+    };
+    let mut world = fresh();
+    bridge::parity::transport_walk(&mut world);
+    world.tick(0, &mut Vec::new());
+    let power = drive::local_power(&world, 0, [motor, motor]).unwrap();
+    assert_eq!(power.len(), drive::POWER_FIELDS);
+    let saved = world.dims[0].kinetics.saved_state(motor).unwrap();
+    let mut restored = fresh();
+    assert!(restored.restore_kinetic_state(0, motor, saved));
+    assert!(drive::matches_power(&restored, 0, [motor, motor], &power));
+    let mut partial = saved;
+    partial.network.as_mut().unwrap().size += 1;
+    assert!(restored.restore_kinetic_state(0, motor, partial));
+    assert!(!drive::matches_power(&restored, 0, [motor, motor], &power));
+    let mut t = sample();
+    t.shape.controller = [2, 8, 2];
+    let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+    let legacy = t.metadata(&line).unwrap();
+    t.power = Some(power.clone());
+    let tag = t.metadata(&line).unwrap();
+    let (lines, tags) = persist::tests::round_trip_clock(line, tag);
+    assert_eq!(
+        Ticket::decode(&tags[0], [0, 0], &lines).unwrap().power,
+        Some(power)
+    );
+    assert!(
+        Ticket::decode(&legacy, [0, 0], &lines)
+            .unwrap()
+            .power
+            .is_none()
+    );
+}
+
+#[test]
 fn repeated_restart_from_the_column_preserves_partial_strokes() {
     use crate::glue::factory::persist;
     let mut t = sample();
@@ -350,6 +731,67 @@ fn repeated_restart_from_the_column_preserves_partial_strokes() {
     }
     assert!(actual.saved_eq(&expected));
     reset();
+}
+
+#[test]
+fn restored_group_requires_every_clock_and_cannot_replay_after_return() {
+    use crate::{glue::factory::persist, platform::Tag};
+    reset();
+    let mut lines = vec![];
+    let mut tags = vec![];
+    for x in [2, 6] {
+        let mut t = sample();
+        t.shape.controller = [x, 8, 2];
+        let saved = persist::to_saved(t.shape.controller, &t.belt.to_save());
+        tags.push(t.metadata(&saved).unwrap());
+        lines.push(saved);
+    }
+    let bytes = persist::tests::write_clocks(lines, tags).unwrap();
+    let (lines, tags) = persist::tests::read_clocks(&bytes).unwrap();
+    let read = |clocks: &[Tag]| {
+        checkpoint::read(3, [0, 0], &lines, clocks);
+        loaded(3, [0, 0]);
+        STATE.with_borrow_mut(|s| s.owners.entry(3).or_default().take().len())
+    };
+    assert_eq!(read(&[tags[0].clone(), Tag::Int(0)]), 0);
+    assert_eq!(read(&tags), 2);
+    assert_eq!(read(&tags), 0);
+    STATE.with_borrow_mut(|s| s.owners.get_mut(&3).unwrap().unload([0, 0], vec![]));
+    assert_eq!(read(&tags), 2);
+    assert_eq!(lines.iter().map(|l| l.items.len()).sum::<usize>(), 2);
+    reset();
+}
+
+#[test]
+fn cached_unload_also_consumes_the_disk_admission() {
+    let mut t = sample();
+    t.shape.controller = [0, 8, 2];
+    t.route.source = [0, 9, 1];
+    let k = [0, 0];
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(t.clone(), Some(k)));
+    assert!(!owners.restore(k, vec![t.clone()]));
+    owners.loaded(k);
+    assert_eq!(owners.take().len(), 1);
+    assert!(!owners.restore(k, vec![t]));
+}
+
+#[test]
+fn restore_rejects_overlapping_middle_segments_without_partial_claims() {
+    let a = sample();
+    let mut b = a.clone();
+    b.shape.controller = [-2, 8, 2];
+    b.moving = Dir::East;
+    b.inlet_pos = [-2, 9, 2];
+    b.route.source = [-3, 9, 2];
+    b.route.target = [3, 9, 2];
+    b.press_pos = [1, 10, 2];
+    let mut owners = parking::Owners::default();
+    assert!(owners.insert(a.clone(), Some([0, 0])));
+    assert!(!owners.insert(b.clone(), Some([0, 0])));
+    owners.loaded([0, 0]);
+    assert_eq!(owners.take().len(), 1);
+    assert!(owners.insert(b, None));
 }
 
 #[test]
@@ -496,7 +938,7 @@ fn only_a_continuously_absent_controller_can_publish() {
         owners.loaded(other(last));
         assert!(owners.take().is_empty());
         owners.loaded(last);
-        let (ticket, frozen) = owners.take().pop().unwrap();
+        let (ticket, frozen, _) = owners.take().pop().unwrap();
         assert_eq!(frozen, allowed);
         let partial = ticket.project(19).unwrap();
         assert!(ticket.local_writes(partial.taken, partial.given));

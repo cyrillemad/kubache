@@ -41,6 +41,8 @@ fn set_dock_icon() {
 }
 
 fn main() {
+    #[cfg(feature = "factory-recovery")]
+    kubache_factory_recovery::install();
     std::hint::black_box(&GAME_IDENTITY);
     // Sunrise keeps the first icon registered before window creation.
     #[cfg(feature = "client-icon")]

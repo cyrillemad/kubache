@@ -23,6 +23,16 @@ pub struct Image {
 /// Replacement must be atomic, conditional on the old revision and bytes,
 /// and durable before returning. An error may mean an uncertain outcome.
 pub trait Storage {
+    /// Check application-specific invariants across the entire batch before
+    /// any participant is written, including on restart.
+    fn validate(&mut self, _changes: &BTreeMap<Column, (Image, Image)>) -> io::Result<()> {
+        Ok(())
+    }
+    /// An unchanged participant still guards the group (e.g. a belt segment).
+    /// It must always match the original image, even after commit.
+    fn read_only(&self, _c: Column) -> bool {
+        false
+    }
     fn read_durable(&mut self, c: Column) -> io::Result<Image>;
     fn replace(&mut self, c: Column, old: &Image, new: &Image) -> io::Result<()>;
 }
@@ -124,13 +134,16 @@ impl Exchange {
     }
 
     /// Validate every participant before the first write, including after a crash.
-    fn pending(&self, store: &mut impl Storage) -> io::Result<Vec<Column>> {
+    fn pending(&self, store: &mut impl Storage, preparing: bool) -> io::Result<Vec<Column>> {
+        store.validate(&self.changes)?;
         let mut missing = Vec::new();
         for (&c, (old, new)) in &self.changes {
             let actual = store.read_durable(c)?;
             if &actual == old {
-                missing.push(c);
-            } else if &actual != new {
+                if preparing || !store.read_only(c) {
+                    missing.push(c);
+                }
+            } else if &actual != new || store.read_only(c) {
                 return Err(conflict());
             }
         }
@@ -141,7 +154,7 @@ impl Exchange {
     /// an interrupted write, blocks another exchange until reconciled.
     pub fn prepare(&self, dir: &Path, store: &mut impl Storage) -> io::Result<()> {
         let bytes = self.encode()?;
-        if self.pending(store)?.len() != self.changes.len() {
+        if self.pending(store, true)?.len() != self.changes.len() {
             return Err(conflict());
         }
         let mut f = OpenOptions::new()
@@ -166,12 +179,12 @@ pub fn recover(dir: &Path, scope: &str, store: &mut impl Storage) -> io::Result<
     let mut bytes = Vec::new();
     file.take(MAX as u64 + 1).read_to_end(&mut bytes)?;
     let tx = Exchange::decode(&bytes, scope)?;
-    let missing = tx.pending(store)?;
+    let missing = tx.pending(store, false)?;
     for &c in &missing {
         let (old, new) = &tx.changes[&c];
         store.replace(c, old, new)?;
     }
-    if !tx.pending(store)?.is_empty() {
+    if !tx.pending(store, false)?.is_empty() {
         return Err(conflict());
     }
     std::fs::remove_file(path)?;

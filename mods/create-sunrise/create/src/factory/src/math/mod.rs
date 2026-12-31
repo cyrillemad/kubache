@@ -11,6 +11,9 @@ pub mod component;
 mod cycles;
 mod detached;
 pub mod exchange;
+pub mod partition;
+pub mod runtime;
+pub mod transport;
 pub use detached::Detached;
 mod press;
 pub use press::{isolated_press, isolated_press_at, press_path};
@@ -38,7 +41,7 @@ pub struct Operation {
 pub struct Graph {
     buffers: Vec<Buffer>,
     ops: Vec<Operation>,
-    internal: Vec<usize>,
+    groups: Vec<partition::Group>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,8 +65,6 @@ impl Graph {
             return Err(Error::InvalidGraph);
         }
         let valid = |(i, n): (usize, u64)| n > 0 && buffers.get(i).is_some_and(|b| n <= b.capacity);
-        let mut read = BTreeSet::new();
-        let mut written = BTreeSet::new();
         for op in &ops {
             let mut distinct = BTreeSet::new();
             if op.ticks == 0
@@ -76,14 +77,12 @@ impl Graph {
             {
                 return Err(Error::InvalidGraph);
             }
-            read.extend(distinct);
-            written.insert(op.output.0);
         }
-        let internal = read.intersection(&written).copied().collect();
+        let groups = partition::compile(&ops, buffers.len());
         Ok(Self {
             buffers,
             ops,
-            internal,
+            groups,
         })
     }
 
@@ -130,11 +129,19 @@ pub struct Plant {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Stats {
+    /// Number of individual group intervals executed, saturating on overflow.
     pub intervals: u64,
+    /// Sum of local ticks skipped across groups, saturating on overflow.
+    /// Use Plant::now for elapsed world time.
     pub skipped_ticks: u64,
 }
 
 impl Plant {
+    /// Operations whose material state can be advanced together between
+    /// external events. The caller still owns any shared power boundary.
+    pub fn operation_groups(&self) -> impl ExactSizeIterator<Item = &[usize]> {
+        self.graph.groups.iter().map(|g| g.ops.as_slice())
+    }
     pub fn now(&self) -> u64 {
         self.now
     }
@@ -202,9 +209,9 @@ impl Plant {
 
     /// Start in graph order, then run until the first completion or the horizon.
     /// No new input becomes visible between these two boundaries.
-    fn interval(&mut self, until: u64) {
-        let mut dt = until - self.now;
-        for i in 0..self.jobs.len() {
+    fn interval(&mut self, group: usize, mut dt: u64) -> u64 {
+        let members = &self.graph.groups[group].ops;
+        for &i in members {
             let op = &self.graph.ops[i];
             if !self.jobs[i].powered {
                 continue;
@@ -224,16 +231,16 @@ impl Plant {
         // A later consumer may have freed a buffer after its producer's
         // turn. That producer must get a second chance on the very next tick.
         if dt > 1
-            && self
-                .graph
-                .ops
-                .iter()
-                .zip(&self.jobs)
-                .any(|(op, j)| j.powered && j.remaining == 0 && self.ready(op))
+            && members.iter().any(|&i| {
+                let j = &self.jobs[i];
+                j.powered && j.remaining == 0 && self.ready(&self.graph.ops[i])
+            })
         {
             dt = 1;
         }
-        for (op, job) in self.graph.ops.iter().zip(&mut self.jobs) {
+        for &index in members {
+            let op = &self.graph.ops[index];
+            let job = &mut self.jobs[index];
             if !job.powered || job.remaining == 0 {
                 continue;
             }
@@ -245,7 +252,7 @@ impl Plant {
                 job.finished += 1;
             }
         }
-        self.now += dt;
+        dt
     }
 
     /// Apply external changes after this call, before simulating the following
@@ -259,14 +266,25 @@ impl Plant {
             return Err(Error::TimeReversed);
         }
         let mut stats = Stats::default();
-        let mut history = cycles::History::default();
-        while self.now < until {
-            if accelerate && until - self.now > 1 && history.skip(self, until, &mut stats) {
-                continue;
+        // No group can observe another group's intermediate time. Work in
+        // place and publish the common clock only after all groups arrive.
+        for group in 0..self.graph.groups.len() {
+            let mut now = self.now;
+            let mut history = cycles::History::default();
+            while now < until {
+                if accelerate && until - now > 1 {
+                    let jump = history.skip(self, group, now, until);
+                    if jump > 0 {
+                        now += jump;
+                        stats.skipped_ticks = stats.skipped_ticks.saturating_add(jump);
+                        continue;
+                    }
+                }
+                now += self.interval(group, until - now);
+                stats.intervals = stats.intervals.saturating_add(1);
             }
-            self.interval(until);
-            stats.intervals += 1;
         }
+        self.now = until;
         Ok(stats)
     }
 }

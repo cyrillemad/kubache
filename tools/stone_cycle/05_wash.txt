@@ -1,0 +1,8 @@
+tick sprint 700
+data get block 724 150 -2295 Items
+data get block 724 151 -2295 Items
+data get block 724 151 -2296 Items
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 686 66 -2307 Psi
+data get block 691 65 -2322 TankContent

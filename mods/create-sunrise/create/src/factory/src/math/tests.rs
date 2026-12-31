@@ -1,12 +1,12 @@
 use super::*;
 
-fn bin(key: &str, capacity: u64) -> Buffer {
+pub(super) fn bin(key: &str, capacity: u64) -> Buffer {
     Buffer {
         key: key.into(),
         capacity,
     }
 }
-fn op(inputs: &[(usize, u64)], output: (usize, u64), ticks: u32) -> Operation {
+pub(super) fn op(inputs: &[(usize, u64)], output: (usize, u64), ticks: u32) -> Operation {
     Operation {
         inputs: inputs.to_vec(),
         output,
@@ -42,7 +42,7 @@ fn seeded(cap: u64, n: u64) -> Plant {
 }
 
 // Independent clock. No next_event, ready, interval or period detection.
-fn tick(p: &mut Plant) {
+pub(super) fn tick(p: &mut Plant) {
     for (j, op) in p.jobs.iter_mut().zip(&p.graph.ops) {
         let (out, amount) = op.output;
         if !j.powered || j.remaining != 0 {

@@ -1,5 +1,7 @@
 //! Replay only the transient parts. At consecutive identical delivery
 //! boundaries we can skip entire periods, keeping both endpoints nonempty.
+pub(super) mod group;
+
 use super::Ticket;
 use crate::glue::factory::bridge::{side::OldWorld, store::Store};
 use create_engine::{
@@ -8,6 +10,7 @@ use create_engine::{
     kinetics::Dir,
     press::{self, Press},
 };
+use factory::math::component::Delivery;
 use factory::{Points, Pos};
 
 #[derive(Clone)]
@@ -18,6 +21,7 @@ pub(super) struct ResultLine {
     pub taken: u32,
     pub given: u32,
     pub steps: u64,
+    pub settled_at: Option<u64>,
 }
 
 struct Line<'a> {
@@ -120,7 +124,38 @@ impl Ticket {
         }
     }
 
+    pub(super) fn delivery(&self) -> Delivery {
+        Delivery {
+            next: self.next_exit,
+            period: self.period,
+            units: self.belt.to_save().items.len() as u64 + u64::from(self.supply),
+        }
+    }
+
+    // Last possible delivery before either endpoint limits the run.
+    pub(super) fn terminal_alarm(&self) -> Option<u64> {
+        let d = self.delivery();
+        let units = d.units.min(u64::from(self.space));
+        if units == 0 {
+            return self.at.checked_add(1);
+        }
+        d.next.checked_add((units - 1).checked_mul(d.period)?)
+    }
+
     pub(super) fn project(&self, now: u64) -> Option<ResultLine> {
+        self.project_tracking(now, |_| {})
+    }
+
+    // Called on actual intake, not on delivery. A repeated phase contains
+    // exactly one intake, at the same offset in every skipped period.
+    pub(super) fn project_tracking(
+        &self,
+        now: u64,
+        mut feed: impl FnMut(Delivery),
+    ) -> Option<ResultLine> {
+        if self.period == 0 {
+            return None;
+        }
         let mut left = now.checked_sub(self.at)?;
         if left == 0 {
             return None;
@@ -141,11 +176,16 @@ impl Ticket {
         let mut steps = 0;
         let mut cooldown = self.cooldown;
         let mut taken = 0;
+        let mut last_feed = 0;
         let mut previous: Option<(u64, u32, Press, u32, Inventory)> = None;
         // Even a completely packed belt must either deliver or come to
         // rest within one full traverse and one stroke per occupied slot.
         let len = u64::from(self.shape.length);
         let bound = (len * 481 + self.period + 250) * (len + 1);
+        // Two deliveries one period apart and a further whole period
+        // are necessary. The skipped cycle must leave stock and room.
+        let search = left > self.period.saturating_mul(2) && self.supply >= 3 && self.space >= 4;
+        let mut settled_at = None;
         let mut last_delivery = 0;
         while left > 0 {
             if steps - last_delivery > bound {
@@ -167,6 +207,12 @@ impl Ticket {
                 unit.inserted_from = Some(self.moving);
                 s.add_all(c, vec![unit]);
                 taken += 1;
+                last_feed = now - left + 1;
+                feed(Delivery {
+                    next: last_feed,
+                    period: self.period,
+                    units: 1,
+                });
                 cooldown = EXTRACTION_COOLDOWN;
             }
             line.press.tick(self.rpm);
@@ -184,12 +230,16 @@ impl Ticket {
                 && (taken == self.supply
                     || !s.can_insert_at_from_side(c, self.inlet(), self.moving, self.moving))
             {
+                settled_at = Some(now - left);
                 break;
             }
             if before == line.given {
                 continue;
             }
             last_delivery = steps;
+            if !search {
+                continue;
+            }
             let mut inv = s.export(c)?;
             // UID-dependent lateral easing is cosmetic for this straight
             // line. Keep it in the actual result, not in the cycle key.
@@ -213,6 +263,13 @@ impl Ticket {
                         .min(self.space - line.given)
                         .saturating_sub(1),
                 ));
+                if cycles > 0 {
+                    feed(Delivery {
+                        next: last_feed + self.period,
+                        period: self.period,
+                        units: cycles,
+                    });
+                }
                 taken += cycles as u32;
                 line.given += cycles as u32;
                 left -= cycles * self.period;
@@ -221,12 +278,9 @@ impl Ticket {
         }
         // The independent closed-form forecast starts at the last
         // confirmed handoff. Never publish a divergent delivery count.
-        let units = self.belt.to_save().items.len() as u64;
-        let expected = now
-            .checked_sub(self.next_exit)
-            .map_or(0, |ticks| 1 + ticks / self.period)
-            .min(u64::from(self.space))
-            .min(units + u64::from(self.supply));
+        let delivery = self.delivery();
+        let units = delivery.units - u64::from(self.supply);
+        let expected = delivery.by(now)?.min(u64::from(self.space));
         if expected != u64::from(line.given) {
             return None;
         }
@@ -247,6 +301,7 @@ impl Ticket {
             taken,
             given: line.given,
             steps,
+            settled_at,
         })
     }
 }

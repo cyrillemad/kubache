@@ -1,0 +1,33 @@
+item replace block 725 149 -2285 container.1 with minecraft:air 1
+item replace block 724 150 -2295 container.0 with minecraft:clay_ball 1
+setblock 700 149 -2301 minecraft:barrel
+setblock 700 150 -2301 minecraft:hopper
+setblock 700 151 -2301 minecraft:furnace
+item replace block 700 151 -2301 container.0 with minecraft:clay_ball 1
+item replace block 700 151 -2301 container.1 with minecraft:coal 1
+setblock 702 149 -2301 minecraft:barrel
+setblock 702 150 -2301 minecraft:hopper
+setblock 702 151 -2301 minecraft:furnace
+item replace block 702 151 -2301 container.0 with minecraft:clay_ball 1
+item replace block 702 151 -2301 container.1 with minecraft:coal 1
+setblock 704 149 -2301 minecraft:barrel
+setblock 704 150 -2301 minecraft:hopper
+setblock 704 151 -2301 minecraft:furnace
+item replace block 704 151 -2301 container.0 with minecraft:clay_ball 1
+item replace block 704 151 -2301 container.1 with minecraft:coal 1
+setblock 706 149 -2301 minecraft:barrel
+setblock 706 150 -2301 minecraft:hopper
+setblock 706 151 -2301 minecraft:furnace
+item replace block 706 151 -2301 container.0 with minecraft:clay_ball 1
+item replace block 706 151 -2301 container.1 with minecraft:coal 1
+setblock 708 149 -2301 minecraft:barrel
+setblock 708 150 -2301 minecraft:hopper
+setblock 708 151 -2301 minecraft:furnace
+item replace block 708 151 -2301 container.0 with minecraft:clay_ball 1
+item replace block 708 151 -2301 container.1 with minecraft:coal 1
+tick sprint 230
+data get block 700 149 -2301 Items
+data get block 702 149 -2301 Items
+data get block 704 149 -2301 Items
+data get block 706 149 -2301 Items
+data get block 708 149 -2301 Items

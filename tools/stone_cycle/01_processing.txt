@@ -1,0 +1,115 @@
+setblock 701 149 -2290 minecraft:barrel
+setblock 701 150 -2290 minecraft:hopper
+setblock 701 151 -2290 minecraft:furnace
+item replace block 701 151 -2290 container.0 with minecraft:cobblestone 4
+item replace block 701 151 -2290 container.1 with minecraft:coal 1
+setblock 705 149 -2290 minecraft:barrel
+setblock 705 150 -2290 minecraft:hopper
+setblock 705 151 -2290 minecraft:furnace
+item replace block 705 151 -2290 container.0 with minecraft:cobblestone 4
+item replace block 705 151 -2290 container.1 with minecraft:coal 1
+setblock 709 149 -2290 minecraft:barrel
+setblock 709 150 -2290 minecraft:hopper
+setblock 709 151 -2290 minecraft:furnace
+item replace block 709 151 -2290 container.0 with minecraft:cobblestone 4
+item replace block 709 151 -2290 container.1 with minecraft:coal 1
+setblock 713 149 -2290 minecraft:barrel
+setblock 713 150 -2290 minecraft:hopper
+setblock 713 151 -2290 minecraft:furnace
+item replace block 713 151 -2290 container.0 with minecraft:cobblestone 4
+item replace block 713 151 -2290 container.1 with minecraft:coal 1
+setblock 701 151 -2285 create:millstone
+setblock 700 151 -2285 create:cogwheel[axis=y]
+setblock 700 150 -2285 create:creative_motor[facing=up]
+setblock 701 150 -2285 minecraft:hopper
+setblock 701 149 -2285 minecraft:barrel
+setblock 701 152 -2285 minecraft:hopper
+item replace block 701 152 -2285 container.0 with minecraft:cobblestone 8
+setblock 705 151 -2285 create:millstone
+setblock 704 151 -2285 create:cogwheel[axis=y]
+setblock 704 150 -2285 create:creative_motor[facing=up]
+setblock 705 150 -2285 minecraft:hopper
+setblock 705 149 -2285 minecraft:barrel
+setblock 705 152 -2285 minecraft:hopper
+item replace block 705 152 -2285 container.0 with minecraft:cobblestone 8
+setblock 709 151 -2285 create:millstone
+setblock 708 151 -2285 create:cogwheel[axis=y]
+setblock 708 150 -2285 create:creative_motor[facing=up]
+setblock 709 150 -2285 minecraft:hopper
+setblock 709 149 -2285 minecraft:barrel
+setblock 709 152 -2285 minecraft:hopper
+item replace block 709 152 -2285 container.0 with minecraft:cobblestone 8
+setblock 713 151 -2285 create:millstone
+setblock 712 151 -2285 create:cogwheel[axis=y]
+setblock 712 150 -2285 create:creative_motor[facing=up]
+setblock 713 150 -2285 minecraft:hopper
+setblock 713 149 -2285 minecraft:barrel
+setblock 713 152 -2285 minecraft:hopper
+item replace block 713 152 -2285 container.0 with minecraft:cobblestone 8
+setblock 717 151 -2285 create:millstone
+setblock 716 151 -2285 create:cogwheel[axis=y]
+setblock 716 150 -2285 create:creative_motor[facing=up]
+setblock 717 150 -2285 minecraft:hopper
+setblock 717 149 -2285 minecraft:barrel
+setblock 717 152 -2285 minecraft:hopper
+item replace block 717 152 -2285 container.0 with minecraft:cobblestone 8
+setblock 705 150 -2294 create:blaze_burner[blaze=seething]{BurnerState:{Fuel:3,Remaining:4}}
+setblock 705 151 -2294 create:basin
+setblock 705 153 -2294 create:mechanical_mixer
+setblock 704 153 -2295 create:large_cogwheel[axis=y]
+setblock 704 152 -2295 create:creative_motor[facing=up]
+setblock 705 152 -2294 minecraft:hopper
+item replace block 705 152 -2294 container.0 with minecraft:cobblestone 8
+tick sprint 100
+create_debug station 0 0 0 trains
+data get block 705 150 -2294
+data get block 705 151 -2294
+data get block 701 151 -2285
+data get block 701 149 -2285 Items
+setblock 707 151 -2294 create:basin
+setblock 707 153 -2294 create:mechanical_press[facing=east]
+setblock 708 153 -2294 create:creative_motor[facing=west]
+setblock 706 151 -2294 create:mechanical_pump[facing=east]
+setblock 706 151 -2293 create:cogwheel[axis=x]
+setblock 707 151 -2293 create:creative_motor[facing=west]
+setblock 721 151 -2285 create:millstone
+setblock 720 151 -2285 create:cogwheel[axis=y]
+setblock 720 150 -2285 create:creative_motor[facing=up]
+setblock 721 150 -2285 minecraft:hopper
+setblock 721 149 -2285 minecraft:barrel
+setblock 721 152 -2285 minecraft:hopper
+setblock 724 151 -2285 create:crushing_wheel[axis=z]
+setblock 726 151 -2285 create:crushing_wheel[axis=z]
+setblock 724 151 -2284 create:creative_motor[facing=north]
+setblock 726 151 -2286 create:creative_motor[facing=south]
+setblock 725 150 -2285 minecraft:hopper
+setblock 725 149 -2285 minecraft:barrel
+setblock 725 152 -2285 minecraft:hopper
+setblock 710 151 -2295 minecraft:crafter[orientation=south_up]
+setblock 710 151 -2294 minecraft:barrel
+setblock 714 151 -2295 minecraft:crafter[orientation=south_up]
+setblock 714 151 -2294 minecraft:barrel
+setblock 718 151 -2295 minecraft:crafter[orientation=south_up]
+setblock 718 151 -2294 minecraft:barrel
+tick sprint 70
+create_debug station 0 0 0 trains
+data get block 705 151 -2294
+data get block 707 151 -2294
+data get block 706 151 -2294
+data get block 725 151 -2285
+execute if block 725 151 -2285 create:crushing_wheel_controller[facing=down]
+execute if block 725 151 -2285 create:crushing_wheel_controller[valid=true]
+tick sprint 950
+create_debug station 0 0 0 trains
+tick sprint 950
+create_debug station 0 0 0 trains
+data get block 701 149 -2285 Items
+data get block 705 149 -2285 Items
+data get block 709 149 -2285 Items
+data get block 713 149 -2285 Items
+data get block 717 149 -2285 Items
+data get block 701 149 -2290 Items
+data get block 705 149 -2290 Items
+data get block 709 149 -2290 Items
+data get block 713 149 -2290 Items
+data get block 707 151 -2294 BasinTanks

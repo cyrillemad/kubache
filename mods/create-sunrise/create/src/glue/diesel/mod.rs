@@ -380,6 +380,43 @@ impl crate::glue::subsystem::Subsystem for Diesel {
         distillation::read_recipes(cx);
     }
 
+    fn write_entities(&self, lv: &mut crate::glue::server::ServerLevel<'_>) {
+        use crate::glue::persist;
+        use create_engine::Block;
+        if !persist::incremental() {
+            return;
+        }
+        // Collect after all level ticks. The crank and its moving structure
+        // must describe the same instant, including any mounted storage.
+        let dim = lv.dim;
+        let (burners, rigs) = crate::glue::world::with_world(|w| {
+            let d = &w.dims[dim].diesel;
+            let rigs = d
+                .pumpjacks
+                .iter()
+                .filter_map(|(&pos, p)| p.rig.is_some().then_some(pos));
+            (
+                d.burners.keys().copied().collect::<Vec<_>>(),
+                rigs.collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+        for pos in burners {
+            let mut fields = crate::platform::Compound::new();
+            burner::live_fields(dim, pos, &mut fields);
+            persist::patch(dim, pos, Block::CreatedieselgeneratorsBurner, fields);
+        }
+        for pos in rigs {
+            let Some(mut fields) = crate::glue::contraptions::pumpjack_fields(lv, pos) else {
+                persist::mark_pos_unsaved(dim, pos);
+                continue;
+            };
+            let block = Block::CreatedieselgeneratorsPumpjackBearing;
+            live_fields(dim, pos, block, &mut fields);
+            persist::patch(dim, pos, block, fields);
+        }
+    }
+
     fn level_tick(&self, lv: &mut crate::glue::server::ServerLevel<'_>) {
         pumpjack::tick(lv);
         if FUELS_PENDING.load(std::sync::atomic::Ordering::Relaxed) {

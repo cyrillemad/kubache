@@ -493,15 +493,28 @@ pub(in crate::glue::factory) fn round_trip_clock(
     line: SavedLine,
     tag: Tag,
 ) -> (Vec<SavedLine>, Vec<Tag>) {
-    let data = encode(&ColumnBelts::Timed(vec![line], vec![tag]), &cx())
-        .unwrap()
-        .unwrap();
-    let bytes = Tag::Compound(data).to_network_bytes().unwrap();
-    let (Tag::Compound(data), _) = Tag::from_network_bytes(&bytes, None).unwrap() else {
-        panic!()
+    read_clocks(&write_clocks(vec![line], vec![tag]).unwrap()).unwrap()
+}
+
+#[cfg(feature = "math-shadow")]
+pub(in crate::glue::factory) fn write_clocks(
+    lines: Vec<SavedLine>,
+    tags: Vec<Tag>,
+) -> Option<Vec<u8>> {
+    let data = encode(&ColumnBelts::Timed(lines, tags), &cx()).ok()??;
+    Tag::Compound(data).to_network_bytes().ok()
+}
+
+#[cfg(feature = "math-shadow")]
+pub(in crate::glue::factory) fn read_clocks(bytes: &[u8]) -> Option<(Vec<SavedLine>, Vec<Tag>)> {
+    let (Tag::Compound(data), used) = Tag::from_network_bytes(bytes, None).ok()? else {
+        return None;
     };
-    let ColumnBelts::Timed(lines, tags) = decode(&data, &cx()).unwrap() else {
-        panic!()
+    if used != bytes.len() {
+        return None;
+    }
+    let ColumnBelts::Timed(lines, tags) = decode(&data, &cx()).ok()? else {
+        return None;
     };
-    (lines, tags)
+    Some((lines, tags))
 }

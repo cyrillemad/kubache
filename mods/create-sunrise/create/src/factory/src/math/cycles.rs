@@ -2,7 +2,7 @@
 //! Reservations are implied by nonzero timers. Power is constant for one run.
 //! External sources only decrease, sinks only fill. A failed boundary check
 //! stays false, and all successful claims still fit if a whole period fits.
-use super::{Plant, Stats};
+use super::Plant;
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
@@ -20,12 +20,13 @@ struct Point {
 const MAX_PHASES: usize = 128;
 
 impl History {
-    pub(super) fn skip(&mut self, p: &mut Plant, until: u64, stats: &mut Stats) -> bool {
-        let phase: Vec<_> = p
-            .jobs
+    pub(super) fn skip(&mut self, p: &mut Plant, group: usize, now: u64, until: u64) -> u64 {
+        let g = &p.graph.groups[group];
+        let phase: Vec<_> = g
+            .ops
             .iter()
-            .map(|j| u64::from(j.remaining))
-            .chain(p.graph.internal.iter().map(|&i| p.bins[i].available))
+            .map(|&i| u64::from(p.jobs[i].remaining))
+            .chain(g.internal.iter().map(|&i| p.bins[i].available))
             .collect();
         let Some(old) = self.phases.get(&phase) else {
             if self.phases.len() == MAX_PHASES {
@@ -34,16 +35,18 @@ impl History {
             self.phases.insert(
                 phase,
                 Point {
-                    tick: p.now,
-                    available: p.bins.iter().map(|b| b.available).collect(),
-                    finished: p.jobs.iter().map(|j| j.finished).collect(),
+                    tick: now,
+                    available: g.bins.iter().map(|&i| p.bins[i].available).collect(),
+                    finished: g.ops.iter().map(|&i| p.jobs[i].finished).collect(),
                 },
             );
-            return false;
+            return 0;
         };
-        let period = p.now - old.tick;
-        let mut repeats = (until - p.now) / period;
-        for ((bin, spec), &before) in p.bins.iter().zip(&p.graph.buffers).zip(&old.available) {
+        let period = now - old.tick;
+        let mut repeats = (until - now) / period;
+        for (&i, &before) in g.bins.iter().zip(&old.available) {
+            let bin = &p.bins[i];
+            let spec = &p.graph.buffers[i];
             let n = bin.available;
             if n < before {
                 repeats = repeats.min(n / (before - n));
@@ -53,9 +56,10 @@ impl History {
             }
         }
         if repeats == 0 {
-            return false;
+            return 0;
         }
-        for (bin, &before) in p.bins.iter_mut().zip(&old.available) {
+        for (&i, &before) in g.bins.iter().zip(&old.available) {
+            let bin = &mut p.bins[i];
             let n = bin.available;
             if n < before {
                 bin.available -= (before - n) * repeats;
@@ -63,14 +67,13 @@ impl History {
                 bin.available += (n - before) * repeats;
             }
         }
-        for (job, &before) in p.jobs.iter_mut().zip(&old.finished) {
+        for (&i, &before) in g.ops.iter().zip(&old.finished) {
+            let job = &mut p.jobs[i];
             // At most one completion per tick, so finished <= now.
             job.finished += (job.finished - before) * repeats;
         }
         let jump = repeats * period;
-        p.now += jump;
-        stats.skipped_ticks += jump;
         self.phases.clear();
-        true
+        jump
     }
 }

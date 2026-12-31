@@ -7,6 +7,9 @@
 mod glue;
 mod platform;
 
+#[cfg(feature = "math-shadow")]
+pub use glue::factory::shadow::chests::offline::journal as press_journal;
+
 pub use glue::foreign::{
     BurnerFuel, ForeignDial, Withered, add_dials, burn_burner, burner_fuel, set_withered,
 };

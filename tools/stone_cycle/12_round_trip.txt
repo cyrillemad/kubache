@@ -1,0 +1,97 @@
+tick sprint 450
+create_debug station 0 0 0 trains
+data get block 157 67 -209 FluidTank
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 724 113 -2308 FluidContent
+tick sprint 1900
+create_debug station 0 0 0 trains
+data get block 157 67 -209 FluidTank
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 724 113 -2308 FluidContent
+tick sprint 530
+create_debug station 0 0 0 trains
+data get block 157 67 -209 FluidTank
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 724 113 -2308 FluidContent
+tick sprint 1100
+create_debug station 0 0 0 trains
+data get block 157 67 -209 FluidTank
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 724 113 -2308 FluidContent
+data get block 137 69 -194
+data get block 130 71 -189 DistillationTank
+data get block 130 72 -189 DistillationTank
+data get block 130 73 -189 DistillationTank
+data get block 130 70 -189 FluidContent
+data get block 130 70 -205 FluidTank
+data get block 132 70 -205 FluidTank
+data get block 695 105 -2308 Items
+data get block 702 105 -2308 Items
+data get block 698 113 -2308 Items
+data get block 705 112 -2308 Items
+data get block 726 112 -2308 Items
+data get block 714 105 -2308 Items
+data get block 713 105 -2308 Items
+data get block 713 107 -2308 Items
+data get block 705 114 -2308 Items
+data get block 713 114 -2308 Items
+data get block 713 110 -2309 Items
+data get block 713 110 -2308 Items
+tick sprint 2250
+execute if block 714 111 -2308 minecraft:water
+create_debug station 0 0 0 trains
+data get block 157 67 -209 FluidTank
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 724 113 -2308 FluidContent
+data get block 137 69 -194
+data get block 130 71 -189 DistillationTank
+data get block 130 72 -189 DistillationTank
+data get block 130 73 -189 DistillationTank
+data get block 130 70 -189 FluidContent
+data get block 130 70 -205 FluidTank
+data get block 132 70 -205 FluidTank
+data get block 695 105 -2308 Items
+data get block 702 105 -2308 Items
+data get block 698 113 -2308 Items
+data get block 705 112 -2308 Items
+data get block 726 112 -2308 Items
+data get block 714 105 -2308 Items
+data get block 713 105 -2308 Items
+data get block 713 107 -2308 Items
+data get block 705 114 -2308 Items
+data get block 713 114 -2308 Items
+data get block 713 110 -2309 Items
+data get block 713 110 -2308
+data get block 713 107 -2308 RecipesUsed
+data get block 724 114 -2308
+data get block 726 114 -2308
+data get block 691 65 -2322
+data get block 695 109 -2308 Items
+data get block 701 109 -2308 Items
+data get block 698 117 -2308 Items
+data get block 705 122 -2308 Items
+data get block 713 122 -2308 Items
+data get block 718 124 -2308 Items
+data get block 730 126 -2308 Items
+data get block 723 116 -2308 Items
+data get block 713 112 -2308
+data get block 713 112 -2309
+data get block 713 111 -2309
+data get block 713 108 -2308
+data get block 713 106 -2308
+data get block 695 107 -2308
+data get block 701 107 -2308
+data get block 701 105 -2308
+data get block 713 113 -2308
+data get block 713 109 -2308
+data get block 713 116 -2308
+data get block 705 116 -2308
+data get block 726 113 -2308
+data get block 730 121 -2308
+create_debug ledger
+save-all flush

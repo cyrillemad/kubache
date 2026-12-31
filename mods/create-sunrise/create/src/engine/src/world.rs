@@ -1800,6 +1800,11 @@ pub fn dimension_index(id: &str) -> Option<usize> {
 }
 
 impl CreateWorld {
+    /// Both the full and awake ticker walks use registration sequence.
+    pub fn block_entity_turn(&self, dim: usize, pos: [i32; 3]) -> Option<u64> {
+        self.dims.get(dim)?.block_entities.registration_order(pos)
+    }
+
     pub fn new(table: StateTable) -> CreateWorld {
         CreateWorld {
             table,
@@ -8096,6 +8101,12 @@ pub(crate) mod tests {
             crate::chute::fall(2.9802322e-8, true),
             crate::chute::Fall::Out
         );
+        let _ = w.take_unsaved(0);
+        w.clear_chute_position(0, pos);
+        assert_eq!(w.take_unsaved(0), vec![(0, 0)]);
+        assert!(w.column_chutes(0, 0, 0).is_empty());
+        w.clear_chute_position(0, pos);
+        assert!(w.take_unsaved(0).is_empty());
     }
 
     #[test]

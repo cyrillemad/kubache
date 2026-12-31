@@ -1,0 +1,57 @@
+cdg oil set 137 69 -194 100000
+tick sprint 420
+data get block 130 71 -189 DistillationTank
+setblock 130 70 -189 minecraft:air
+setblock 130 70 -189 createdieselgenerators:burner{ValveState:1.0f,RedstonePower:15,FluidContent:{FluidName:"createdieselgenerators:gasoline",Amount:100}}
+setblock 130 70 -188 minecraft:air
+setblock 130 70 -188 createdieselgenerators:burner{ValveState:1.0f,RedstonePower:15,FluidContent:{FluidName:"createdieselgenerators:gasoline",Amount:100}}
+setblock 131 70 -189 minecraft:air
+setblock 131 70 -189 createdieselgenerators:burner{ValveState:1.0f,RedstonePower:15,FluidContent:{FluidName:"createdieselgenerators:gasoline",Amount:100}}
+setblock 131 70 -188 minecraft:air
+setblock 131 70 -188 createdieselgenerators:burner{ValveState:1.0f,RedstonePower:15,FluidContent:{FluidName:"createdieselgenerators:gasoline",Amount:100}}
+create_debug station 693 64 -2309 shuttle 35 Terminal
+item replace block 695 109 -2308 container.0 with minecraft:cobblestone 16
+item replace block 701 109 -2308 container.0 with minecraft:cobblestone 16
+item replace block 698 117 -2308 container.0 with minecraft:cobblestone 16
+item replace block 705 122 -2308 container.0 with minecraft:cobblestone 8
+item replace block 713 122 -2308 container.0 with minecraft:cobblestone 32
+item replace block 718 124 -2308 container.0 with minecraft:cobblestone 8
+item replace block 730 126 -2308 container.0 with minecraft:cobblestone 16
+item replace block 723 116 -2308 container.0 with minecraft:cobblestone 16
+tick sprint 500
+data get block 137 69 -194
+data get block 130 71 -189 DistillationTank
+data get block 130 72 -189 DistillationTank
+data get block 130 73 -189 DistillationTank
+data get block 130 70 -189 FluidContent
+data get block 130 70 -205 FluidTank
+data get block 132 70 -205 FluidTank
+data get block 157 67 -209 FluidTank
+create_debug station 0 0 0 trains
+data get block 724 114 -2308
+data get block 726 114 -2308
+data get block 726 112 -2308 Items
+data get block 713 110 -2308 DepotState
+execute if block 714 111 -2308 minecraft:water
+tick sprint 2100
+data get block 137 69 -194
+data get block 130 71 -189 DistillationTank
+data get block 130 72 -189 DistillationTank
+data get block 130 73 -189 DistillationTank
+data get block 130 70 -189 FluidContent
+data get block 130 70 -205 FluidTank
+data get block 132 70 -205 FluidTank
+data get block 157 67 -209 FluidTank
+create_debug station 0 0 0 trains
+data get block 695 105 -2308 Items
+data get block 702 105 -2308 Items
+data get block 698 113 -2308 Items
+data get block 705 112 -2308 Items
+data get block 726 112 -2308 Items
+data get block 714 105 -2308 Items
+data get block 713 105 -2308 Items
+data get block 713 107 -2308 Items
+data get block 705 114 -2308 Items
+data get block 713 114 -2308 Items
+data get block 713 110 -2309 Items
+data get block 713 110 -2308 Items

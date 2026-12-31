@@ -15,6 +15,7 @@ use std::{
 mod air_tests;
 pub(crate) mod chests;
 pub(crate) mod flight;
+pub(crate) mod routes;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,7 @@ pub(super) fn invalidate(dim: usize, line: LineId) {
         chests::invalidate(dim, line);
         LEVELS.with_borrow_mut(|levels| {
             if let Some(o) = levels.get_mut(&dim) {
+                o.routes.cancel(line);
                 o.cancel(line);
             }
         });
@@ -84,10 +86,28 @@ fn product(key: &str) -> Option<String> {
     })?
 }
 
+pub(super) fn execute_routes(dim: usize, now: u64, s: &mut Store) {
+    static EXEC: OnceLock<bool> = OnceLock::new();
+    if *EXEC.get_or_init(|| std::env::var("KUBACHE_FLOW_EXEC").is_ok_and(|v| v == "1")) {
+        LEVELS.with_borrow(|levels| {
+            if let Some(o) = levels.get(&dim) {
+                let n = o.routes.execute(now, s);
+                crate::glue::probe::count("factory.route_executed", n as u64);
+            }
+        });
+    }
+}
+
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {
+    let _timing = crate::glue::probe::timer("factory.shadow");
     chests::after_phase(dim, now, s, w, records);
     LEVELS.with_borrow_mut(|levels| {
         let o = levels.entry(dim).or_default();
+        static ROUTES: OnceLock<bool> = OnceLock::new();
+        if *ROUTES.get_or_init(|| std::env::var("KUBACHE_FLOW_ROUTE").is_ok_and(|v| v == "1")) {
+            let _timer = crate::glue::probe::timer("factory.route");
+            o.routes.observe(now, s, w, dim, records);
+        }
         o.observe(dim, now, s, records, |shape, segment, key| {
             resolve(w, dim, shape, segment, key)
         });
@@ -213,6 +233,7 @@ impl Forecast {
 
 #[derive(Default)]
 struct Observer {
+    routes: routes::Tracker,
     active: HashMap<LineId, Forecast>,
     alarms: BTreeMap<u64, Vec<LineId>>,
     started: u64,

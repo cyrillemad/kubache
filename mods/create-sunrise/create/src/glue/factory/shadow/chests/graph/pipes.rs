@@ -20,21 +20,56 @@ fn handler(source: &Option<Source>) -> bool {
     matches!(source,Some(Source::Handler(h)) if h.cached())
 }
 
-// A single unbranched path. Both halves must agree at every join. Reject
-// other attached pipes even if currently dry: they can compete after a refill.
-pub(super) fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply> {
-    let mut ends = Dir::ALL
-        .into_iter()
-        .map(|side| Face { pos: engine, side }.opposite())
-        .filter(|&f| t.connection(f).is_some());
-    let mut out = ends.next()?;
-    if ends.next().is_some() || !handler(&t.connection(out)?.source) {
+// Several independent feeds are one supply only if every path resolves
+// to the same physical controller. Never select a winner by face order.
+pub(super) fn feeds(
+    t: &Transport,
+    engine: Pos,
+    fluid: Fluid,
+    watch: &mut BTreeSet<Pos>,
+    mut controller: impl FnMut(Pos) -> Option<Pos>,
+) -> Option<(Pos, Vec<Supply>)> {
+    let mut owner = None;
+    let mut paths = Vec::new();
+    let mut valid = true;
+    watch.insert(engine);
+    for side in Dir::ALL {
+        let end = Face { pos: engine, side }.opposite();
+        watch.insert(end.pos);
+        if t.connection(end).is_none() {
+            continue;
+        }
+        // Watch every frontier, including a second incomplete feed.
+        let Some(path) = walk(t, engine, fluid, watch, end) else {
+            valid = false;
+            continue;
+        };
+        let Some(root) = controller(path.tank) else {
+            valid = false;
+            continue;
+        };
+        valid &= *owner.get_or_insert(root) == root;
+        paths.push(path);
+    }
+    valid.then_some((owner?, paths))
+}
+
+fn walk(
+    t: &Transport,
+    engine: Pos,
+    fluid: Fluid,
+    watch: &mut BTreeSet<Pos>,
+    mut out: Face,
+) -> Option<Supply> {
+    if !handler(&t.connection(out)?.source) {
         return None;
     }
     let mut path = vec![];
     let mut pumps = vec![];
     let mut seen = BTreeSet::new();
     loop {
+        // Keep the frontier even when the flow is still incomplete.
+        watch.insert(out.pos);
         if !seen.insert(out.pos) {
             return None;
         }
@@ -67,6 +102,7 @@ pub(super) fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply>
             side: *side,
         }
         .opposite();
+        watch.insert(out.pos);
         if handler(&input.source) {
             if pumps.is_empty() || seen.contains(&out.pos) || out.pos == engine {
                 return None;
@@ -91,6 +127,10 @@ mod tests {
         runtime::Pump,
         transport::{Flow, FluidTransportBehaviour},
     };
+    fn supply(t: &Transport, engine: Pos, fluid: Fluid) -> Option<Supply> {
+        feeds(t, engine, fluid, &mut BTreeSet::new(), Some)?.1.pop()
+    }
+
     fn line() -> Transport {
         let mut t = Transport::default();
         for x in 1..=3 {
@@ -125,6 +165,42 @@ mod tests {
         );
         t
     }
+    #[test]
+    fn idle_pump_is_watched_even_when_the_path_cannot_be_confirmed() {
+        let mut t = line();
+        let pump = [2, 0, 0];
+        t.pumps.get_mut(&pump).unwrap().speed = 0.;
+        let mut watch = BTreeSet::new();
+        assert!(feeds(&t, [4, 0, 0], Fluid::Water, &mut watch, Some).is_none());
+        assert!(watch.contains(&pump));
+        assert!(!watch.contains(&[0; 3]));
+    }
+
+    #[test]
+    fn multiple_ports_require_one_controller_and_all_paths_ready() {
+        let mut t = line();
+        for ([x, y, z], mut pipe) in line().pipes {
+            for (side, _) in &mut pipe.interfaces {
+                *side = side.opposite();
+            }
+            t.pipes.insert([8 - x, y, z], pipe);
+        }
+        t.pumps.insert(
+            [6, 0, 0],
+            Pump {
+                speed: -32.,
+                pending: 0,
+            },
+        );
+        let trace = |t: &Transport, owner: fn(Pos) -> Option<Pos>| {
+            feeds(t, [4, 0, 0], Fluid::Water, &mut BTreeSet::new(), owner)
+        };
+        assert!(trace(&t, Some).is_none());
+        assert_eq!(trace(&t, |_| Some([0; 3])).unwrap().1.len(), 2);
+        t.pumps.get_mut(&[6, 0, 0]).unwrap().pending = 1;
+        assert!(trace(&t, |_| Some([0; 3])).is_none());
+    }
+
     #[test]
     fn trace_only_matching_stable_paths() {
         let mut t = line();

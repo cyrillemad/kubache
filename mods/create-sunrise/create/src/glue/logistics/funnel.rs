@@ -674,6 +674,31 @@ fn extract_in_front(
     Some(Some(true))
 }
 
+/// Opt-in observations of successful belt transfers. Never log item components.
+#[cfg(feature = "math-shadow")]
+pub(super) fn trace_transfer(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    controller: [i32; 3],
+    direction: &str,
+    key: &str,
+    count: u8,
+) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if count == 0 || !*TRACE.get_or_init(|| {
+        std::env::var("KUBACHE_TRANSFER_PROBE").is_ok_and(|v| v == "1")
+    }) {
+        return;
+    }
+    let id = key.split('#').next().unwrap_or_default();
+    if matches!(id, "minecraft:sand" | "minecraft:brick" | "minecraft:clay_ball" | "minecraft:bricks") {
+        crate::create_log!(
+            "[math] transfer tick={} dim={} funnel={pos:?} controller={controller:?} direction={direction} item={id} count={count}",
+            lv.game_time(), lv.dim
+        );
+    }
+}
+
 /// `activateExtractingBeltFunnel`: up to `max` of the inventory behind onto the belt below,
 /// inserted from the funnel's side (`handleInsertion(stack, facing)`) while the belt takes items
 /// there (`canInsertFromSide`, `isOccupied`). Same answers as `extract_in_front`.
@@ -714,6 +739,8 @@ fn push_onto_belt(
         create_engine::belt::Item::new(&id, count, random_angle(lv, pos), upright(&*lv.host, &id));
     item.progress = progress;
     let left = insert_into_from(lv, below, facing, &item, false).unwrap_or(count);
+    #[cfg(feature = "math-shadow")]
+    trace_transfer(lv, pos, c, "onto_belt", &id, count.saturating_sub(left));
     #[cfg(feature = "math-shadow")]
     if left == 0 {
         crate::glue::factory::shadow::chests::fed(lv, c, pos, index, side, &item);

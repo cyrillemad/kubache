@@ -43,7 +43,11 @@ pub(super) fn stock(
 }
 
 pub(super) struct Run {
+    pub(super) sampled_at: u64,
+    pub(super) sampled_fed: u64,
+    pub(super) sampled_delivered: u64,
     pub(super) batch: Batch,
+    stroke: Stroke,
     pub(super) supply: u64,
     pub(super) space: u64,
     pub(super) fed: u64,
@@ -103,7 +107,11 @@ impl Stats {
             );
         }
         Some(Run {
+            sampled_at: stroke.feed,
+            sampled_fed: 0,
+            sampled_delivered: 0,
             batch,
+            stroke,
             supply,
             space,
             fed: 0,
@@ -153,6 +161,44 @@ impl Stats {
 }
 
 impl Run {
+    // A new sample includes the current extraction, but only future free
+    // space. Keep the original stroke and the entire observed prefix.
+    pub(super) fn resample(
+        &mut self,
+        s: &Store,
+        line: LineId,
+        now: u64,
+        (stock, free): (u64, u64),
+    ) -> Option<()> {
+        let supply = self.fed.checked_add(stock)?;
+        let space = self.delivered.checked_add(free)?;
+        let segment = s.lines.observed_points(line)?.0.machines;
+        if segment.count_ones() != 1 || self.batch.feed(self.fed) != Some(now) {
+            return None;
+        }
+        let batch = Batch::predict(
+            self.stroke,
+            s.lines.shape(line).length,
+            segment.trailing_zeros() as u8,
+            s.lines.speed(line),
+            EXTRACTION_COOLDOWN,
+            supply,
+            space,
+        )?;
+        if batch.feed(self.fed) != Some(now)
+            || batch.attempt(self.delivered) != self.batch.attempt(self.delivered)
+        {
+            return None;
+        }
+        self.sampled_at = now;
+        self.sampled_fed = self.fed;
+        self.sampled_delivered = self.delivered;
+        self.supply = supply;
+        self.space = space;
+        self.batch = batch;
+        Some(())
+    }
+
     pub fn attempt(&self) -> u64 {
         self.batch.attempt(self.delivered).unwrap()
     }

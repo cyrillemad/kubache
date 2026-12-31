@@ -79,6 +79,9 @@ fn new_item(item: &ItemView) -> NewItem {
 
 /// The client's copy writes no journal: what it would record, the server already said.
 impl Store for Lines {
+    fn supports_deferred_motion(&self) -> bool {
+        true
+    }
     fn create(&mut self, shape: LineShape, speed: f32) -> LineId {
         let line = Lines::create(self, shape);
         Lines::set_speed(self, line, speed, &mut Journal::default());

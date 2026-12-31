@@ -1,0 +1,16 @@
+[package]
+name = "kubache-factory-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+create = { path = "../create-builtin", features = ["math-shadow"] }
+factory = { path = "../../mods/create-sunrise/create/src/factory", features = ["math"] }
+sunrise-core = { path = "../../core/crates/sunrise-core" }
+sunrise-sim = { path = "../../core/crates/sunrise-sim" }
+getrandom = "0.3"
+
+[dev-dependencies]
+sunrise-world = { path = "../../core/crates/sunrise-world" }

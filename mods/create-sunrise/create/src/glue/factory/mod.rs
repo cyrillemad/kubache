@@ -15,6 +15,7 @@ pub(crate) mod ledger;
 pub mod net;
 pub mod persist;
 pub mod phase;
+pub(crate) mod profile;
 #[cfg(feature = "math-shadow")]
 pub(crate) mod shadow;
 
@@ -162,6 +163,10 @@ impl Subsystem for Factory {
         }
     }
 
+    fn world_opened(&self, _host: &mut dyn ServerHost) {
+        profile::opened();
+    }
+
     fn world_closed(&self) {
         if enabled() {
             net::world_closed();
@@ -198,6 +203,7 @@ impl Subsystem for Factory {
         for usage in [
             "create_debug belts <from:block_pos> <to:block_pos>",
             "create_debug ledger",
+            "create_debug factory",
         ] {
             commands.push(crate::platform::Command::op(usage, 2));
         }
@@ -209,11 +215,13 @@ impl Subsystem for Factory {
         event: &mut crate::glue::subsystem::CommandCall<'_>,
     ) -> crate::platform::Flow {
         use crate::platform::Flow;
-        let Some(verb) = crate::glue::packages::debug_verb(event, &["belts", "ledger"]) else {
+        let Some(verb) = crate::glue::packages::debug_verb(event, &["belts", "ledger", "factory"])
+        else {
             return Flow::Continue;
         };
         let line = match verb {
             "ledger" => ledger::describe(),
+            "factory" => profile::describe(),
             _ => {
                 let pos = |name: &str| match event.command.argument(name) {
                     Some(crate::platform::CommandArgumentValue::BlockPos(p)) => Some(*p),

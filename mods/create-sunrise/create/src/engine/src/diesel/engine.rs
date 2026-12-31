@@ -226,6 +226,26 @@ impl Engine {
         self.cache.and_then(|c| c.fuel).map_or(0.0, |f| f.burn_rate)
     }
 
+    /// Unrounded increment used by a settled, powered tank controller.
+    /// Discard this sample on any fuel, throttle, load or assembly change.
+    pub fn settled_burn_rate(&self) -> Option<f32> {
+        if !self.settled
+            || self.over
+            || self.controller.is_some()
+            || self.reform
+            || self.cache?.fluid != self.tank?.0.id()
+        {
+            return None;
+        }
+        let scale = match self.kind {
+            Kind::Normal => 1.0,
+            Kind::Modular if (1..=MAX_LENGTH).contains(&self.length) => f32::from(self.length),
+            _ => return None,
+        };
+        let rate = scale * self.cached_burn() * self.fuel_throttle();
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    }
+
     /// `getFuelSoundPitch`.
     pub fn sound_pitch(&self) -> f32 {
         self.cache.map_or(0.0, |c| c.sound_pitch)

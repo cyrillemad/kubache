@@ -6,7 +6,6 @@ use crate::{
 };
 use create_engine::press::Mode;
 use factory::{Slope, save::SavedLine};
-use std::collections::HashSet;
 
 pub(crate) const KEY: &str = "offline_v1";
 
@@ -37,16 +36,40 @@ impl Ticket {
             self.period as i32,
             pending as i32,
         ]);
-        Some(Tag::Compound(Compound::from([
+        let mut fields = Compound::from([
             ("line".into(), Tag::IntArray(data)),
             ("tick".into(), Tag::Long(self.at.try_into().ok()?)),
             ("exit".into(), Tag::Long(self.next_exit.try_into().ok()?)),
             ("input".into(), Tag::String(self.input.as_str().into())),
             ("output".into(), Tag::String(self.output.as_str().into())),
-        ])))
+        ]);
+        if self.group_size > 1 {
+            // A negative count makes older readers reject this clock
+            // instead of treating a shared source as a private one.
+            let mut count = i32::from(self.group_size);
+            if let Some(turn) = self.input_turn {
+                count = -count;
+                fields.insert("input_turn".into(), Tag::Int(turn.into()));
+            }
+            if let Some(turn) = self.output_turn {
+                fields.insert("output_turn".into(), Tag::Int(turn.into()));
+            }
+            fields.insert("outlets".into(), Tag::Int(count));
+        }
+        if let Some(power) = &self.power {
+            fields.insert("power_v1".into(), Tag::IntArray(power.clone()));
+        }
+        Some(Tag::Compound(fields))
     }
 
     pub(super) fn decode(tag: &Tag, chunk: [i32; 2], lines: &[SavedLine]) -> Option<Self> {
+        let t = Self::decode_linked(tag, chunk, lines)?;
+        (column(t.route.source) == chunk && column(t.route.target) == chunk).then_some(t)
+    }
+
+    // Only the exclusive journal path may validate linked columns together.
+    // The ordinary per-column checkpoint above still requires both endpoints.
+    pub(super) fn decode_linked(tag: &Tag, chunk: [i32; 2], lines: &[SavedLine]) -> Option<Self> {
         let Tag::Compound(n) = tag else {
             return None;
         };
@@ -124,8 +147,9 @@ impl Ticket {
             target: pos(if forward { len } else { -1 }, 1),
             extended: extended == 1,
         };
-        if column(route.source) != chunk
-            || column(route.target) != chunk
+        if !belt::in_world_bounds(route.source)
+            || !belt::in_world_bounds(route.target)
+            || !belt::in_world_bounds(press_pos)
             || (if forward { len - 1 - seg } else { seg }) < 2
         {
             return None;
@@ -165,7 +189,38 @@ impl Ticket {
             mode: Mode::from_index(mode as u8),
             ..Default::default()
         };
+        let power = match n.get(&"power_v1".into()) {
+            None => None,
+            Some(Tag::IntArray(v)) if !v.is_empty() && v.len() % drive::POWER_FIELDS == 0 => {
+                Some(v.clone())
+            }
+            _ => return None,
+        };
+        let (group_size, input_turn) = match (n.get(&"outlets".into()), n.get(&"input_turn".into()))
+        {
+            (None, None) => (1, None),
+            (Some(Tag::Int(v @ 2..=4)), None) => (*v as u8, None),
+            (Some(Tag::Int(v @ -4..=-2)), Some(Tag::Int(turn))) if (0..-*v).contains(turn) => {
+                ((-*v) as u8, Some(*turn as u8))
+            }
+            _ => return None,
+        };
+        let output_turn = match n.get(&"output_turn".into()) {
+            None => None,
+            Some(Tag::Int(turn))
+                if group_size > 1
+                    && input_turn.is_none()
+                    && (0..i32::from(group_size)).contains(turn) =>
+            {
+                Some(*turn as u8)
+            }
+            _ => return None,
+        };
         Some(Self {
+            output_turn,
+            group_size,
+            input_turn,
+            power,
             at,
             next_exit,
             shape: LineShape {
@@ -197,10 +252,20 @@ pub(crate) fn write(dim: usize, chunk: [i32; 2], lines: &[SavedLine], out: &mut 
     if !super::super::super::enabled() || !applying() {
         return;
     }
-    let tags: Vec<_> = snapshot(dim, chunk)
+    let tickets = snapshot(dim, chunk);
+    if tickets.is_empty() {
+        return;
+    }
+    let mut index = HashMap::with_capacity(lines.len());
+    for line in lines {
+        if index.insert(line.controller, line).is_some() {
+            return;
+        }
+    }
+    let tags: Vec<_> = tickets
         .iter()
-        .filter(|t| t.route.columns().len() == 1)
-        .filter_map(|t| t.metadata(lines.iter().find(|l| l.controller == t.shape.controller)?))
+        .filter(|t| t.power.is_some() && t.route.columns().len() == 1)
+        .filter_map(|t| t.metadata(index.get(&t.shape.controller)?))
         .collect();
     if !tags.is_empty() {
         out.insert(KEY.into(), Tag::List(tags));
@@ -211,24 +276,19 @@ pub(crate) fn read(dim: usize, chunk: [i32; 2], lines: &[SavedLine], tags: &[Tag
     if tags.len() > lines.len() {
         return;
     }
-    let mut seen = HashSet::new();
     let mut tickets = Vec::new();
     for tag in tags {
         let Some(t) = Ticket::decode(tag, chunk, lines) else {
-            continue;
-        };
-        if ![t.shape.controller, t.route.source, t.route.target]
-            .into_iter()
-            .all(|p| seen.insert(p))
-        {
+            // A partial list could omit a competing owner. The normal belt
+            // attachment remains readable independently of the clocks.
             return;
-        }
+        };
         tickets.push(t);
     }
     if !tickets.is_empty() {
         STATE.with_borrow_mut(|s| {
-            for t in tickets {
-                s.owners.entry(dim).or_default().insert(t, Some(chunk));
+            if !s.owners.entry(dim).or_default().restore(chunk, tickets) {
+                crate::glue::probe::count("factory.offline_restore_conflict", 1);
             }
         });
     }

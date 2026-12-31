@@ -931,6 +931,7 @@ pub fn make_streaming(
         save_reporter,
         chunk_reports,
     );
+    save.recover_before_streaming(dim.id())?;
     let save = Arc::new(save);
     if dim == Dim::End {
         // Migrate before any chunk reader can cache the old block entities. A side file it
