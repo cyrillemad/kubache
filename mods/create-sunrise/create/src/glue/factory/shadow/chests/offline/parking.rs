@@ -295,6 +295,7 @@ impl Owners {
         let e = self.entries.get_mut(&c).unwrap();
         if e.frozen
             && e.ticket.input_turn.is_none()
+            && e.ticket.output_turn.is_none()
             && e.ticket.power.is_some()
             && e.ticket.route.columns().len() == 1
             && let Some(at) = e.ticket.terminal_alarm()

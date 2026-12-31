@@ -24,6 +24,7 @@ pub(super) fn sample() -> Ticket {
     Ticket {
         group_size: 1,
         input_turn: None,
+        output_turn: None,
         power: None,
         at: 1,
         shape: LineShape {
@@ -404,6 +405,7 @@ fn shared_output_claims_and_restores_only_complete_groups() {
                     a.shape.controller,
                     shared::Reading {
                         at: 1,
+                        line_index: Some(9),
                         space,
                         given: 3,
                         ..Default::default()
@@ -413,6 +415,7 @@ fn shared_output_claims_and_restores_only_complete_groups() {
                     b.shape.controller,
                     shared::Reading {
                         at,
+                        line_index: Some(3),
                         space,
                         given: 3,
                         ..Default::default()
@@ -421,7 +424,29 @@ fn shared_output_claims_and_restores_only_complete_groups() {
             ]),
         )
     };
-    assert!(select(19, 1).is_empty()); // one contested slot
+    let scarce = select(19, 1);
+    assert_eq!(scarce.len(), 2);
+    assert_eq!(scarce[0].shape.controller, b.shape.controller);
+    let scarce = scarce
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let ordered = [&scarce[1], &scarce[0]];
+    assert!(shared::valid(&ordered));
+    let mut stale = scarce[1].clone();
+    stale.output_turn = scarce[0].output_turn;
+    assert!(!shared::valid(&[&stale, &scarce[0]]));
+    let r = shared::outlets(&ordered, 5000).unwrap();
+    assert_eq!((r[0].given, r[1].given), (6, 7));
+    assert_eq!(r[0].belt.to_save().items.len(), 1);
+    let early = shared::outlets(&ordered, 43).unwrap();
+    assert_eq!((early[0].given, early[1].given), (1, 1));
+    let full = select(6, 1);
+    let r = shared::outlets(&[&full[0], &full[1]], 5000).unwrap();
+    assert!(r.iter().all(|r| r.given == 0));
     assert!(select(20, 2).is_empty()); // inconsistent observation
     let group = select(20, 1);
     assert_eq!(group.len(), 2);

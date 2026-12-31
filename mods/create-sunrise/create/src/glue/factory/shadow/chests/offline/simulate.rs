@@ -124,7 +124,7 @@ impl Ticket {
         }
     }
 
-    fn delivery(&self) -> Delivery {
+    pub(super) fn delivery(&self) -> Delivery {
         Delivery {
             next: self.next_exit,
             period: self.period,

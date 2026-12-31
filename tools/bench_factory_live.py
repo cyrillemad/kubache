@@ -170,7 +170,7 @@ def stock(cmd, wait, press, supply=64):
     return result
 
 
-def paired_stock(cmd, wait, press, supply, split=False):
+def paired_stock(cmd, wait, press, supply, split=False, scarce=False):
     x, y, z, n = press
     result = []
     for i in range(n):
@@ -186,6 +186,8 @@ def paired_stock(cmd, wait, press, supply, split=False):
         for start in (z, z+6):
             cmd(f"create_debug belts {a} {h} {start} {a} {h} {start+4}")
             belts.append(sum(belt_counts(wait, a, h, start).values()))
+        if scarce:
+            counts[2] -= 27 * 64 - (2 * supply - 1)
         if sum(counts) + sum(belts) != 2 * supply - int(split):
             raise RuntimeError(f"pair {(a,h,z)} lost balance: {counts}, {belts}")
         if split:
@@ -198,7 +200,7 @@ def paired_stock(cmd, wait, press, supply, split=False):
 TICKETS = r"holding (\d+)(?: of max \d+)? chunks"
 
 
-def execute(proc, log, press, supply, gap=False, paired=False, split=False):
+def execute(proc, log, press, supply, gap=False, paired=False, split=False, scarce=False):
     lines = queue.Queue()
 
     def consume():
@@ -255,13 +257,17 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False):
                     rig(cmd, a, h, z+6 if split else z, phase, supply, False, split)
                     if paired:
                         rig(cmd, a, h, z-6 if split else z, phase, supply, True, split)
+                    if scarce and phase == 2:
+                        for slot in range(27):
+                            n = 64 if slot else 64 - (2 * supply - 1)
+                            cmd(f"item replace block {a} {h+1} {z+5} container.{slot} with create:iron_sheet {n}")
                 if phase < 2:
                     sprint(10)
         warm = stats()
         if warm["tick"] - initial["tick"] != (220 if press else 200):
             raise RuntimeError("unexpected warm-up length")
         samples = []
-        if gap or split:
+        if gap or split or scarce:
             # The two ticket changes happen only on a disposable save.
             windows = [600, 2400, 240]
         else:
@@ -280,7 +286,7 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False):
             if gap and i == 1 and state["tickets"]:
                 raise RuntimeError("Create did not release all tickets")
             if press and not (gap and i == 1):
-                state["stock"] = (paired_stock(cmd, wait, press, supply, split) if paired
+                state["stock"] = (paired_stock(cmd, wait, press, supply, split, scarce) if paired
                                   else stock(cmd, wait, press, supply))
                 if paired and i == 0 and any(not all(l["source"] + l["belt"]) for l in state["stock"]):
                     raise RuntimeError(f"inactive shared outlet: {state['stock']}")
@@ -308,8 +314,9 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False):
 
 def run(args, dest, mode):
     split = mode in ("split", "split-control")
-    paired = mode == "paired" or split
-    gap = mode in ("offline", "paired", "split")
+    scarce = mode in ("scarce", "scarce-control")
+    paired = mode == "paired" or split or scarce
+    gap = mode in ("offline", "paired", "split", "scarce")
     prepare(args, dest)
     env = dict(os.environ, SUNRISE_HOME=str(args.home.resolve()), KUBACHE_FACTORY="new",
                KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if mode == "base" else "1",
@@ -323,7 +330,7 @@ def run(args, dest, mode):
     with (dest / "server.log").open("w", encoding="utf8", buffering=1) as log:
         with subprocess.Popen(command, cwd=dest, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace") as proc:
-            result = execute(proc, log, args.press, args.supply, gap, paired, split)
+            result = execute(proc, log, args.press, args.supply, gap, paired, split, scarce)
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
     probe = dest / "sunrise-mod-data/create/probe.log"
@@ -333,7 +340,7 @@ def run(args, dest, mode):
         raise RuntimeError("missing shadow timer, check build features")
     if mode == "live" and not any("factory.live" in row for row in windows):
         raise RuntimeError("live mode is not running")
-    if gap and not split:
+    if gap and not (split or scarce):
         result["drain"] = drain_cost(text)
     result.update(mode=mode, press=args.press, supply=args.supply, probe=windows)
     (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf8")
@@ -351,10 +358,10 @@ def run(args, dest, mode):
                 raise RuntimeError("unexpected shared input allocation")
             if not any("factory.shared_commits" in w for w in windows):
                 raise RuntimeError("missing atomic shared handoff")
-        for event in (("parked", "applied") if split else ("parked", "settled", "cache_hit", "applied")):
+        for event in (("parked", "applied") if split or scarce else ("parked", "settled", "cache_hit", "applied")):
             if not any("factory.offline_" + event in row for row in windows):
                 raise RuntimeError(f"missing offline {event}, inspect offline counters")
-        if any(lane["target"] != args.supply * (2 if paired else 1) - int(split) for lane in result["samples"][-1]["stock"]):
+        if any(lane["target"] != args.supply * (2 if paired else 1) - int(split or scarce) for lane in result["samples"][-1]["stock"]):
             raise RuntimeError("offline press did not finish its batch")
     return result
 
@@ -370,9 +377,9 @@ def main():
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
-                        help="COUNT presses (pairs in paired/split modes) in loaded air, two per layer")
+                        help="COUNT presses (pairs in paired/split/scarce modes) in loaded air, two per layer")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline", "paired", "split", "split-control"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
@@ -380,10 +387,10 @@ def main():
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
     modes = set(args.modes)
-    if modes.intersection({"paired", "split", "split-control"}) and (
+    if modes.intersection({"paired", "split", "split-control", "scarce", "scarce-control"}) and (
             not args.press or not 10 <= args.supply <= 16 or
-            (modes != {"paired"} and not modes <= {"split", "split-control"})):
-        parser.error("use paired alone or split-control/split with --press and --supply 10..16")
+            (modes != {"paired"} and not modes <= {"split", "split-control"} and not modes <= {"scarce", "scarce-control"})):
+        parser.error("use paired alone, scarce-control/scarce or split-control/split with --press and --supply 10..16")
     if "offline" in args.modes and (not args.press or set(args.modes) != {"offline"}):
         parser.error("use --modes offline separately with --press")
     if "offline" in args.modes and not 10 <= args.supply <= 16:
@@ -394,7 +401,7 @@ def main():
         result = run(args, args.output / f"{i}-{mode}", mode)
         signature = [(s["tick"], s["tickets"], s["checks"], s.get("stock"))
                      for s in [result["warm"], *result["samples"]]]
-        if mode in ("split-control", "split"):
+        if mode in ("split-control", "split", "scarce-control", "scarce"):
             signature = split_signature(result)
         if baseline is not None and signature != baseline:
             raise RuntimeError("runs differ in time, chunk tickets, ledger coverage or press stock")

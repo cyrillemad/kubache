@@ -10,6 +10,7 @@ pub(super) struct Reading {
     pub stock: u64,
     pub fed: u64,
     pub order: Option<u64>,
+    pub line_index: Option<u32>,
 }
 
 impl Ticket {
@@ -34,6 +35,7 @@ pub(super) fn valid(lanes: &[&Ticket]) -> bool {
             if t.group_size as usize != lanes.len()
                 || t.common_port() != first.common_port()
                 || t.input_turn.is_some() != first.input_turn.is_some()
+                || t.output_turn.is_some() != first.output_turn.is_some()
                 || t.at != first.at
                 || (first.input_turn.is_some()
                     && (t.input != first.input || t.supply != first.supply))
@@ -49,6 +51,9 @@ pub(super) fn valid(lanes: &[&Ticket]) -> bool {
                 return units <= t.space
                     && t.input_turn
                         .is_some_and(|i| usize::from(i) < lanes.len() && turns.insert(i));
+            }
+            if let Some(i) = t.output_turn {
+                return usize::from(i) < lanes.len() && turns.insert(i);
             }
             let Some(left) = room.checked_sub(units) else {
                 return false;
@@ -118,7 +123,22 @@ pub(super) fn select(
         else {
             continue;
         };
-        for t in &mut group {
+        let scarce = group.iter().map(|t| t.delivery().units).sum::<u64>() > u64::from(free);
+        if scarce {
+            // Lines::tick walks awake slots by pool index. Persist only the
+            // relative order, since indices can change on reattachment.
+            group.sort_by_key(|t| readings[&t.shape.controller].line_index);
+            if readings[&group[0].shape.controller].line_index.is_none()
+                || group.windows(2).any(|p| {
+                    readings[&p[0].shape.controller].line_index
+                        == readings[&p[1].shape.controller].line_index
+                })
+            {
+                continue;
+            }
+        }
+        for (i, t) in group.iter_mut().enumerate() {
+            t.output_turn = scarce.then_some(i as u8);
             t.space = free;
             t.group_size = n as u8;
         }
@@ -224,6 +244,50 @@ pub(super) fn distribute(lanes: &[&Ticket], now: u64) -> Option<Vec<ResultLine>>
     (remaining == 0).then_some(plans)
 }
 
+// Up to the first full tick all requests fit. After it each private
+// belt runs independently against a blocked port, including backpressure.
+pub(super) fn outlets(lanes: &[&Ticket], now: u64) -> Option<Vec<ResultLine>> {
+    let first = lanes.first()?;
+    let clocks = lanes.iter().map(|t| t.delivery()).collect::<Vec<_>>();
+    let mut room = u64::from(first.space);
+    let Some(cut) = first_full(first.at, now, room, &clocks).ok()? else {
+        return lanes.iter().map(|t| t.project(now)).collect();
+    };
+    let mut quotas = vec![0u32; lanes.len()];
+    let mut last = Vec::new();
+    if room > 0 {
+        for (i, clock) in clocks.iter().enumerate() {
+            let before = clock.by(cut.checked_sub(1)?)?;
+            quotas[i] = before.try_into().ok()?;
+            room = room.checked_sub(before)?;
+            if clock.by(cut)? > before {
+                last.push((lanes[i].output_turn?, i));
+            }
+        }
+        last.sort_unstable();
+        for (_, i) in last {
+            if room == 0 {
+                break;
+            }
+            quotas[i] += 1;
+            room -= 1;
+        }
+    }
+    if room != 0 {
+        return None;
+    }
+    lanes
+        .iter()
+        .zip(quotas)
+        .map(|(&t, quota)| {
+            let mut limited = t.clone();
+            limited.space = quota;
+            let r = limited.project(now)?;
+            (r.given == quota).then_some(r)
+        })
+        .collect()
+}
+
 pub(super) fn resume(
     lv: &mut ServerLevel<'_>,
     group: Vec<(Ticket, bool, Option<ResultLine>)>,
@@ -233,7 +297,9 @@ pub(super) fn resume(
     }
     let tick = u64::try_from(lv.game_time()).ok()?;
     let now = tick.checked_sub(1)?;
-    let mut plans = if group[0].0.input_turn.is_some() && now > group[0].0.at {
+    let mut plans = if group[0].0.output_turn.is_some() && now > group[0].0.at {
+        Some(outlets(&group.iter().map(|v| &v.0).collect::<Vec<_>>(), now)?.into_iter())
+    } else if group[0].0.input_turn.is_some() && now > group[0].0.at {
         Some(distribute(&group.iter().map(|v| &v.0).collect::<Vec<_>>(), now)?.into_iter())
     } else {
         None

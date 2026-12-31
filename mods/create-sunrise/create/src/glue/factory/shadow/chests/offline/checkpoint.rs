@@ -51,6 +51,9 @@ impl Ticket {
                 count = -count;
                 fields.insert("input_turn".into(), Tag::Int(turn.into()));
             }
+            if let Some(turn) = self.output_turn {
+                fields.insert("output_turn".into(), Tag::Int(turn.into()));
+            }
             fields.insert("outlets".into(), Tag::Int(count));
         }
         if let Some(power) = &self.power {
@@ -202,7 +205,19 @@ impl Ticket {
             }
             _ => return None,
         };
+        let output_turn = match n.get(&"output_turn".into()) {
+            None => None,
+            Some(Tag::Int(turn))
+                if group_size > 1
+                    && input_turn.is_none()
+                    && (0..i32::from(group_size)).contains(turn) =>
+            {
+                Some(*turn as u8)
+            }
+            _ => return None,
+        };
         Some(Self {
+            output_turn,
             group_size,
             input_turn,
             power,

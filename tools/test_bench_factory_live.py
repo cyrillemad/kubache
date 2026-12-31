@@ -97,6 +97,22 @@ class LiveTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 measure(n)
 
+    def test_blocked_sheet_remains_on_its_belt(self):
+        def measure(belt):
+            lines = iter([
+                '139, 171, -350 has the following block data: []',
+                '139, 171, -338 has the following block data: []',
+                '139, 171, -344 has the following block data: [' +
+                ', '.join(['{id: "create:iron_sheet", count: 64}'] * 27) + ']',
+                "belts 1: ", f"belts 1: {belt}",
+            ])
+            return paired_stock(lambda _: None, lambda p: re.search(p, next(lines)),
+                                (139, 170, -349, 1), 12, scarce=True)
+        self.assertEqual(measure("create:iron_sheet x1"), [
+            dict(source=[0, 0], target=23, belt=[0, 1])])
+        with self.assertRaises(RuntimeError):
+            measure("")
+
     def test_window_values(self):
         log = """
 [main] [probe] report over 200 server ticks
