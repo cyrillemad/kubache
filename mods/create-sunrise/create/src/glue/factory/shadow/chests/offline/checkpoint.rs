@@ -6,7 +6,6 @@ use crate::{
 };
 use create_engine::press::Mode;
 use factory::{Slope, save::SavedLine};
-use std::collections::HashSet;
 
 pub(crate) const KEY: &str = "offline_v1";
 
@@ -44,6 +43,9 @@ impl Ticket {
             ("input".into(), Tag::String(self.input.as_str().into())),
             ("output".into(), Tag::String(self.output.as_str().into())),
         ]);
+        if self.outlets > 1 {
+            fields.insert("outlets".into(), Tag::Int(self.outlets.into()));
+        }
         if let Some(power) = &self.power {
             fields.insert("power_v1".into(), Tag::IntArray(power.clone()));
         }
@@ -184,7 +186,13 @@ impl Ticket {
             }
             _ => return None,
         };
+        let outlets = match n.get(&"outlets".into()) {
+            None => 1,
+            Some(Tag::Int(v @ 2..=4)) => *v as u8,
+            _ => return None,
+        };
         Some(Self {
+            outlets,
             power,
             at,
             next_exit,
@@ -241,7 +249,6 @@ pub(crate) fn read(dim: usize, chunk: [i32; 2], lines: &[SavedLine], tags: &[Tag
     if tags.len() > lines.len() {
         return;
     }
-    let mut seen = HashSet::new();
     let mut tickets = Vec::new();
     for tag in tags {
         let Some(t) = Ticket::decode(tag, chunk, lines) else {
@@ -249,9 +256,6 @@ pub(crate) fn read(dim: usize, chunk: [i32; 2], lines: &[SavedLine], tags: &[Tag
             // attachment remains readable independently of the clocks.
             return;
         };
-        if !t.resources().into_iter().all(|p| seen.insert(p)) {
-            return;
-        }
         tickets.push(t);
     }
     if !tickets.is_empty() {

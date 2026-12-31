@@ -22,6 +22,7 @@ pub(super) fn sample() -> Ticket {
     item.position = 0.2;
     item.inserted_from = Some(Dir::South);
     Ticket {
+        outlets: 1,
         power: None,
         at: 1,
         shape: LineShape {
@@ -277,6 +278,63 @@ fn host_abort_restores_live_belt_press_and_funnel_then_one_commit() {
 }
 
 #[test]
+fn shared_output_claims_and_restores_only_complete_groups() {
+    use crate::glue::factory::persist;
+    let mut a = sample();
+    a.shape.controller = [8, 8, 3];
+    a.inlet_pos = [8, 9, 3];
+    a.press_pos = [8, 10, 5];
+    a.route.source = [8, 9, 2];
+    a.route.target = [8, 9, 8];
+    a.power = Some(vec![1; drive::POWER_FIELDS]);
+    a.supply = 6;
+    let mut b = a.clone();
+    b.shape.controller = [3, 8, 8];
+    b.inlet_pos = [3, 9, 8];
+    b.press_pos = [5, 10, 8];
+    b.moving = Dir::East;
+    b.shape.facing = Facing::East;
+    b.belt.items[0].inserted_from = Some(b.moving);
+    b.route.source = [2, 9, 8];
+    let uses = HashMap::from([
+        (a.route.source, 1),
+        (b.route.source, 1),
+        (a.route.target, 2),
+    ]);
+    let select = |space, at| {
+        shared::select(
+            vec![a.clone(), b.clone()],
+            &uses,
+            &HashMap::from([
+                (a.shape.controller, (1, space, 3)),
+                (b.shape.controller, (at, space, 3)),
+            ]),
+        )
+    };
+    assert!(select(19, 1).is_empty()); // one contested slot
+    assert!(select(20, 2).is_empty()); // inconsistent observation
+    let group = select(20, 1);
+    assert_eq!(group.len(), 2);
+    assert!(group.iter().all(|t| t.space == 14 && t.outlets == 2));
+    let mut owners = parking::Owners::default();
+    assert!(!owners.restore([0, 0], vec![group[0].clone()]));
+    let mut owners = parking::Owners::default();
+    let decoded = group
+        .iter()
+        .map(|t| {
+            let line = persist::to_saved(t.shape.controller, &t.belt.to_save());
+            Ticket::decode(&t.metadata(&line).unwrap(), [0, 0], &[line]).unwrap()
+        })
+        .collect();
+    assert!(owners.restore([0, 0], decoded));
+    assert!(!owners.insert(a.clone(), None));
+    owners.loaded([0, 0]);
+    assert_eq!(owners.take().len(), 2);
+    assert!(owners.take().is_empty());
+    assert!(owners.insert(a, None));
+}
+
+#[test]
 fn chest_refusal_and_stale_belt_abort_all_writes() {
     crate::glue::factory::persist::tests::with_key(|_| {
         use crate::platform::{Identifier, Tag};
@@ -350,6 +408,54 @@ fn chest_refusal_and_stale_belt_abort_all_writes() {
                 let src = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
                 t.commit(&mut lv, &src, 5000, &r)
             };
+            // The second line goes stale after the first installed its
+            // projected belt. Both input withdrawals, the common output
+            // and the first line's machine clocks must roll back together.
+            let mut first = t.clone();
+            first.outlets = 2;
+            let mut second = first.clone();
+            second.shape.controller = [5, 8, 0];
+            second.inlet_pos = [5, 9, 0];
+            second.press_pos = [5, 10, 2];
+            second.route.source = [6, 9, 0];
+            let other = second.route.source;
+            let stack = items::stack_of(&h, &t.input, 64).unwrap();
+            let one = items::stack_of(&h, &t.input, 1).unwrap();
+            let inv = h
+                .level
+                .block_entity(other)
+                .with_items(27)
+                .items
+                .as_mut()
+                .unwrap();
+            inv.slots[0] = Some(stack);
+            inv.slots[1] = Some(one);
+            {
+                let mut lv = ServerLevel {
+                    level: h.level.level(),
+                    host: &mut h,
+                    dim: 0,
+                    dimension: "minecraft:overworld",
+                };
+                let a = items::items_at(&mut lv, source, Some(items::face(t.moving))).unwrap();
+                let b = items::items_at(&mut lv, other, Some(items::face(t.moving))).unwrap();
+                assert!(
+                    commit::commit_all(&mut lv, 5000, &[(&first, &a, &r), (&second, &b, &r)])
+                        .is_none()
+                );
+            }
+            assert_eq!(counts(&h), (65, 63));
+            assert_eq!(
+                h.level
+                    .block_entity_at(other)
+                    .unwrap()
+                    .items
+                    .as_ref()
+                    .unwrap()
+                    .count(&t.input),
+                65
+            );
+            assert!(with_world(|w| t.matches(w, 0)).unwrap());
             // Enough room to insert a few sheets, but not the entire batch.
             h.level.block_entity(target).items.as_mut().unwrap().limit = 1;
             assert!(attempt(&mut h).is_none());

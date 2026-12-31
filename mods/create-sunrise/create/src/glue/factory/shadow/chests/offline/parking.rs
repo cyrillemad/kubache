@@ -157,12 +157,7 @@ impl Owners {
         if tickets.is_empty() || !self.restored.insert(chunk) {
             return false;
         }
-        let mut seen = BTreeSet::new();
-        if tickets.iter().any(|t| {
-            t.resources()
-                .iter()
-                .any(|p| column(*p) != chunk || self.claims.contains_key(p) || !seen.insert(*p))
-        }) {
+        if !self.can_claim(chunk, &tickets) {
             return false;
         }
         for ticket in tickets {
@@ -172,7 +167,34 @@ impl Owners {
         true
     }
 
+    fn can_claim(&self, chunk: Chunk, tickets: &[Ticket]) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut groups = std::collections::BTreeMap::<Pos, Vec<&Ticket>>::new();
+        for t in tickets {
+            if t.outlets > 1 {
+                groups.entry(t.route.target).or_default().push(t);
+            }
+            for p in t.resources() {
+                if column(p) != chunk || self.claims.contains_key(&p) {
+                    return false;
+                }
+                if t.outlets > 1 && p == t.route.target {
+                    continue;
+                }
+                if !seen.insert(p) {
+                    return false;
+                }
+            }
+        }
+        groups
+            .into_iter()
+            .all(|(target, members)| seen.insert(target) && super::shared::valid(&members))
+    }
+
     pub(super) fn insert(&mut self, t: Ticket, missing: Option<Chunk>) -> bool {
+        if t.outlets != 1 {
+            return false;
+        }
         if t.resources().iter().any(|p| self.claims.contains_key(p)) {
             return false;
         }
@@ -247,21 +269,39 @@ impl Owners {
                 self.remove(c);
             }
         }
+        let mut groups = std::collections::BTreeMap::<Pos, Vec<Ticket>>::new();
         for t in sites {
-            let c = t.shape.controller;
-            if self.insert(t, Some(k)) {
-                let e = self.entries.get_mut(&c).unwrap();
-                if e.frozen
-                    && e.ticket.power.is_some()
-                    && e.ticket.route.columns().len() == 1
-                    && let Some(at) = e.ticket.terminal_alarm()
-                {
-                    e.alarm = Some(at);
-                    self.alarms.insert((at, c));
+            if t.outlets > 1 {
+                groups.entry(t.route.target).or_default().push(t);
+            } else {
+                let c = t.shape.controller;
+                if self.insert(t, Some(k)) {
+                    self.arm(c);
                 }
-                crate::glue::probe::count("factory.offline_parked", 1);
             }
         }
+        for group in groups.into_values() {
+            if self.can_claim(k, &group) {
+                for t in group {
+                    let c = t.shape.controller;
+                    self.register(t, Some(k));
+                    self.arm(c);
+                }
+            }
+        }
+    }
+
+    fn arm(&mut self, c: Pos) {
+        let e = self.entries.get_mut(&c).unwrap();
+        if e.frozen
+            && e.ticket.power.is_some()
+            && e.ticket.route.columns().len() == 1
+            && let Some(at) = e.ticket.terminal_alarm()
+        {
+            e.alarm = Some(at);
+            self.alarms.insert((at, c));
+        }
+        crate::glue::probe::count("factory.offline_parked", 1);
     }
 
     pub(super) fn loaded(&mut self, k: Chunk) {

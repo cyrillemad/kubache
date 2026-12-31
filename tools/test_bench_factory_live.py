@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from bench_factory_live import TICKETS, check_handoffs, drain_cost, reports, stock
+from bench_factory_live import TICKETS, check_handoffs, drain_cost, paired_stock, reports, stock
 from bench_factory_suite import summarize
 
 
@@ -65,6 +65,21 @@ class LiveTest(unittest.TestCase):
                                                longest_solver_us=1997.1, kinetics_peak_us=2031.0, windows=2))
         with self.assertRaises(RuntimeError):
             drain_cost("[probe] t factory.offline_settle 3.2 us/tick")
+
+    def test_common_output_is_counted_once(self):
+        def measure(sheets):
+            lines = iter([
+                '139, 171, -350 has the following block data: [{id: "minecraft:iron_ingot", count: 6}]',
+                '139, 171, -338 has the following block data: [{id: "minecraft:iron_ingot", count: 6}]',
+                '139, 171, -344 has the following block data: [{id: "create:iron_sheet", count: %d}]' % sheets,
+                "belts 1: create:iron_sheet x1, minecraft:iron_ingot x2",
+                "belts 1: create:iron_sheet x1, minecraft:iron_ingot x2",
+            ])
+            return paired_stock(lambda _: None, lambda p: re.search(p, next(lines)), (139, 170, -349, 1), 12)
+        self.assertEqual(measure(6), [dict(source=[6, 6], target=6, belt=[3, 3])])
+        for n in (5, 7):
+            with self.assertRaises(RuntimeError):
+                measure(n)
 
     def test_window_values(self):
         log = """

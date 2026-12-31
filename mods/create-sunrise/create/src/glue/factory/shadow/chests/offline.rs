@@ -7,6 +7,7 @@ mod exchange;
 pub mod journal;
 mod parking;
 pub(super) mod proof;
+mod shared;
 mod simulate;
 #[cfg(test)]
 pub(super) mod tests;
@@ -32,6 +33,7 @@ use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
 #[derive(Clone)]
 struct Ticket {
+    outlets: u8,
     // Absent for legacy clocks and observation-only projections.
     power: Option<Vec<i32>>,
     at: u64,
@@ -135,6 +137,7 @@ impl Ticket {
             );
         }
         Some(Self {
+            outlets: 1,
             power: None,
             at: game_tick,
             shape,
@@ -222,12 +225,7 @@ impl Ticket {
         clear
     }
 
-    fn try_resume(
-        mut self,
-        lv: &mut ServerLevel<'_>,
-        apply: bool,
-        settled: Option<simulate::ResultLine>,
-    ) -> Option<()> {
+    fn validate(&self, lv: &mut ServerLevel<'_>) -> Option<items::Items> {
         let c = self.shape.controller;
         let dim = lv.dim;
         // Do not ask for capabilities across a missing boundary.
@@ -267,9 +265,28 @@ impl Ticket {
         {
             return None;
         }
+        Some(source)
+    }
+
+    fn try_resume(
+        self,
+        lv: &mut ServerLevel<'_>,
+        apply: bool,
+        settled: Option<simulate::ResultLine>,
+    ) -> Option<()> {
+        let source = self.validate(lv)?;
         // The current tick will still run normally, including the inlet.
         let game_tick = u64::try_from(lv.game_time()).ok()?;
         let now = game_tick.checked_sub(1)?;
+        let result = self.result_at(now, settled)?;
+        self.publish_single(lv, apply, source, game_tick, result)
+    }
+
+    fn result_at(
+        &self,
+        now: u64,
+        settled: Option<simulate::ResultLine>,
+    ) -> Option<simulate::ResultLine> {
         let result = if now == self.at {
             // Disk flattens the queue. Even without elapsed time, restore
             // the pending result before the first live tick moves it.
@@ -288,6 +305,20 @@ impl Ticket {
         } else {
             self.project(now)?
         };
+        Some(result)
+    }
+
+    fn publish_single(
+        mut self,
+        lv: &mut ServerLevel<'_>,
+        apply: bool,
+        source: items::Items,
+        game_tick: u64,
+        result: simulate::ResultLine,
+    ) -> Option<()> {
+        let now = game_tick.checked_sub(1)?;
+        let c = self.shape.controller;
+        let dim = lv.dim;
         // The host can roll back a transaction, but independent column
         // saves cannot be rolled back together after a crash.
         let local = self.local_writes(result.taken, result.given);
@@ -415,6 +446,7 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
         return Vec::new();
     };
     let mut tickets = Vec::new();
+    let mut readings = HashMap::new();
     let mut uses = HashMap::<Pos, usize>::new();
     let mut count = |route: Route| {
         for p in [route.source, route.target] {
@@ -436,6 +468,16 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                         if let Some(t) =
                             Ticket::capture(w, dim, s, chain, phase::completed(dim), now)
                         {
+                            if let Some(r) = &chain.run {
+                                readings.insert(
+                                    *c,
+                                    (
+                                        r.sampled_at,
+                                        r.space - r.sampled_delivered,
+                                        r.delivered - r.sampled_delivered,
+                                    ),
+                                );
+                            }
                             tickets.push(t);
                         }
                     }
@@ -456,7 +498,7 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
             }
         })
     });
-    tickets.retain(|t| uses[&t.route.source] == 1 && uses[&t.route.target] == 1);
+    let mut tickets = shared::select(tickets, &uses, &readings);
     tickets.sort_by_key(|t| t.shape.controller);
     tickets
 }
@@ -510,9 +552,20 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
     if !pending.is_empty() {
         crate::glue::factory::ensure_port(lv);
     }
+    let mut groups = std::collections::BTreeMap::<Pos, Vec<_>>::new();
     for (ticket, frozen, settled) in pending {
-        if ticket.try_resume(lv, apply && frozen, settled).is_none() {
+        if ticket.outlets > 1 {
+            groups
+                .entry(ticket.route.target)
+                .or_default()
+                .push((ticket, frozen, settled));
+        } else if ticket.try_resume(lv, apply && frozen, settled).is_none() {
             crate::glue::probe::count("factory.offline_rejected", 1);
+        }
+    }
+    for group in groups.into_values() {
+        if !apply || shared::resume(lv, group).is_none() {
+            crate::glue::probe::count("factory.shared_rejected", 1);
         }
     }
 }
