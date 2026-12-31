@@ -171,9 +171,7 @@ fn run(n: i32, projected: bool, mut check: impl FnMut(Frame)) -> (u32, u64) {
         if route.delivered.len() == 8 {
             assert!(route.delivered.iter().copied().eq(1..=8));
             assert_eq!(route.transfers, (n as usize - 1) * 8);
-            if projected {
-                check_forecast(&mut route, n);
-            }
+            check_forecast(&mut route, n, projected, &mut check);
             return (t + 1, skipped);
         }
     }
@@ -183,7 +181,8 @@ fn run(n: i32, projected: bool, mut check: impl FnMut(Frame)) -> (u32, u64) {
 /// Use the observations left by the preceding batch. One new stack has
 /// the whole route to itself. Pause it on the first section, and close
 /// the sink after the confirmed arrival on the last section.
-fn check_forecast(route: &mut Route, n: i32) {
+fn check_forecast(route: &mut Route, n: i32, projected: bool, check: &mut impl FnMut(Frame)) {
+    let mut executed = 0;
     use crate::glue::factory::shadow::routes::Tracker;
     let mut tracker = Tracker::default();
     let mut arrival = None;
@@ -213,7 +212,6 @@ fn check_forecast(route: &mut Route, n: i32) {
                 s.wake(route.last);
             }
             s.tick(route);
-            s.lines.project_transport();
         })
         .unwrap();
         flush_deferred(0);
@@ -245,6 +243,36 @@ fn check_forecast(route: &mut Route, n: i32) {
                 assert_eq!(route.delivered.len(), 8);
                 assert!(arrival.replace(t).is_none());
             }
+            if projected {
+                executed += tracker.execute(u64::from(t), s);
+                s.lines.project_transport();
+            }
+            let saved: Vec<_> = (0..n)
+                .map(controller)
+                .filter(|&c| !s.is_empty(c))
+                .map(|c| (c, s.export(c).unwrap().to_save()))
+                .collect();
+            let onboard: u32 = saved
+                .iter()
+                .flat_map(|(_, inv)| &inv.items)
+                .map(|item| u32::from(item.count))
+                .sum();
+            assert_eq!(
+                onboard
+                    + route
+                        .delivered
+                        .iter()
+                        .skip(8)
+                        .map(|&v| u32::from(v))
+                        .sum::<u32>(),
+                17
+            );
+            check(Frame {
+                journal: records,
+                saved,
+                transfers: route.transfers,
+                delivered: route.delivered.clone(),
+            });
         })
         .unwrap();
         if route.delivered.len() > 8 {
@@ -258,8 +286,12 @@ fn check_forecast(route: &mut Route, n: i32) {
             );
             assert_eq!(stats.hops, (n - 1) as usize);
             assert_eq!(stats.spans, 2);
+            if !projected {
+                return;
+            }
+            assert!(executed > 0);
             println!(
-                "forecast hops={} spans={} initial={} resumed={} actual={} delivered_at={t} cancelled={} missed={}",
+                "forecast hops={} spans={} initial={} resumed={} actual={} delivered_at={t} cancelled={} missed={} executed={executed}",
                 stats.hops,
                 stats.spans,
                 first_prediction.unwrap(),

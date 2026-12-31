@@ -62,18 +62,31 @@ def connected_transport(log):
     if (lines, transfers, delivered) != (125, 124 * 8, 36) or not 0 < skipped < ticks * lines:
         raise RuntimeError("incomplete connected belt trace")
     forecasts = re.findall(r"forecast hops=(\d+) spans=(\d+) initial=(\d+) resumed=(\d+) "
-                           r"actual=(\d+) delivered_at=(\d+) cancelled=(\d+) missed=(\d+)", log)
+                           r"actual=(\d+) delivered_at=(\d+) cancelled=(\d+) missed=(\d+) executed=(\d+)", log)
     if len(forecasts) != 1:
         raise RuntimeError("missing single-stack forecast")
-    hops, spans, initial, resumed, actual, delivered_at, cancelled, missed = map(int, forecasts[0])
+    hops, spans, initial, resumed, actual, delivered_at, cancelled, missed, executed = map(int, forecasts[0])
     if ((hops, spans, cancelled, missed) != (lines - 1, 2, 1, 0)
-            or resumed != initial + 9 or actual != resumed or delivered_at <= actual):
+            or executed <= 0 or resumed != initial + 9 or actual != resumed or delivered_at <= actual):
         raise RuntimeError("unexpected arrival after drive pause or blocked exit")
     return dict(lines=lines, ticks=ticks, transfers=transfers, delivered=delivered,
                 skipped_line_ticks=skipped,
                 forecast=dict(hops=hops, spans=spans, initial=initial, resumed=resumed,
                               actual=actual, delivered_at=delivered_at, cancelled=cancelled,
-                              missed=missed))
+                              missed=missed, executed=executed))
+
+
+def closed_fuel(log):
+    rows = re.findall(r"closed ticks=(\d+) boundaries=(\d+) stops=(\d+) starts=(\d+) "
+                      r"moved=(\d+) burned=(\d+) tank=(\d+) andesite=(\d+)", log)
+    if len(rows) != 1:
+        raise RuntimeError("missing closed fuel trace")
+    ticks, boundaries, stops, starts, moved, burned, tank, output = map(int, rows[0])
+    if (ticks != 72000 or not 0 < boundaries < ticks or not starts or stops != starts + 1
+            or moved + 1 != burned + tank or tank or output != 10000):
+        raise RuntimeError("closed fuel trace did not conserve fuel or output")
+    return dict(ticks=ticks, boundaries=boundaries, stops=stops, starts=starts,
+                moved=moved, burned=burned, tank=tank, andesite=output)
 
 
 def server_transport(log):
@@ -195,6 +208,8 @@ def main():
         not any(result["mismatches"].values()) for result in data["graph"].values())
     save()
     if args.flow_tests:
+        data["closed_fuel"] = closed_fuel(single_trace(
+            args.flow_tests, args.output / "closed-fuel.txt", "compare_closed_fuel"))
         data["synthetic_transport"] = transport(args.flow_tests, args.output)
         data["synthetic_transport"]["server_free"] = server_transport(single_trace(
             args.flow_tests, args.output / "server-free.txt", "compare_server_transport"))

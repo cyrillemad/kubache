@@ -256,6 +256,20 @@ impl Tracker {
         }
     }
 
+    pub(crate) fn execute(&self, now: u64, s: &mut Store) -> usize {
+        if self.trips.is_empty() {
+            return 0;
+        }
+        s.lines.project_routes(|line, uid| {
+            let trip = self.trips.get(self.watching.get(&line)?)?;
+            let h = trip.hops.front()?;
+            if trip.landing || trip.uid != uid || h.from != line {
+                return None;
+            }
+            u32::try_from(h.at.checked_sub(now)?.checked_sub(1)?).ok()
+        })
+    }
+
     pub(crate) fn cancel(&mut self, line: LineId) {
         if let Some(&id) = self.watching.get(&line) {
             self.drop_trip(id, false);

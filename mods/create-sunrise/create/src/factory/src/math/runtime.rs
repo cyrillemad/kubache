@@ -3,6 +3,8 @@
 use crate::Pos;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod closed;
+pub use closed::{ClosedCircuit, ClosedReport};
 mod fuel;
 pub use fuel::{Burn, Tank};
 mod plant;

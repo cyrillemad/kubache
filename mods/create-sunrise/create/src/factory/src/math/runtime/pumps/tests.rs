@@ -224,3 +224,34 @@ fn empty_source_never_polls_or_mutates_on_invalid_schedule() {
         (1_000_000, 0, c.plant().operation_groups().len() as u64)
     );
 }
+
+#[test]
+fn competing_pumps_respect_order_and_a_stalled_refinery_stays_dry() {
+    let tank = Tank {
+        amount: 3,
+        debt: 0.,
+        rate: 1.,
+    };
+    let second = Pump {
+        controller: B,
+        ..FEED
+    };
+    for (first, last) in [(FEED, second), (second, FEED)] {
+        let mut c = site(100, tank, true).close(vec![first, last]).unwrap();
+        let r = c.advance_to(3).unwrap();
+        assert_eq!((r.stops, r.starts, r.moved, r.burned), (1, 0, 2, 6));
+        assert_eq!(c.motor(first.controller).unwrap().tank.amount, 2);
+        assert_eq!(c.motor(last.controller).unwrap().tank.amount, 0);
+        let r = c.advance_to(1_000_000).unwrap();
+        assert_eq!(
+            (r.boundaries, r.stops, r.starts, r.moved, r.burned),
+            (2, 1, 0, 0, 2)
+        );
+        assert_eq!(c.plant().jobs()[0].finished, 1);
+        assert_eq!(
+            c.plant().jobs()[1].finished,
+            u64::from(first.controller == B)
+        );
+    }
+    assert!(site(100, tank, false).close(vec![FEED, FEED]).is_err());
+}

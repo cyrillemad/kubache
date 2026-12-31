@@ -113,6 +113,51 @@ impl Lines {
         self.project_awake(Self::transport_window)
     }
 
+    /// A confirmed route may cross the final block with a known inserter.
+    /// The actual insertion and every journal deadline still run on the host.
+    pub fn project_routes(&mut self, mut skip: impl FnMut(LineId, Uid) -> Option<u32>) -> usize {
+        self.project_awake(|lines, i| {
+            if lines.items_len[i] != 1 || lines.ending[i] != Some(Ending::Insert) {
+                return None;
+            }
+            let j = lines.items_start[i] as usize;
+            let requested = skip(lines.id(i), lines.uid[j])?;
+            let n = requested
+                .min((MOVED_EVERY - 1).saturating_sub(lines.now.wrapping_sub(lines.moved_at[i])));
+            let shape = lines.shape[i];
+            let points = lines.points[i]?;
+            let speed = lines.speed[i];
+            let len = f32::from(shape.length);
+            let mut pos = lines.pos[j];
+            if n < 2
+                || lines.moved_at[i] == u32::MAX
+                || !lines.queued[i].is_empty()
+                || lines.flags[j] != 0
+                || lines.count[j] == 0
+                || !lines.side[j].is_finite()
+                || points.machines | points.funnels | points.tunnels != 0
+                || shape.slope != Slope::Horizontal
+                || !(2..=32).contains(&shape.length)
+                || !(1.0 / 480.0..0.5).contains(&speed.abs())
+                || !(-1.0..=len + 1.0).contains(&pos)
+            {
+                return None;
+            }
+            // A stale ETA must never skip an insertion. At most 39 additions,
+            // each rounded by <2e-6. Replay only at the rounding boundary.
+            let free = |p| (if speed > 0. { len - p } else { p }) - INSERT_MARGIN;
+            if free(pos) - speed.abs() * (n as f32) < 0.0002 {
+                for _ in 0..n {
+                    if free(pos) < speed.abs() {
+                        return None;
+                    }
+                    pos += speed;
+                }
+            }
+            Some(n)
+        })
+    }
+
     fn project_awake(&mut self, mut window: impl FnMut(&Self, usize) -> Option<u32>) -> usize {
         let mut awake = std::mem::take(&mut self.awake);
         let mut armed = 0;

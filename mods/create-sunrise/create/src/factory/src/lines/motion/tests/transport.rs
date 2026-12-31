@@ -14,6 +14,30 @@ fn belt(speed: f32, positions: &[f32]) -> Rig {
 }
 
 #[test]
+fn route_cannot_skip_a_real_insert_even_with_a_stale_deadline() {
+    for (speed, pos) in [(0.125, 19.), (-0.125, 1.)] {
+        let mut plain = belt(speed, &[pos]);
+        let mut fast = belt(speed, &[pos]);
+        for rig in [&mut plain, &mut fast] {
+            rig.world.ending = Ending::Insert;
+            rig.world.end_takes = 1;
+            rig.tick();
+        }
+        plain.check(&mut fast);
+        assert_eq!(fast.l.project_transport(), 0);
+        assert_eq!(fast.l.project_routes(|_, _| Some(6)), 0);
+        assert_eq!(fast.l.project_routes(|_, _| Some(5)), 1);
+        for _ in 0..6 {
+            plain.tick();
+            fast.tick();
+            plain.check(&mut fast);
+            assert_eq!(plain.world.calls.insert, fast.world.calls.insert);
+        }
+        assert_eq!(fast.world.calls.insert, 1);
+    }
+}
+
+#[test]
 fn exact_frames_and_deadlines_with_interrupts_and_clock_wrap() {
     for speed in [
         1.0_f32 / 480.,

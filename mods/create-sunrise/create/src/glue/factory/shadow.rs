@@ -86,6 +86,18 @@ fn product(key: &str) -> Option<String> {
     })?
 }
 
+pub(super) fn execute_routes(dim: usize, now: u64, s: &mut Store) {
+    static EXEC: OnceLock<bool> = OnceLock::new();
+    if *EXEC.get_or_init(|| std::env::var("KUBACHE_FLOW_EXEC").is_ok_and(|v| v == "1")) {
+        LEVELS.with_borrow(|levels| {
+            if let Some(o) = levels.get(&dim) {
+                let n = o.routes.execute(now, s);
+                crate::glue::probe::count("factory.route_executed", n as u64);
+            }
+        });
+    }
+}
+
 pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, records: &[Record]) {
     let _timing = crate::glue::probe::timer("factory.shadow");
     chests::after_phase(dim, now, s, w, records);

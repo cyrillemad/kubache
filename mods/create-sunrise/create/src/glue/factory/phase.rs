@@ -59,7 +59,7 @@ fn take(noted: &'static std::thread::LocalKey<Noted>, dim: usize) -> Vec<[i32; 3
 }
 
 #[cfg(feature = "math-shadow")]
-fn project_transport(s: &mut Store) {
+fn project_transport(dim: usize, now: u64, s: &mut Store) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !ON.get_or_init(|| std::env::var("KUBACHE_FLOW_SERVER").is_ok_and(|v| v == "1")) {
         return;
@@ -70,7 +70,11 @@ fn project_transport(s: &mut Store) {
         let [travel, _] = s.lines.take_projected_steps();
         count("factory.live_motion_ticks", travel);
     }
-    count("factory.transport_admitted", s.lines.project_transport() as u64);
+    super::shadow::execute_routes(dim, now, s);
+    count(
+        "factory.transport_admitted",
+        s.lines.project_transport() as u64,
+    );
 }
 
 /// The belts' phase of level `lv`'s tick: runs only where a belt items port is installed.
@@ -103,8 +107,6 @@ pub fn run(lv: &mut ServerLevel<'_>) {
         if let Some(mut world) = game_world(lv) {
             bridge::with_store(dim, |s| {
                 s.tick(&mut *world);
-                #[cfg(feature = "math-shadow")]
-                project_transport(s);
             });
         }
     }
@@ -129,6 +131,8 @@ pub fn run(lv: &mut ServerLevel<'_>) {
             }
         });
     }
+    #[cfg(feature = "math-shadow")]
+    bridge::with_store(dim, |s| project_transport(dim, now, s));
     {
         let _t = timer("factory.publish");
         publish(lv, &records);

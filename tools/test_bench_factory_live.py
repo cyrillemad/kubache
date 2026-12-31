@@ -4,8 +4,30 @@ import unittest
 
 from bench_factory_live import (TICKETS, build_route, check_handoffs, drain_cost, paired_stock,
                                 reports, route_stock, stock)
-from bench_factory_suite import (clock_spread, connected_transport, lazy_display,
+from bench_factory_saves import compare, nbt
+from bench_factory_suite import (clock_spread, closed_fuel, connected_transport, lazy_display,
                                  server_transport, summarize)
+
+
+class SaveTest(unittest.TestCase):
+    def test_equal_compounds_keep_type_and_float_bits(self):
+        def root(*entries):
+            return nbt(b"\x0a\0\0" + b"".join(entries) + b"\0")
+
+        zero = b"\x05\0\x01x\0\0\0\0"
+        flag = b"\x01\0\x01y\x01"
+        self.assertEqual(root(zero, flag), root(flag, zero))
+        self.assertNotEqual(root(zero), root(b"\x03" + zero[1:]))
+        self.assertNotEqual(root(zero), root(zero[:4] + b"\x80\0\0\0"))
+        with self.assertRaises(ValueError):
+            root(zero, zero)
+        with self.assertRaises(ValueError):
+            root(zero[:-2])
+
+    def test_removed_position_and_changed_belt_are_both_reported(self):
+        old = ({1: {b"ItemPosition": (5, b"\x3f\0\0\0")}}, {2: 4})
+        new = ({1: {}}, {2: 3})
+        self.assertEqual(compare(old, new), [("entities", 1, ["ItemPosition"]), ("belts", 2, [])])
 
 
 class LiveTest(unittest.TestCase):
@@ -140,16 +162,24 @@ class LiveTest(unittest.TestCase):
         trace = "route lines=125 ticks=12823 transfers=992 delivered=36 skipped_line_ticks=16257"
         base = trace
         trace += ("\nforecast hops=124 spans=2 initial=12520 resumed=12529 actual=12529 "
-                  "delivered_at=12643 cancelled=1 missed=0")
+                  "delivered_at=12643 cancelled=1 missed=0 executed=125")
         self.assertEqual(connected_transport(trace)["transfers"], 992)
         for bad in (base, trace.replace("actual=12529", "actual=12530"),
-                    trace.replace("12643", "12529"), trace.replace("missed=0", "missed=1")):
+                    trace.replace("executed=125", "executed=0"), trace.replace("12643", "12529"), trace.replace("missed=0", "missed=1")):
             with self.assertRaises(RuntimeError):
                 connected_transport(bad)
         for bad in (trace + trace, trace.replace("992", "991"), trace.replace("36", "37"),
                     trace.replace("16257", "0")):
             with self.assertRaises(RuntimeError):
                 connected_transport(bad)
+
+    def test_closed_fuel_keeps_existing_tank_and_completed_output(self):
+        line = ("closed ticks=72000 boundaries=13092 stops=6546 starts=6545 "
+                "moved=19635 burned=19636 tank=0 andesite=10000")
+        self.assertEqual(closed_fuel(line)["starts"], 6545)
+        for bad in (line + line, line.replace("19636", "19635"), line.replace("10000", "9999")):
+            with self.assertRaises(RuntimeError):
+                closed_fuel(bad)
 
     def test_server_transport_requires_both_read_patterns(self):
         first = "server_free read=0 normal_us=100 projected_us=70 skipped=11815\n"

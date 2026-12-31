@@ -88,9 +88,10 @@ pub fn autonomous_ticks(
 }
 
 pub struct Circuit {
-    plant: Plant,
-    motors: BTreeMap<Pos, Motor>,
+    pub(super) plant: Plant,
+    pub(super) motors: BTreeMap<Pos, Motor>,
     plan: Plan,
+    pub(super) bindings: Vec<Option<Pos>>,
 }
 pub struct Prefix {
     pub through: u64,
@@ -105,12 +106,25 @@ impl Circuit {
         bindings: &[Option<Pos>],
         motors: BTreeMap<Pos, Motor>,
     ) -> Option<Self> {
+        if motors.values().any(|m| m.tank.amount == 0) {
+            return None;
+        }
+        Self::bind(plant, bindings, motors)
+    }
+
+    // A dry controller is valid only for a closed circuit with an explicit
+    // restart policy. The conservative prefix API still requires fuel.
+    pub(super) fn bind(
+        plant: Plant,
+        bindings: &[Option<Pos>],
+        motors: BTreeMap<Pos, Motor>,
+    ) -> Option<Self> {
         let mut drives = Vec::new();
         let mut referenced = std::collections::BTreeSet::new();
         for p in bindings {
             drives.push(if let Some(p) = p {
                 let m = motors.get(p)?;
-                if m.tank.amount == 0
+                if m.capacity == 0
                     || m.tank.amount > m.capacity
                     || m.fluid != plant.graph.buffers.get(m.supply)?.key
                 {
@@ -137,6 +151,7 @@ impl Circuit {
             plant,
             motors,
             plan,
+            bindings: bindings.to_vec(),
         })
     }
     fn powered_ticks(&self, ticks: u64) -> Result<u64, Error> {
@@ -465,6 +480,106 @@ mod tests {
             c.motor([1, 0, 0]).unwrap().tank,
             reference.motor([1, 0, 0]).unwrap().tank
         );
+    }
+
+    fn check_closed_fuel(stock: u64, ticks: u64) {
+        use crate::math::runtime::Pump;
+        let feed = Pump {
+            controller: [0; 3],
+            first: 7,
+            every: 11,
+            limit: 3,
+        };
+        let make = || setup_with(stock, 1, 0.4);
+        let mut closed = make().close(vec![feed]).unwrap();
+        let mut reference = make();
+        let mut moved = 0;
+        let mut burned = 0;
+        let mut stops = 0;
+        let mut starts = 0;
+        for t in 1..=ticks {
+            let m = reference.motors.get_mut(&feed.controller).unwrap();
+            let powered = m.tank.amount > 0;
+            if powered {
+                m.tank.debt += m.tank.rate;
+                if m.tank.debt >= 1. {
+                    m.tank.debt -= 1.;
+                    m.tank.amount -= 1;
+                    burned += 1;
+                }
+            }
+            reference.plant.advance_to(t).unwrap();
+            if t >= feed.first && (t - feed.first) % feed.every == 0 {
+                moved += u64::from(reference.transfer(feed.controller, feed.limit).unwrap());
+            }
+            let on = reference.motor(feed.controller).unwrap().tank.amount != 0;
+            starts += u64::from(!powered && on);
+            stops += u64::from(powered && !on);
+            for op in [1, 2] {
+                reference.plant.set_power(op, on).unwrap();
+            }
+        }
+        let report = closed.advance_to(ticks).unwrap();
+        let tank = closed.motor(feed.controller).unwrap().tank;
+        assert_eq!(closed.plant(), reference.plant());
+        assert_eq!(tank, reference.motor(feed.controller).unwrap().tank);
+        assert_eq!(
+            (report.starts, report.stops, report.moved, report.burned),
+            (starts, stops, moved, burned)
+        );
+        assert_eq!(1 + moved, burned + u64::from(tank.amount));
+        assert_eq!(
+            2 * closed.plant().jobs()[0].finished,
+            moved + closed.plant().stocks()[1].available
+        );
+        let output = closed.plant().stocks()[6].available;
+        assert!(output > 0 && starts > 0 && stops > 0 && report.boundaries < ticks);
+        println!(
+            "closed ticks={ticks} boundaries={} stops={stops} starts={starts} moved={moved} burned={burned} tank={} andesite={output}",
+            report.boundaries, tank.amount
+        );
+    }
+
+    #[test]
+    fn resume_with_dry_tank_preserves_work_and_fractional_debt() {
+        use crate::math::runtime::{ClosedCircuit, Pump};
+        let pumps = vec![Pump {
+            controller: [0; 3],
+            first: 7,
+            every: 11,
+            limit: 3,
+        }];
+        let bindings = [None, Some([0; 3]), Some([0; 3])];
+        let make = || setup_with(40, 1, 0.4).close(pumps.clone()).unwrap();
+        let mut full = make();
+        full.advance_to(200).unwrap();
+        let mut first = make();
+        first.advance_to(3).unwrap();
+        let (p, m) = first.into_parts();
+        assert_eq!(m[&[0; 3]].tank.amount, 0);
+        assert!(m[&[0; 3]].tank.debt > 0.);
+        assert!(p.jobs()[1].remaining > 0 && !p.jobs()[1].powered);
+        let mut restored = ClosedCircuit::compile(p, &bindings, m, pumps).unwrap();
+        for end in [3, 6, 7, 8, 50, 200] {
+            restored.advance_to(end).unwrap();
+        }
+        assert_eq!(full.plant(), restored.plant());
+        assert_eq!(
+            full.motor([0; 3]).unwrap().tank,
+            restored.motor([0; 3]).unwrap().tank
+        );
+    }
+
+    #[test]
+    fn fixed_refinery_restarts_two_shared_jobs() {
+        check_closed_fuel(30, 200);
+        check_closed_fuel(30, 1000);
+    }
+
+    #[test]
+    #[ignore = "refinery, shared drive and recipe parity over one hour"]
+    fn compare_closed_fuel() {
+        check_closed_fuel(10000, 72000);
     }
 
     #[test]

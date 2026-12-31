@@ -112,7 +112,7 @@ def reports(log):
         match = re.search(r"\[probe\] [tn] (\S+) ([\d.]+)(?: us/tick ([\d.]+) calls/tick)?", line)
         if match:
             key, value, calls = match.groups()
-            if key in {"factory", "transport.pipe", "post", "post.persist_publish"} or key.startswith(
+            if key in {"factory", "transport.pipe", "transport.dormant", "post", "post.persist_publish"} or key.startswith(
                     ("factory.", "persist.", "entity_data.")):
                 windows[-1][key] = float(value)
                 if calls:
@@ -368,8 +368,11 @@ def run(args, dest, mode):
     prepare(args, dest)
     env = dict(os.environ, SUNRISE_HOME=str(args.home.resolve()), KUBACHE_FACTORY="new",
                KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if mode == "base" else "1",
-               KUBACHE_FLOW_SERVER="1" if mode in ("transport", "route") else "0",
-               KUBACHE_FLOW_ROUTE="1" if mode == "route" else "0",
+               KUBACHE_FLOW_SERVER="1" if mode in ("transport", "route", "plan") else "0",
+               KUBACHE_FLOW_ROUTE="1" if mode in ("route", "plan") else "0",
+               KUBACHE_FLOW_EXEC="1" if mode == "plan" else "0",
+               KUBACHE_SAVE_DELTA="1" if mode in ("incremental", "events", "plan") else "0",
+               KUBACHE_PIPE_EVENTS="1" if mode in ("events", "plan") else "0",
                KUBACHE_MATH_LIVE="press" if mode == "live" else "0", KUBACHE_CREATE_PROBE="1",
                CREATE_DEBUG_LOG="probe.log", SUNRISE_STILL="1")
     env.pop("KUBACHE_MATH_OFFLINE", None)
@@ -388,13 +391,15 @@ def run(args, dest, mode):
     windows = reports(text)
     if mode != "base" and not any("factory.shadow" in row for row in windows):
         raise RuntimeError("missing shadow timer, check build features")
-    if mode == "route" and not any("factory.route" in row for row in windows):
+    if mode in ("route", "plan") and not any("factory.route" in row for row in windows):
         raise RuntimeError("route observation is not running")
     if mode == "live" and not any("factory.live" in row for row in windows):
         raise RuntimeError("live mode is not running")
     if gap and not (split or scarce):
         result["drain"] = drain_cost(text)
-    if route and mode == "route":
+    if route and mode == "plan" and not any(row.get("factory.route_executed", 0) > 0 for row in windows):
+        raise RuntimeError("missing confirmed route execution")
+    if route and mode in ("route", "plan"):
         if (not any("factory.route_matched" in row for row in windows)
                 or any("factory.route_missed" in row for row in windows)):
             raise RuntimeError("isolated belt route did not confirm its forecast")
@@ -439,7 +444,7 @@ def main():
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
                         help="COUNT presses (pairs in paired/split/scarce modes) in loaded air, two per layer")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "transport", "route", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "transport", "route", "incremental", "events", "plan", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
@@ -447,8 +452,8 @@ def main():
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
     modes = set(args.modes)
-    if args.belt_route and (args.press or not modes <= {"base", "shadow", "transport", "route"}):
-        parser.error("use --belt-route without --press and with --modes base, shadow, transport or route")
+    if args.belt_route and (args.press or not modes <= {"base", "shadow", "transport", "route", "incremental", "events", "plan"}):
+        parser.error("use --belt-route without --press and with --modes base, shadow, transport, route, incremental, events or plan")
     if modes.intersection({"paired", "split", "split-control", "scarce", "scarce-control"}) and (
             not args.press or not 10 <= args.supply <= 16 or
             (modes != {"paired"} and not modes <= {"split", "split-control"} and not modes <= {"scarce", "scarce-control"})):

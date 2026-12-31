@@ -32,7 +32,7 @@ impl Pump {
         self.first.checked_add(periods.checked_mul(self.every)?)
     }
 
-    fn next(self, circuit: &Circuit, until: u64) -> Result<Option<u64>, Error> {
+    pub(super) fn next(self, circuit: &Circuit, until: u64) -> Result<Option<u64>, Error> {
         let p = circuit.plant();
         let m = circuit.motor(self.controller).ok_or(Error::UnknownSite)?;
         let ticks = until - p.now();
@@ -91,6 +91,11 @@ impl Circuit {
         if until < self.plant().now() {
             return Err(Error::TimeReversed);
         }
+        self.validate_pumps(pumps)?;
+        self.run_pumped(until, pumps)
+    }
+
+    pub(super) fn validate_pumps(&self, pumps: &[Pump]) -> Result<(), Error> {
         // One confirmed path per controller. Two indistinguishable feeds
         // could count the same pump twice.
         let mut sinks = std::collections::BTreeSet::new();
@@ -103,6 +108,10 @@ impl Circuit {
                 return Err(Error::InvalidTransfer);
             }
         }
+        Ok(())
+    }
+
+    fn run_pumped(&mut self, until: u64, pumps: &[Pump]) -> Result<Pumped, Error> {
         let mut stats = Stats::default();
         let (mut attempts, mut moved) = (0u64, 0u64);
         let mut due = Vec::with_capacity(pumps.len());
