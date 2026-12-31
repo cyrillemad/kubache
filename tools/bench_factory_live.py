@@ -78,6 +78,36 @@ def reports(log):
     return windows
 
 
+def drain_cost(log):
+    """Whole kinetic phase peak includes grouping and dispatch. Solver totals are rounded."""
+    ticks = None
+    total = peak = 0.0
+    windows = 0
+    phase = None
+    peaks = []
+    for line in log.splitlines():
+        header = re.search(r"\[probe\] report over (\d+) server ticks", line)
+        if header:
+            ticks = int(header[1])
+            phase = {}
+        if phase is not None and "[probe] t create::glue::kinetics::Kinetics " in line:
+            phase["peak"] = float(re.search(r"max ([\d.]+) us", line)[1])
+        if "[probe] t factory.offline_settle " not in line:
+            continue
+        sample = re.search(r"offline_settle ([\d.]+) us/tick .* max ([\d.]+) us", line)
+        if not ticks or not sample:
+            raise RuntimeError("missing offline timer or report duration")
+        total += ticks * float(sample[1])
+        peak = max(peak, float(sample[2]))
+        windows += 1
+        peaks.append(phase)
+    if not windows:
+        raise RuntimeError("no offline solver timings")
+    kinetic = max(s["peak"] for s in peaks) if all("peak" in s for s in peaks) else None
+    return dict(solver_total_us_approx=round(total, 1), longest_solver_us=peak,
+                kinetics_peak_us=kinetic, windows=windows)
+
+
 def check_handoffs(log, press):
     """Every control line must publish once, even when totals happen to balance."""
     x, y, z, n = press
@@ -252,6 +282,8 @@ def run(args, dest, mode):
         raise RuntimeError("missing shadow timer, check build features")
     if mode == "live" and not any("factory.live" in row for row in windows):
         raise RuntimeError("live mode is not running")
+    if mode == "offline":
+        result["drain"] = drain_cost(text)
     result.update(mode=mode, press=args.press, supply=args.supply, probe=windows)
     (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(dest.name, [row["mspt"] for row in result["samples"]], flush=True)

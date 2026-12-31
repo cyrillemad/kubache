@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from bench_factory_live import TICKETS, check_handoffs, reports, stock
+from bench_factory_live import TICKETS, check_handoffs, drain_cost, reports, stock
 from bench_factory_suite import summarize
 
 
@@ -50,6 +50,21 @@ class LiveTest(unittest.TestCase):
         for text in (a, a + b + a, a + b.replace("true", "false")):
             with self.assertRaises(RuntimeError):
                 check_handoffs(text, press)
+
+    def test_drain_cost_uses_each_window_duration_and_excludes_other_timers(self):
+        log = """
+[probe] report over 200 server ticks
+[probe] t create::glue::kinetics::Kinetics 11.0 us/tick 1.00 calls/tick max 2031.0 us
+[probe] t factory.offline_settle 10.0 us/tick 0.01 calls/tick max 1997.1 us
+[probe] report over 50 server ticks
+[probe] t factory.offline_settle 20.0 us/tick 0.02 calls/tick max 999.5 us
+[probe] t create::glue::kinetics::Kinetics 25.0 us/tick 1.00 calls/tick max 1100.0 us
+[probe] t factory 50.0 us/tick 1.00 calls/tick max 2200.0 us
+"""
+        self.assertEqual(drain_cost(log), dict(solver_total_us_approx=3000.0,
+                                               longest_solver_us=1997.1, kinetics_peak_us=2031.0, windows=2))
+        with self.assertRaises(RuntimeError):
+            drain_cost("[probe] t factory.offline_settle 3.2 us/tick")
 
     def test_window_values(self):
         log = """

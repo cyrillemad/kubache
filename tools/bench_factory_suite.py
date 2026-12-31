@@ -75,6 +75,7 @@ def main():
         args.supply = 12
         offline = live.run(args, args.output / "offline", "offline")
         data["offline"] = offline["samples"]
+        data["drain"] = offline["drain"]
         save()
         for label, args.press, args.supply in (("world", None, 64), ("single", press, 1),
                                                ("continuous", press, 64)):

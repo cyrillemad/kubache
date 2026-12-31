@@ -112,6 +112,60 @@ fn compose_across_impact_landing_and_release() {
 }
 
 #[test]
+fn simultaneous_drains_share_only_the_projection() {
+    let lane = |x| {
+        let mut t = sample();
+        t.power = Some(vec![1; drive::POWER_FIELDS]);
+        t.shape.controller = [x, 8, 2];
+        t.inlet_pos = [x, 9, 2];
+        t.press_pos = [x, 10, 4];
+        t.route.source = [x, 9, 1];
+        t.route.target = [x, 9, 7];
+        t.supply = 6;
+        t
+    };
+    let a = lane(1);
+    let mut b = lane(3);
+    b.belt.items[0].side_offset = 0.1;
+    b.belt.items[0].angle = 90;
+    b.press.operator.removed = true;
+    let mut different = lane(5);
+    different.cooldown -= 1;
+    let mut blocked = lane(7);
+    blocked.space = 1;
+    let mut owners = parking::Owners::default();
+    owners.unload([0, 0], vec![a, b, different, blocked]);
+    assert_eq!(owners.settle_due(1000), 1);
+    assert_eq!(owners.settle_due(1001), 0);
+    owners.loaded([0, 0]);
+    let ready = owners.take();
+    assert_eq!(ready.len(), 4);
+    for (t, frozen, result) in ready {
+        assert!(frozen);
+        let direct = t.project(1000).unwrap();
+        let cached = result.unwrap();
+        assert_eq!(
+            (
+                cached.taken,
+                cached.given,
+                cached.press,
+                cached.cooldown,
+                cached.settled_at
+            ),
+            (
+                direct.taken,
+                direct.given,
+                direct.press,
+                direct.cooldown,
+                direct.settled_at
+            )
+        );
+        assert!(cached.belt.saved_eq(&direct.belt));
+    }
+    assert!(owners.take().is_empty());
+}
+
+#[test]
 fn unloaded_line_wakes_once_and_keeps_the_original_owner_until_return() {
     for space in [5, 1728] {
         let mut t = sample();

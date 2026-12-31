@@ -4,6 +4,89 @@ use std::collections::{BTreeSet, HashMap};
 
 type Chunk = [i32; 2];
 
+// Only the straight, isolated one-to-one press solver uses this key.
+// Translation, lateral easing and rotation do not affect delivery. Never
+// reuse a result containing a stack, even one waiting for insertion.
+#[derive(Hash, Eq, PartialEq)]
+struct DrainKey {
+    at: u64,
+    next_exit: u64,
+    period: u64,
+    input: String,
+    output: String,
+    supply: u32,
+    space: u32,
+    cooldown: u32,
+    length: u8,
+    segment: u8,
+    moving: i32,
+    facing: u8,
+    extended: bool,
+    positive: bool,
+    speed: u32,
+    rpm: u32,
+    press: (u8, i32, bool, bool),
+    queue: Vec<(u32, bool, bool, i32, Option<i32>, bool)>,
+}
+
+impl DrainKey {
+    fn new(t: &Ticket) -> Option<Self> {
+        let belt = &t.belt;
+        if t.shape.slope != factory::Slope::Horizontal
+            || t.supply as usize + belt.items.len() > t.space as usize
+            || belt.transported().items.len() != belt.items.len()
+        {
+            return None;
+        }
+        let mut queue = Vec::with_capacity(belt.items.len());
+        for i in &belt.items {
+            if i.removing
+                || i.held_externally
+                || i.stalled
+                || i.count != 1
+                || i.progress.is_some()
+                || i.fan != Default::default()
+                || (i.item != t.input && i.item != t.output)
+            {
+                return None;
+            }
+            queue.push((
+                i.position.to_bits(),
+                i.item == t.output,
+                i.locked,
+                i.inserted_at,
+                i.inserted_from.map(|d| d.index()),
+                i.at_funnel,
+            ));
+        }
+        Some(Self {
+            at: t.at,
+            next_exit: t.next_exit,
+            period: t.period,
+            input: t.input.clone(),
+            output: t.output.clone(),
+            supply: t.supply,
+            space: t.space,
+            cooldown: t.cooldown,
+            length: t.shape.length,
+            segment: t.segment,
+            moving: t.moving.index(),
+            facing: t.shape.facing as u8,
+            extended: t.route.extended,
+            positive: belt.positive,
+            speed: t.speed.to_bits(),
+            rpm: t.rpm.to_bits(),
+            press: (
+                t.press.mode.index(),
+                t.press.ticks,
+                t.press.running,
+                t.press.finished,
+            ),
+            queue,
+        })
+    }
+}
+
 impl Route {
     // Horizontal straight belts. The chests are one block beyond the ends.
     pub(in crate::glue::factory::shadow::chests) fn columns(self) -> BTreeSet<Chunk> {
@@ -198,7 +281,9 @@ impl Owners {
 
     // The original ticket remains authoritative. This is a disposable
     // forecast, never an inventory or a second source of checkpoint data.
-    pub(super) fn settle_due(&mut self, now: u64) {
+    pub(super) fn settle_due(&mut self, now: u64) -> usize {
+        let mut drains = HashMap::<DrainKey, ResultLine>::new();
+        let mut reused = 0;
         while let Some(&(at, c)) = self.alarms.first() {
             if at > now {
                 break;
@@ -209,6 +294,17 @@ impl Owners {
             if !e.frozen || self.ready.contains(&c) {
                 continue;
             }
+            let key = DrainKey::new(&e.ticket);
+            if let Some(r) = key.as_ref().and_then(|k| drains.get(k)) {
+                let mut result = r.clone();
+                // Basin state belongs to this press and is not advanced by a belt stroke.
+                result.press.operator = e.ticket.press.operator;
+                e.settled = Some(result);
+                reused += 1;
+                crate::glue::probe::count("factory.offline_reused", 1);
+                crate::glue::probe::count("factory.offline_settled", 1);
+                continue;
+            }
             let _timer = crate::glue::probe::timer("factory.offline_settle");
             // Run until proven quiescence. The solver bounds work between
             // deliveries and rejects any discrepancy with the batch clock.
@@ -216,10 +312,17 @@ impl Owners {
                 .ticket
                 .project(u64::MAX)
                 .filter(|r| r.settled_at.is_some());
-            if e.settled.is_some() {
+            if let Some(r) = &e.settled {
+                if let Some(key) = key
+                    && r.belt.is_empty()
+                    && r.taken == e.ticket.supply
+                {
+                    drains.insert(key, r.clone());
+                }
                 crate::glue::probe::count("factory.offline_settled", 1);
             }
         }
+        reused
     }
 
     pub(super) fn take(&mut self) -> Vec<(Ticket, bool, Option<ResultLine>)> {
