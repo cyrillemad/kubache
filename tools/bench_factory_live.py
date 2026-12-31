@@ -66,11 +66,49 @@ def rig(cmd, x, y, z, phase, supply, reverse=False, split=False):
         cmd(f"item replace block {x} {y+1} {z+11 if reverse else z-1} container.0 with minecraft:iron_ingot {2 * supply - 1 if split else supply}")
 
 
+# A 15-block footprint including both chests, entirely within one chunk
+# when started at local z=1. The two outer belts have funnels. Only the
+# three plain middle belts may participate in a forecast.
+ROUTE_SPANS = ((0, 2), (2, 3), (5, 3), (8, 3), (11, 2))
+
+
+def build_route(cmd, sprint, site):
+    x, y, z = site
+    for start, length in ROUTE_SPANS:
+        for i in range(length):
+            part = "start" if i == 0 else "end" if i == length - 1 else "middle"
+            cmd(f"setblock {x} {y} {z+start+i} create:belt[part={part},facing=south,slope=horizontal]")
+        cmd(f"setblock {x-1} {y} {z+start} create:creative_motor[facing=east]")
+    cmd(f"setblock {x} {y+1} {z-1} minecraft:chest[facing=south]")
+    cmd(f"setblock {x} {y+1} {z+13} minecraft:chest[facing=north]")
+    sprint(10)
+    cmd(f"setblock {x} {y+1} {z+12} create:andesite_belt_funnel[facing=north,shape=retracted,powered=false]")
+    cmd(f"setblock {x} {y+1} {z} create:andesite_belt_funnel[facing=south,shape=pushing,powered=false]")
+    sprint(10)
+
+
+def route_stock(cmd, wait, site, sent):
+    x, y, z = site
+    ends = (z - 1, z + 13)
+    for pos in ends:
+        cmd(f"data get block {x} {y+1} {pos} Items")
+    for start, length in ROUTE_SPANS:
+        cmd(f"create_debug belts {x} {y} {z+start} {x} {y} {z+start+length-1}")
+    source, target = [chest_count(wait, x, y, pos, "minecraft:iron_ingot") for pos in ends]
+    belts = [sum(belt_counts(wait, x, y, z + start).values()) for start, _ in ROUTE_SPANS]
+    if source or any(belts) or target != sent:
+        raise RuntimeError(f"route expected {sent} delivered, got {source=} {belts=} {target=}")
+    return dict(source=source, target=target, belts=belts)
+
+
 def reports(log):
     windows = []
     for line in log.splitlines():
         if "[probe] report over" in line:
             windows.append({})
+        peak = re.search(r"\[probe\] peak factory\.route_eta_ticks (\d+)", line)
+        if peak:
+            windows[-1]["factory.route_eta_ticks.peak"] = int(peak[1])
         match = re.search(r"\[probe\] [tn] (\S+) ([\d.]+)(?: us/tick ([\d.]+) calls/tick)?", line)
         if match:
             key, value, calls = match.groups()
@@ -200,7 +238,7 @@ def paired_stock(cmd, wait, press, supply, split=False, scarce=False):
 TICKETS = r"holding (\d+)(?: of max \d+)? chunks"
 
 
-def execute(proc, log, press, supply, gap=False, paired=False, split=False, scarce=False):
+def execute(proc, log, press, supply, gap=False, paired=False, split=False, scarce=False, route=None):
     lines = queue.Queue()
 
     def consume():
@@ -249,6 +287,8 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
         cmd("tick freeze")
         initial = stats()
         sprint(200)
+        if route:
+            build_route(cmd, sprint, route)
         if press:
             x, y, z, count = press
             for phase in range(3):
@@ -264,10 +304,12 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
                 if phase < 2:
                     sprint(10)
         warm = stats()
-        if warm["tick"] - initial["tick"] != (220 if press else 200):
+        if warm["tick"] - initial["tick"] != (220 if press or route else 200):
             raise RuntimeError("unexpected warm-up length")
         samples = []
-        if gap or split or scarce:
+        if route:
+            windows = [600] * 3
+        elif gap or split or scarce:
             # The two ticket changes happen only on a disposable save.
             windows = [600, 2400, 240]
         else:
@@ -278,6 +320,9 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
                 mode = "standard" if i == 1 else "always-active"
                 cmd(f"create_chunkload mode {mode}")
                 wait(f"Chunk loading mode {mode}")
+            if route:
+                x, y, z = route
+                cmd(f"item replace block {x} {y+1} {z-1} container.0 with minecraft:iron_ingot 1")
             expected += ticks
             cost = sprint(ticks)
             state = stats()
@@ -285,6 +330,8 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
                 raise RuntimeError("unexpected game time or inactive ledger")
             if gap and i == 1 and state["tickets"]:
                 raise RuntimeError("Create did not release all tickets")
+            if route:
+                state["stock"] = route_stock(cmd, wait, route, i + 1)
             if press and not (gap and i == 1):
                 state["stock"] = (paired_stock(cmd, wait, press, supply, split, scarce) if paired
                                   else stock(cmd, wait, press, supply))
@@ -317,9 +364,12 @@ def run(args, dest, mode):
     scarce = mode in ("scarce", "scarce-control")
     paired = mode == "paired" or split or scarce
     gap = mode in ("offline", "paired", "split", "scarce")
+    route = getattr(args, "belt_route", None)
     prepare(args, dest)
     env = dict(os.environ, SUNRISE_HOME=str(args.home.resolve()), KUBACHE_FACTORY="new",
                KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if mode == "base" else "1",
+               KUBACHE_FLOW_SERVER="1" if mode in ("transport", "route") else "0",
+               KUBACHE_FLOW_ROUTE="1" if mode == "route" else "0",
                KUBACHE_MATH_LIVE="press" if mode == "live" else "0", KUBACHE_CREATE_PROBE="1",
                CREATE_DEBUG_LOG="probe.log", SUNRISE_STILL="1")
     env.pop("KUBACHE_MATH_OFFLINE", None)
@@ -330,7 +380,7 @@ def run(args, dest, mode):
     with (dest / "server.log").open("w", encoding="utf8", buffering=1) as log:
         with subprocess.Popen(command, cwd=dest, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace") as proc:
-            result = execute(proc, log, args.press, args.supply, gap, paired, split, scarce)
+            result = execute(proc, log, args.press, args.supply, gap, paired, split, scarce, route)
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
     probe = dest / "sunrise-mod-data/create/probe.log"
@@ -338,11 +388,19 @@ def run(args, dest, mode):
     windows = reports(text)
     if mode != "base" and not any("factory.shadow" in row for row in windows):
         raise RuntimeError("missing shadow timer, check build features")
+    if mode == "route" and not any("factory.route" in row for row in windows):
+        raise RuntimeError("route observation is not running")
     if mode == "live" and not any("factory.live" in row for row in windows):
         raise RuntimeError("live mode is not running")
     if gap and not (split or scarce):
         result["drain"] = drain_cost(text)
+    if route and mode == "route":
+        if (not any("factory.route_matched" in row for row in windows)
+                or any("factory.route_missed" in row for row in windows)):
+            raise RuntimeError("isolated belt route did not confirm its forecast")
     result.update(mode=mode, press=args.press, supply=args.supply, probe=windows)
+    if route:
+        result["belt_route"] = route
     (dest / "result.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(dest.name, [row["mspt"] for row in result["samples"]], flush=True)
     if gap:
@@ -376,10 +434,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--belt-route", type=int, nargs=3, metavar=("X", "Y", "Z"),
+                        help="five aligned belts on a disposable copy, first controller in loaded air")
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
                         help="COUNT presses (pairs in paired/split/scarce modes) in loaded air, two per layer")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "transport", "route", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
@@ -387,6 +447,8 @@ def main():
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
     modes = set(args.modes)
+    if args.belt_route and (args.press or not modes <= {"base", "shadow", "transport", "route"}):
+        parser.error("use --belt-route without --press and with --modes base, shadow, transport or route")
     if modes.intersection({"paired", "split", "split-control", "scarce", "scarce-control"}) and (
             not args.press or not 10 <= args.supply <= 16 or
             (modes != {"paired"} and not modes <= {"split", "split-control"} and not modes <= {"scarce", "scarce-control"})):

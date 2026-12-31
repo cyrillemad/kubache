@@ -169,7 +169,7 @@ pub fn block_changed(dim: usize, pos: [i32; 3]) {
 }
 
 /// The controller of the live belt with a segment at `pos`.
-fn controller_at(w: &CreateWorld, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
+pub(super) fn controller_at(w: &CreateWorld, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
     let d = &w.dims[dim];
     let c = d.belt_of.get(&pos).copied().unwrap_or(pos);
     d.belts.contains_key(&c).then_some(c)

@@ -61,8 +61,19 @@ def connected_transport(log):
     lines, ticks, transfers, delivered, skipped = map(int, rows[0])
     if (lines, transfers, delivered) != (125, 124 * 8, 36) or not 0 < skipped < ticks * lines:
         raise RuntimeError("incomplete connected belt trace")
+    forecasts = re.findall(r"forecast hops=(\d+) spans=(\d+) initial=(\d+) resumed=(\d+) "
+                           r"actual=(\d+) delivered_at=(\d+) cancelled=(\d+) missed=(\d+)", log)
+    if len(forecasts) != 1:
+        raise RuntimeError("missing single-stack forecast")
+    hops, spans, initial, resumed, actual, delivered_at, cancelled, missed = map(int, forecasts[0])
+    if ((hops, spans, cancelled, missed) != (lines - 1, 2, 1, 0)
+            or resumed != initial + 9 or actual != resumed or delivered_at <= actual):
+        raise RuntimeError("unexpected arrival after drive pause or blocked exit")
     return dict(lines=lines, ticks=ticks, transfers=transfers, delivered=delivered,
-                skipped_line_ticks=skipped)
+                skipped_line_ticks=skipped,
+                forecast=dict(hops=hops, spans=spans, initial=initial, resumed=resumed,
+                              actual=actual, delivered_at=delivered_at, cancelled=cancelled,
+                              missed=missed))
 
 
 def server_transport(log):

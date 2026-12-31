@@ -171,10 +171,107 @@ fn run(n: i32, projected: bool, mut check: impl FnMut(Frame)) -> (u32, u64) {
         if route.delivered.len() == 8 {
             assert!(route.delivered.iter().copied().eq(1..=8));
             assert_eq!(route.transfers, (n as usize - 1) * 8);
+            if projected {
+                check_forecast(&mut route, n);
+            }
             return (t + 1, skipped);
         }
     }
     panic!("route stalled after {} transfers", route.transfers);
+}
+
+/// Use the observations left by the preceding batch. One new stack has
+/// the whole route to itself. Pause it on the first section, and close
+/// the sink after the confirmed arrival on the last section.
+fn check_forecast(route: &mut Route, n: i32) {
+    use crate::glue::factory::shadow::routes::Tracker;
+    let mut tracker = Tracker::default();
+    let mut arrival = None;
+    let mut first_prediction = None;
+    route.blocked_at = None;
+    let transfers = route.transfers;
+    for t in 0..(n as u32 * 110 + 300) {
+        route.tick = t;
+        with_store(0, |s| {
+            if t == 0 {
+                let mut item = Item::new("minecraft:cobblestone", 17, 0, false);
+                item.position = 0.5;
+                item.inserted_from = Some(Dir::Up);
+                assert!(s.tx_insert(controller(0), 0, Dir::South, item));
+            }
+            if t == 43 || t == 52 {
+                s.set_speed(controller(0), if t == 43 { 0. } else { 96. / 480. });
+            }
+            if arrival.is_some() && route.open && route.blocked_at.is_none() {
+                route.open = false;
+                s.wake(route.last);
+            }
+            if route.blocked_at.is_some_and(|at| t == at + 16) {
+                assert_eq!(route.delivered.len(), 8);
+                assert_eq!(s.export(route.last).unwrap().to_save().items[0].count, 17);
+                route.open = true;
+                s.wake(route.last);
+            }
+            s.tick(route);
+            s.lines.project_transport();
+        })
+        .unwrap();
+        flush_deferred(0);
+        with_store(0, |s| {
+            let records = s.take_records();
+            tracker.observe(u64::from(t), s, &route.world, 0, &records);
+            if t == 0 {
+                assert_eq!(tracker.stats.started, 1);
+                first_prediction = Some(tracker.stats.arrival);
+                let mut missing = Tracker::default();
+                missing.observe(0, s, &route.world, 0, &records);
+                missing.observe(missing.stats.arrival, s, &route.world, 0, &[]);
+                assert_eq!(missing.stats.missed, 1);
+                let mut changed = Tracker::default();
+                changed.observe(0, s, &route.world, 0, &records);
+                changed.cancel(s.line_of(controller(n / 2)).unwrap());
+                changed.observe(changed.stats.arrival, s, &route.world, 0, &[]);
+                assert_eq!((changed.stats.cancelled, changed.stats.missed), (1, 0));
+            }
+            if t == 52 {
+                assert_eq!(tracker.stats.arrival, first_prediction.unwrap() + 9);
+            }
+            if records.iter().any(|r| {
+                matches!(r,Record::Inserted {line,count:17,..}
+                if Some(*line) == s.line_of(route.last))
+            }) {
+                assert_eq!(tracker.stats.arrival, u64::from(t));
+                assert_eq!(tracker.stats.matched, 1);
+                assert_eq!(route.delivered.len(), 8);
+                assert!(arrival.replace(t).is_none());
+            }
+        })
+        .unwrap();
+        if route.delivered.len() > 8 {
+            assert_eq!(route.delivered[8], 17);
+            assert!(route.blocked_at.is_some());
+            assert_eq!(route.transfers - transfers, (n - 1) as usize);
+            let stats = tracker.stats;
+            assert_eq!(
+                (stats.started, stats.cancelled, stats.matched, stats.missed),
+                (2, 1, 1, 0)
+            );
+            assert_eq!(stats.hops, (n - 1) as usize);
+            assert_eq!(stats.spans, 2);
+            println!(
+                "forecast hops={} spans={} initial={} resumed={} actual={} delivered_at={t} cancelled={} missed={}",
+                stats.hops,
+                stats.spans,
+                first_prediction.unwrap(),
+                stats.arrival,
+                arrival.unwrap(),
+                stats.cancelled,
+                stats.missed
+            );
+            return;
+        }
+    }
+    panic!("single stack stalled");
 }
 
 fn compare(n: i32) {

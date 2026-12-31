@@ -2,7 +2,8 @@
 import re
 import unittest
 
-from bench_factory_live import TICKETS, check_handoffs, drain_cost, paired_stock, reports, stock
+from bench_factory_live import (TICKETS, build_route, check_handoffs, drain_cost, paired_stock,
+                                reports, route_stock, stock)
 from bench_factory_suite import (clock_spread, connected_transport, lazy_display,
                                  server_transport, summarize)
 
@@ -114,9 +115,37 @@ class LiveTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             measure("")
 
+    def test_five_belts_in_one_chunk_and_no_residual_items(self):
+        site = (139, 170, -350)
+        commands, steps = [], []
+        build_route(commands.append, steps.append, site)
+        self.assertEqual(steps, [10, 10])
+        self.assertEqual(sum("create:belt[" in c for c in commands), 13)
+        self.assertEqual(sum("create:creative_motor" in c for c in commands), 5)
+        for command in commands:
+            _, x, _, z, _ = command.split()
+            self.assertEqual((int(x) // 16, int(z) // 16), (8, -22))
+
+        def check(last_belt):
+            lines = iter(["139, 171, -351 has the following block data: []",
+                          '139, 171, -337 has the following block data: [{id: "minecraft:iron_ingot", count: 2}]',
+                          *(["belts 1: "] * 4), "belts 1: " + last_belt])
+            return route_stock(commands.append, lambda p: re.search(p, next(lines)), site, 2)
+
+        self.assertEqual(check("")["target"], 2)
+        with self.assertRaises(RuntimeError):
+            check("minecraft:iron_ingot x1")
+
     def test_connected_route_requires_every_handoff_and_stack(self):
         trace = "route lines=125 ticks=12823 transfers=992 delivered=36 skipped_line_ticks=16257"
+        base = trace
+        trace += ("\nforecast hops=124 spans=2 initial=12520 resumed=12529 actual=12529 "
+                  "delivered_at=12643 cancelled=1 missed=0")
         self.assertEqual(connected_transport(trace)["transfers"], 992)
+        for bad in (base, trace.replace("actual=12529", "actual=12530"),
+                    trace.replace("12643", "12529"), trace.replace("missed=0", "missed=1")):
+            with self.assertRaises(RuntimeError):
+                connected_transport(bad)
         for bad in (trace + trace, trace.replace("992", "991"), trace.replace("36", "37"),
                     trace.replace("16257", "0")):
             with self.assertRaises(RuntimeError):
@@ -153,12 +182,13 @@ class LiveTest(unittest.TestCase):
 [main] [probe] report over 200 server ticks
 [main] [probe] t factory.graph_update 1.5 us/tick 0.01 calls/tick max 300.1 us
 [main] [probe] n factory.live_motion_ticks 7.01/tick
+[main] [probe] peak factory.route_eta_ticks 12520
 [main] [probe] report over 200 server ticks
 [main] [probe] t factory 15.1 us/tick 1.00 calls/tick max 800.0 us
 """
         self.assertEqual(reports(log), [
             {"factory.graph_update": 1.5, "factory.graph_update.calls": 0.01,
-             "factory.live_motion_ticks": 7.01}, {"factory": 15.1, "factory.calls": 1.0}])
+             "factory.live_motion_ticks": 7.01, "factory.route_eta_ticks.peak": 12520}, {"factory": 15.1, "factory.calls": 1.0}])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ mod detached;
 pub mod exchange;
 pub mod partition;
 pub mod runtime;
+pub mod transport;
 pub use detached::Detached;
 mod press;
 pub use press::{isolated_press, isolated_press_at, press_path};
