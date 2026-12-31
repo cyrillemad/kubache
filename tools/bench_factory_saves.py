@@ -109,18 +109,23 @@ def compare(before, after):
     return diff
 
 
+def read_seeds(path):
+    seeds = set()
+    for line in path.read_text(encoding="utf8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            dim, x, z = line.split()
+            if not all(p.isidentifier() for p in dim.split(":")) or dim.count(":") != 1:
+                raise ValueError(f"unsupported dimension {dim}")
+            seeds.add((dim, int(x), int(z)))
+    return seeds
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--seeds", required=True, type=Path)
     args = parser.parse_args()
-    seeds = set()
-    for line in args.seeds.read_text(encoding="utf8").splitlines():
-        if line.strip() and not line.startswith("#"):
-            dim, x, z = line.split()
-            if not all(p.isidentifier() for p in dim.split(":")) or dim.count(":") != 1:
-                parser.error(f"unsupported dimension {dim}")
-            seeds.add((dim, int(x), int(z)))
+    seeds = read_seeds(args.seeds)
     runs = sorted(p.parent for p in args.output.glob("*/result.json"))
     if len(runs) < 2:
         parser.error("need two completed runs of the same scenario")

@@ -18,8 +18,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn incremental() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("KUBACHE_SAVE_DELTA").is_ok_and(|v| v == "1"))
+    super::factory::profile::settings().save_delta
 }
 
 type Patches = BTreeMap<(usize, [i32; 2]), BTreeMap<[i32; 3], (create_engine::Block, Compound)>>;
@@ -181,16 +180,24 @@ pub fn flush(lv: &mut ServerLevel<'_>, systems: &[&dyn Subsystem]) {
             if UNSAVED.with_borrow(|u| u.contains(&(dim, chunk))) {
                 continue;
             }
-            if !lv.in_place()
-                || !lv
+            let loaded = lv.in_place()
+                && lv
                     .level
                     .chunk_ref(&*lv.host, chunk)
-                    .is_some_and(|c| c.loaded(&*lv.host))
-                || !super::entity_data::patch_mechanisms(lv, chunk, entries)
-            {
-                mark_unsaved(dim, chunk);
-            } else {
-                super::chunkload::note_work(dim, chunk);
+                    .is_some_and(|c| c.loaded(&*lv.host));
+            let changed = loaded
+                .then(|| super::entity_data::patch_mechanisms(lv, chunk, entries))
+                .flatten();
+            match changed {
+                None => {
+                    super::factory::profile::fallback();
+                    mark_unsaved(dim, chunk);
+                }
+                Some(0) => (),
+                Some(n) => {
+                    super::factory::profile::patched(n);
+                    super::chunkload::note_work(dim, chunk);
+                }
             }
         }
     }

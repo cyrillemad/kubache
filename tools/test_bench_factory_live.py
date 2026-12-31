@@ -3,7 +3,7 @@ import re
 import unittest
 
 from bench_factory_live import (TICKETS, build_route, check_handoffs, drain_cost, paired_stock,
-                                reports, route_stock, stock)
+                                reports, route_stock, stock, verify_profile)
 from bench_factory_saves import compare, nbt
 from bench_factory_suite import (clock_spread, closed_fuel, connected_transport, lazy_display,
                                  server_transport, summarize)
@@ -157,6 +157,39 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(check("")["target"], 2)
         with self.assertRaises(RuntimeError):
             check("minecraft:iron_ingot x1")
+
+    def test_restart_requires_exactly_one_ingot_in_transit(self):
+        def check(on_belt):
+            lines = iter(["139, 171, -351 has the following block data: []",
+                          "139, 171, -337 has the following block data: []",
+                          "belts 1: ", "belts 1: " + on_belt, *(["belts 1: "] * 3)])
+            return route_stock(lambda _: None, lambda p: re.search(p, next(lines)),
+                               (139, 170, -350), 1, travelling=1)
+
+        self.assertEqual(check("minecraft:iron_ingot x1")["belts"], [0, 1, 0, 0, 0])
+        for bad in ("", "minecraft:iron_ingot x2", "create:iron_sheet x1"):
+            with self.assertRaises(RuntimeError):
+                check(bad)
+
+    def test_profile_reports_both_switches_and_clean_rollback(self):
+        commands = []
+
+        def run(line, expected="efficient"):
+            return verify_profile(commands.append, lambda p: re.search(p, line), expected)
+
+        line = ("factory profile=efficient save_delta=1 pipe_events=1 belts=new "
+                "patched=450 fallback=1 skipped=13000")
+        self.assertEqual(run(line)["patched"], 450)
+        self.assertEqual(commands, ["create_debug factory"])
+        for bad in (line.replace("pipe_events=1", "pipe_events=0"),
+                    line.replace("save_delta=1", "save_delta=0"), line.replace("new", "old")):
+            with self.assertRaises(RuntimeError):
+                run(bad)
+        off = ("factory profile=standard save_delta=0 pipe_events=0 belts=new "
+               "patched=0 fallback=0 skipped=0")
+        self.assertEqual(run(off, "standard")["skipped"], 0)
+        with self.assertRaises(RuntimeError):
+            run(off.replace("skipped=0", "skipped=2"), "standard")
 
     def test_connected_route_requires_every_handoff_and_stack(self):
         trace = "route lines=125 ticks=12823 transfers=992 delivered=36 skipped_line_ticks=16257"

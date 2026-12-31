@@ -203,8 +203,7 @@ pub(crate) fn tick_pipes(lv: &mut ServerLevel<'_>) {
 }
 
 fn event_pipes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("KUBACHE_PIPE_EVENTS").is_ok_and(|v| v == "1"))
+    crate::glue::factory::profile::settings().pipe_events
 }
 
 /// FluidTransportBehaviour.tick on this block entity's registration turn.
@@ -217,6 +216,7 @@ pub(crate) fn tick_transport_pipe(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             && d.fluid_transport
                 .can_skip_turn(pos, Some(d.kinetics.speed_revision()))
         {
+            crate::glue::factory::profile::skipped();
             crate::glue::probe::count("transport.dormant", 1);
             return false;
         }

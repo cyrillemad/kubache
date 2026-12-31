@@ -87,7 +87,7 @@ def build_route(cmd, sprint, site):
     sprint(10)
 
 
-def route_stock(cmd, wait, site, sent):
+def route_stock(cmd, wait, site, sent, travelling=0):
     x, y, z = site
     ends = (z - 1, z + 13)
     for pos in ends:
@@ -95,9 +95,12 @@ def route_stock(cmd, wait, site, sent):
     for start, length in ROUTE_SPANS:
         cmd(f"create_debug belts {x} {y} {z+start} {x} {y} {z+start+length-1}")
     source, target = [chest_count(wait, x, y, pos, "minecraft:iron_ingot") for pos in ends]
-    belts = [sum(belt_counts(wait, x, y, z + start).values()) for start, _ in ROUTE_SPANS]
-    if source or any(belts) or target != sent:
-        raise RuntimeError(f"route expected {sent} delivered, got {source=} {belts=} {target=}")
+    stacks = [belt_counts(wait, x, y, z + start) for start, _ in ROUTE_SPANS]
+    if any(set(items) - {"minecraft:iron_ingot"} for items in stacks):
+        raise RuntimeError(f"unexpected route product {stacks}")
+    belts = [sum(items.values()) for items in stacks]
+    if source or sum(belts) != travelling or target != sent - travelling:
+        raise RuntimeError(f"route expected {sent=} {travelling=}, got {source=} {belts=} {target=}")
     return dict(source=source, target=target, belts=belts)
 
 
@@ -238,7 +241,21 @@ def paired_stock(cmd, wait, press, supply, split=False, scarce=False):
 TICKETS = r"holding (\d+)(?: of max \d+)? chunks"
 
 
-def execute(proc, log, press, supply, gap=False, paired=False, split=False, scarce=False, route=None):
+def verify_profile(cmd, wait, expected):
+    cmd("create_debug factory")
+    match = wait(r"factory profile=(\w+) save_delta=(\d) pipe_events=(\d) belts=(\w+) "
+                 r"patched=(\d+) fallback=(\d+) skipped=(\d+)")
+    name, save, pipes, belts, changed, fallback, skipped = match.groups()
+    flag = "1" if expected == "efficient" else "0"
+    if (name, save, pipes, belts) != (expected, flag, flag, "new"):
+        raise RuntimeError(f"expected {expected} on new belts, got {match[0]}")
+    if name == "standard" and any(map(int, [changed, fallback, skipped])):
+        raise RuntimeError("standard profile performed optimized work")
+    return dict(name=name, patched=int(changed), fallback=int(fallback), skipped=int(skipped))
+
+
+def execute(proc, log, press, supply, gap=False, paired=False, split=False, scarce=False, route=None,
+            profile=None, switch=False, resume=None):
     lines = queue.Queue()
 
     def consume():
@@ -286,6 +303,19 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
         wait(r"Done \(")
         cmd("tick freeze")
         initial = stats()
+        if resume is not None:
+            if initial["tick"] != resume["tick"]:
+                raise RuntimeError("restart at unexpected game time")
+            cost = sprint(500)
+            end = stats()
+            if (end["tick"] != initial["tick"] + 500 or end["checks"] <= initial["checks"]
+                    or not end["tickets"] or end["tickets"] != resume["tickets"]):
+                raise RuntimeError(f"restart coverage changed {initial=} {end=}")
+            end["stock"] = route_stock(cmd, wait, route, 1)
+            active = verify_profile(cmd, wait, profile)
+            cmd("save-all flush")
+            wait("Saved the game")
+            return dict(initial=initial, end=end, profile=active, mspt=cost)
         sprint(200)
         if route:
             build_route(cmd, sprint, route)
@@ -307,7 +337,9 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
         if warm["tick"] - initial["tick"] != (220 if press or route else 200):
             raise RuntimeError("unexpected warm-up length")
         samples = []
-        if route:
+        if switch:
+            windows = [100]
+        elif route:
             windows = [600] * 3
         elif gap or split or scarce:
             # The two ticket changes happen only on a disposable save.
@@ -331,7 +363,7 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
             if gap and i == 1 and state["tickets"]:
                 raise RuntimeError("Create did not release all tickets")
             if route:
-                state["stock"] = route_stock(cmd, wait, route, i + 1)
+                state["stock"] = route_stock(cmd, wait, route, i + 1, travelling=int(switch))
             if press and not (gap and i == 1):
                 state["stock"] = (paired_stock(cmd, wait, press, supply, split, scarce) if paired
                                   else stock(cmd, wait, press, supply))
@@ -343,9 +375,12 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
             samples.append(dict(state, ticks=ticks, mspt=cost))
         if press and any(lane["target"] == 0 for lane in samples[-1]["stock"]):
             raise RuntimeError("at least one press delivered no sheets")
+        result = dict(initial=initial, warm=warm, samples=samples)
+        if profile:
+            result["profile"] = verify_profile(cmd, wait, profile)
         cmd("save-all flush")
         wait("Saved the game")
-        return dict(initial=initial, warm=warm, samples=samples)
+        return result
     finally:
         if proc.poll() is None:
             try:
@@ -359,15 +394,19 @@ def execute(proc, log, press, supply, gap=False, paired=False, split=False, scar
                 proc.wait(10)
         reader.join(5)
 
-def run(args, dest, mode):
+
+def run(args, dest, mode, resume=None):
     split = mode in ("split", "split-control")
     scarce = mode in ("scarce", "scarce-control")
     paired = mode == "paired" or split or scarce
     gap = mode in ("offline", "paired", "split", "scarce")
     route = getattr(args, "belt_route", None)
-    prepare(args, dest)
+    switch = getattr(args, "switch_profile", False)
+    if resume is None:
+        prepare(args, dest)
+    profile = {"base": "standard", "efficient": "efficient"}.get(mode)
     env = dict(os.environ, SUNRISE_HOME=str(args.home.resolve()), KUBACHE_FACTORY="new",
-               KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if mode == "base" else "1",
+               KUBACHE_FACTORY_LEDGER="1", KUBACHE_MATH_SHADOW="0" if profile else "1",
                KUBACHE_FLOW_SERVER="1" if mode in ("transport", "route", "plan") else "0",
                KUBACHE_FLOW_ROUTE="1" if mode in ("route", "plan") else "0",
                KUBACHE_FLOW_EXEC="1" if mode == "plan" else "0",
@@ -375,21 +414,36 @@ def run(args, dest, mode):
                KUBACHE_PIPE_EVENTS="1" if mode in ("events", "plan") else "0",
                KUBACHE_MATH_LIVE="press" if mode == "live" else "0", KUBACHE_CREATE_PROBE="1",
                CREATE_DEBUG_LOG="probe.log", SUNRISE_STILL="1")
+    env.pop("KUBACHE_FACTORY_PROFILE", None)
+    if profile:
+        env["KUBACHE_FACTORY_PROFILE"] = profile
     env.pop("KUBACHE_MATH_OFFLINE", None)
     if gap:
         env["KUBACHE_MATH_OFFLINE"] = "closed"
+    if resume is not None:
+        # Exercise the shipped counters without the timing probe. Keep both
+        # legacy switches opposite to the profile to check explicit overrides.
+        env["KUBACHE_CREATE_PROBE"] = "0"
+        env["KUBACHE_PIPE_EVENTS"] = env["KUBACHE_SAVE_DELTA"] = "1" if mode == "base" else "0"
     command = [str(args.game.resolve()), "--resources", str(args.resources.resolve()),
                "--dedicated", "--nogui", "--port", "28744", "--world", "world"]
-    with (dest / "server.log").open("w", encoding="utf8", buffering=1) as log:
+    check_profile = mode == "efficient" or "efficient" in getattr(args, "modes", ())
+    log_name = "restart.log" if resume is not None else "server.log"
+    with (dest / log_name).open("w", encoding="utf8", buffering=1) as log:
         with subprocess.Popen(command, cwd=dest, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace") as proc:
-            result = execute(proc, log, args.press, args.supply, gap, paired, split, scarce, route)
+            result = execute(proc, log, args.press, args.supply, gap, paired, split, scarce, route,
+                             profile=profile if check_profile else None, switch=switch, resume=resume)
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
+    if resume is not None:
+        (dest / "restart.json").write_text(json.dumps(result, indent=2), encoding="utf8")
+        print(dest.name, "restarted", result["profile"], result["end"]["stock"], flush=True)
+        return result
     probe = dest / "sunrise-mod-data/create/probe.log"
     text = probe.read_text(encoding="utf8")
     windows = reports(text)
-    if mode != "base" and not any("factory.shadow" in row for row in windows):
+    if not profile and not any("factory.shadow" in row for row in windows):
         raise RuntimeError("missing shadow timer, check build features")
     if mode in ("route", "plan") and not any("factory.route" in row for row in windows):
         raise RuntimeError("route observation is not running")
@@ -441,10 +495,12 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--belt-route", type=int, nargs=3, metavar=("X", "Y", "Z"),
                         help="five aligned belts on a disposable copy, first controller in loaded air")
+    parser.add_argument("--switch-profile", action="store_true",
+                        help="stop with an ingot on the route, exchange base/efficient and verify both saves")
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"),
                         help="COUNT presses (pairs in paired/split/scarce modes) in loaded air, two per layer")
     parser.add_argument("--supply", type=int, default=64, help="one to 64 iron ingots per control line")
-    parser.add_argument("--modes", nargs="+", choices=("base", "shadow", "transport", "route", "incremental", "events", "plan", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
+    parser.add_argument("--modes", nargs="+", choices=("base", "efficient", "shadow", "transport", "route", "incremental", "events", "plan", "live", "offline", "paired", "split", "split-control", "scarce", "scarce-control"),
                         default=("base", "shadow", "live", "live", "shadow", "base"))
     args = parser.parse_args()
     if not 1 <= args.supply <= 64:
@@ -452,8 +508,10 @@ def main():
     if args.press and args.press[3] < 1:
         parser.error("COUNT must be positive")
     modes = set(args.modes)
-    if args.belt_route and (args.press or not modes <= {"base", "shadow", "transport", "route", "incremental", "events", "plan"}):
-        parser.error("use --belt-route without --press and with --modes base, shadow, transport, route, incremental, events or plan")
+    if args.switch_profile and (not args.belt_route or sorted(args.modes) != ["base", "efficient"]):
+        parser.error("--switch-profile requires --belt-route and --modes base efficient")
+    if args.belt_route and (args.press or not modes <= {"base", "efficient", "shadow", "transport", "route", "incremental", "events", "plan"}):
+        parser.error("use --belt-route without --press and with --modes base, efficient, shadow, transport, route, incremental, events or plan")
     if modes.intersection({"paired", "split", "split-control", "scarce", "scarce-control"}) and (
             not args.press or not 10 <= args.supply <= 16 or
             (modes != {"paired"} and not modes <= {"split", "split-control"} and not modes <= {"scarce", "scarce-control"})):
@@ -473,6 +531,34 @@ def main():
         if baseline is not None and signature != baseline:
             raise RuntimeError("runs differ in time, chunk tickets, ledger coverage or press stock")
         baseline = signature
+    if args.switch_profile:
+        verify_restart(args)
+
+
+def verify_restart(args):
+    from bench_factory_saves import compare, read_seeds, state
+
+    seeds = read_seeds(args.seeds)
+    dirs = [args.output / f"{i}-{mode}" for i, mode in enumerate(args.modes)]
+
+    def check_saves(label):
+        a, b = (state(d, seeds) for d in dirs)
+        diff = compare(a, b)
+        if diff:
+            raise RuntimeError(f"{label}: {len(diff)} save differences, first {diff[:5]}")
+        print(label, len(a[0]), "entities,", len(a[1]), "belt columns match", flush=True)
+        return dict(chunks=len(seeds), entities=len(a[0]), belt_columns=len(a[1]), differences=len(diff))
+
+    audit = {"in_flight": check_saves("in flight")}
+    signature = None
+    for dest, mode in zip(dirs, reversed(args.modes)):
+        before = json.loads((dest / "result.json").read_text(encoding="utf8"))["samples"][-1]
+        after = run(args, dest, mode, resume=before)
+        if signature is not None and signature != after["end"]:
+            raise RuntimeError("restart changed ledger coverage, time, tickets or stock")
+        signature = after["end"]
+    audit["delivered"] = check_saves("delivered")
+    (args.output / "switch.json").write_text(json.dumps(audit, indent=2), encoding="utf8")
 
 
 if __name__ == "__main__":

@@ -289,17 +289,15 @@ pub(super) fn patch_mechanisms(
     lv: &mut ServerLevel<'_>,
     chunk: [i32; 2],
     entries: BTreeMap<[i32; 3], (Block, Compound)>,
-) -> bool {
+) -> Option<usize> {
     let n = entries.len();
-    let Some(dirty) =
-        RECORDS.with_borrow_mut(|r| patch_column(r.0.get_mut(&(lv.level, chunk))?, entries))
-    else {
-        return false;
-    };
+    let dirty =
+        RECORDS.with_borrow_mut(|r| patch_column(r.0.get_mut(&(lv.level, chunk))?, entries))?;
+    let changed = dirty.len();
     super::probe::count("entity_data.patched_positions", n as u64);
     super::probe::count("entity_data.changed_entities", dirty.len() as u64);
     mark_dirty(lv, dirty);
-    true
+    Some(changed)
 }
 
 fn mark_dirty(lv: &mut ServerLevel<'_>, dirty: Vec<[i32; 3]>) {
