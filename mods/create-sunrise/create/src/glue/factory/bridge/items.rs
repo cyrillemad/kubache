@@ -219,6 +219,9 @@ pub fn apply_within(
     Some((dirty, saved_changed))
 }
 
+#[cfg(all(test, feature = "math-shadow"))]
+mod transport;
+
 #[cfg(test)]
 mod tests {
     use super::super::parity::split_belt_world;

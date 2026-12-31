@@ -1,6 +1,8 @@
 use super::*;
 use crate::lines::fake::{Fake, Machine};
 
+mod transport;
+
 /// Timed kernel only. No graph discovery, server load or platform callbacks.
 #[test]
 #[ignore = "release microbenchmark"]

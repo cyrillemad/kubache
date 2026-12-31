@@ -3,7 +3,8 @@ import re
 import unittest
 
 from bench_factory_live import TICKETS, check_handoffs, drain_cost, paired_stock, reports, stock
-from bench_factory_suite import clock_spread, lazy_display, summarize
+from bench_factory_suite import (clock_spread, connected_transport, lazy_display,
+                                 server_transport, summarize)
 
 
 class LiveTest(unittest.TestCase):
@@ -112,6 +113,22 @@ class LiveTest(unittest.TestCase):
             dict(source=[0, 0], target=23, belt=[0, 1])])
         with self.assertRaises(RuntimeError):
             measure("")
+
+    def test_connected_route_requires_every_handoff_and_stack(self):
+        trace = "route lines=125 ticks=12823 transfers=992 delivered=36 skipped_line_ticks=16257"
+        self.assertEqual(connected_transport(trace)["transfers"], 992)
+        for bad in (trace + trace, trace.replace("992", "991"), trace.replace("36", "37"),
+                    trace.replace("16257", "0")):
+            with self.assertRaises(RuntimeError):
+                connected_transport(bad)
+
+    def test_server_transport_requires_both_read_patterns(self):
+        first = "server_free read=0 normal_us=100 projected_us=70 skipped=11815\n"
+        trace = first + first.replace("read=0", "read=1")
+        self.assertTrue(server_transport(trace)[1]["read_each_tick"])
+        for bad in (first, first + first, trace.replace("11815", "12500")):
+            with self.assertRaises(RuntimeError):
+                server_transport(bad)
 
     def test_lazy_requires_complete_views_and_unchanged_clock_payload(self):
         trace = "".join(f"visible={v} normal_us=100 lazy_us=75 checks={v * 800} "

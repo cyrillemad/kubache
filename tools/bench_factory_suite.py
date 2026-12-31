@@ -43,6 +43,37 @@ def shared_press(binary, output):
     return dict(zip(("ticks", "reference_ns", "graph_ns", "steps"), map(int, match.groups())))
 
 
+def single_trace(binary, output, test):
+    command = [str(binary.resolve()), test, "--ignored", "--nocapture", "--test-threads=1"]
+    run = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output.write_text(run.stdout, encoding="utf8")
+    run.check_returncode()
+    if "test result: ok. 1 passed" not in run.stdout:
+        raise RuntimeError(f"expected one {test} comparison, check the test binary")
+    return run.stdout
+
+
+def connected_transport(log):
+    rows = re.findall(r"route lines=(\d+) ticks=(\d+) transfers=(\d+) delivered=(\d+) "
+                      r"skipped_line_ticks=(\d+)", log)
+    if len(rows) != 1:
+        raise RuntimeError("missing connected belt trace")
+    lines, ticks, transfers, delivered, skipped = map(int, rows[0])
+    if (lines, transfers, delivered) != (125, 124 * 8, 36) or not 0 < skipped < ticks * lines:
+        raise RuntimeError("incomplete connected belt trace")
+    return dict(lines=lines, ticks=ticks, transfers=transfers, delivered=delivered,
+                skipped_line_ticks=skipped)
+
+
+def server_transport(log):
+    rows = re.findall(r"server_free read=([01]) normal_us=(\d+) projected_us=(\d+) skipped=(\d+)", log)
+    if [r for r, *_ in rows] != ["0", "1"] or any(int(n) != 11815 for *_, n in rows):
+        raise RuntimeError("incomplete free belt timing or unexpected wake schedule")
+    return [dict(read_each_tick=bool(int(read)), normal_us=int(normal),
+                 projected_us=int(projected), skipped_line_ticks=int(skipped))
+            for read, normal, projected, skipped in rows]
+
+
 def clock_spread(log):
     rows = re.findall(r"screens=50 jitter=([01]) raw_p95_blocks=([0-9.]+) "
                       r"sync_p95_blocks=([0-9.]+) requests=(\d+)", log)
@@ -117,9 +148,9 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--graph-only", action="store_true")
     parser.add_argument("--flow-tests", type=Path,
-                        help="release factory test executable for the 125-line position comparison")
+                        help="release factory test executable for client and server transport comparisons")
     parser.add_argument("--shared-tests", type=Path,
-                        help="Create lib test executable with math-shadow, for the shared diesel scenario")
+                        help="Create lib test executable with math-shadow, for shared diesel and connected belts")
     for name in ("game", "resources", "home", "snapshot", "seeds", "eula"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--press", type=int, nargs=4, metavar=("X", "Y", "Z", "COUNT"))
@@ -154,9 +185,13 @@ def main():
     save()
     if args.flow_tests:
         data["synthetic_transport"] = transport(args.flow_tests, args.output)
+        data["synthetic_transport"]["server_free"] = server_transport(single_trace(
+            args.flow_tests, args.output / "server-free.txt", "compare_server_transport"))
         save()
     if args.shared_tests:
         data["shared_press"] = shared_press(args.shared_tests, args.output)
+        data["connected_transport"] = connected_transport(single_trace(
+            args.shared_tests, args.output / "connected-transport.txt", "compare_connected_transport"))
         save()
     if not args.graph_only:
         press = args.press

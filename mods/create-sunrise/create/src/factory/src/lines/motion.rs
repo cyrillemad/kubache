@@ -100,6 +100,20 @@ impl Lines {
         &mut self,
         mut horizon: impl FnMut(LineId, Pos, Option<u8>, u32) -> u32,
     ) -> usize {
+        self.project_awake(|lines, i| {
+            let (limit, held) = lines.corridor(i)?;
+            Some(limit.min(horizon(lines.id(i), lines.shape[i].controller, held, limit)))
+        })
+    }
+
+    /// Free transport between actual Create hand-offs. Never speculate about
+    /// the destination, its capacity, or which tick it will accept a stack.
+    /// Call after landing inserts, once per completed belt phase.
+    pub fn project_transport(&mut self) -> usize {
+        self.project_awake(Self::transport_window)
+    }
+
+    fn project_awake(&mut self, mut window: impl FnMut(&Self, usize) -> Option<u32>) -> usize {
         let mut awake = std::mem::take(&mut self.awake);
         let mut armed = 0;
         awake.retain(|&slot| {
@@ -107,10 +121,9 @@ impl Lines {
             if self.state[i] != State::Awake {
                 return false;
             }
-            let Some((limit, held)) = self.corridor(i) else {
+            let Some(ticks) = window(self, i) else {
                 return true;
             };
-            let ticks = limit.min(horizon(self.id(i), self.shape[i].controller, held, limit));
             if ticks < 2 {
                 return true;
             }
@@ -124,6 +137,57 @@ impl Lines {
         });
         self.awake = awake;
         armed
+    }
+
+    fn transport_window(&self, i: usize) -> Option<u32> {
+        let points = self.points[i]?;
+        let shape = self.shape[i];
+        let speed = self.speed[i];
+        if points.machines | points.funnels | points.tunnels != 0
+            || shape.slope != Slope::Horizontal
+            || !(2..=32).contains(&shape.length)
+            || !(1.0 / 480.0..0.5).contains(&speed.abs())
+            || self.items_len[i] == 0
+            || !self.queued[i].is_empty()
+            || self.moved_at[i] == u32::MAX
+        {
+            return None;
+        }
+        // tick::step may query ending *before* touching the insertion margin.
+        // Leave the last block and the next journal deadline to a normal tick.
+        let len = f32::from(shape.length);
+        let head = self.pos[self.front_index(i)];
+        let room = if speed > 0. { len - head } else { head };
+        let limit = (MOVED_EVERY - 1)
+            .saturating_sub(self.now.wrapping_sub(self.moved_at[i]))
+            .min(((room - 1.0 - 0.0002) / speed.abs()) as u32);
+        if limit < 2 {
+            return None;
+        }
+        let start = self.items_start[i] as usize;
+        // On this lattice both the leading step and the following spacing
+        // subtraction are exact, including a train at precisely one block.
+        let fixed = |x: f32| (x * 65536.).fract() == 0.;
+        for j in start..start + self.items_len[i] as usize {
+            let pos = self.pos[j];
+            if self.flags[j] != 0
+                || self.count[j] == 0
+                || !self.side[j].is_finite()
+                || !(0.0..len).contains(&pos)
+            {
+                return None;
+            }
+            if j > start {
+                let prev = self.pos[j - 1];
+                let gap = pos - prev;
+                // Under 32 blocks <2e-6 rounding error per step, at most
+                // 39 steps before Moved. Allow drift of both neighbours.
+                if gap <= 1.001 && !(gap >= 1. && fixed(speed) && fixed(prev) && fixed(pos)) {
+                    return None;
+                }
+            }
+        }
+        Some(limit)
     }
 
     fn corridor(&self, i: usize) -> Option<(u32, Option<u8>)> {
