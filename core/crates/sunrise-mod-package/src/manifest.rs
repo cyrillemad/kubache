@@ -1222,6 +1222,13 @@ pub struct Package {
     pub manifest: Manifest,
     pub icon: Option<crate::icon::Icon>,
 }
+/// Whether an archive may hold a built-in mod.
+#[derive(Clone, Copy)]
+enum BuiltinArchive {
+    Refused,
+    Staged,
+}
+
 impl Package {
     /// The kind of this validated package, independent of its install folder.
     pub fn is_native(&self) -> bool {
@@ -1291,7 +1298,7 @@ impl Package {
             }
             let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-            return Self::read_zip_detailed(&mut zip);
+            return Self::read_entries(&mut zip, BuiltinArchive::Refused);
         };
         if has_cargo != manifest.native.is_some() || has_source != has_cargo {
             return Err("[native] and Rust source must be declared together".into());
@@ -1315,6 +1322,27 @@ impl Package {
     /// among them) is refused by name.
     pub fn read_zip_detailed<R: Read + std::io::Seek>(
         zip: &mut zip::ZipArchive<R>,
+    ) -> Result<Self, PackageReadError> {
+        Self::read_entries(zip, BuiltinArchive::Refused)
+    }
+
+    /// Read the archive staged beside an executable for one of its built-in mods, with every
+    /// check of [`Package::read_zip_detailed`]. Only the executable's own `sunrise-native-mods/`
+    /// is read this way: an installed `.smod` may still not call itself built-in.
+    pub(crate) fn read_staged_archive(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let package = Self::read_entries(&mut zip, BuiltinArchive::Staged)
+            .map_err(|error| error.to_string())?;
+        if !package.manifest.builtin {
+            return Err("only a built-in mod is staged as an archive".into());
+        }
+        Ok(package)
+    }
+
+    fn read_entries<R: Read + std::io::Seek>(
+        zip: &mut zip::ZipArchive<R>,
+        builtin: BuiltinArchive,
     ) -> Result<Self, PackageReadError> {
         let mut icon = None;
         let mut uses = false;
@@ -1379,7 +1407,7 @@ impl Package {
             manifest: Manifest::read_detailed(entry)?,
             icon,
         };
-        if package.manifest.builtin {
+        if package.manifest.builtin && matches!(builtin, BuiltinArchive::Refused) {
             return Err("a built-in mod cannot be packaged as a .smod archive".into());
         }
         if uses && !package.is_native() {
