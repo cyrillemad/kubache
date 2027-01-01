@@ -305,7 +305,6 @@ impl crate::glue::subsystem::Subsystem for Diesel {
 
     fn neighbor_changed(&self, dim: usize, pos: [i32; 3], state: u32) {
         engines::neighbor_changed(dim, pos, state);
-        burner::neighbor_changed(dim, pos, state);
         distillation::neighbor_changed(dim, pos, state);
     }
 

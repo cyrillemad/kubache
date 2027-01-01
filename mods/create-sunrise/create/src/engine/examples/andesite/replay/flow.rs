@@ -185,13 +185,13 @@ impl Flow {
         self.current = Some(to);
     }
 
-    // With opening > 10 the fractional remainder in Burner::step is
+    // With a valve above 10 the fractional remainder in Burner::step is
     // strictly below one, including when its 16-bit clock wraps. Once
     // ignited, the effects of another burn are already accumulated.
     pub fn hot_limit(&self, l: &Level, b: &Burner, m: &Mixer) -> i64 {
         if !Self::eligible(l)
             || !b.ignited
-            || burner::opening(b.valve, b.redstone) <= 10.
+            || b.valve <= 10.
             || !HeatReq::Superheated.met(burner::heat_level(b.heat))
             || b.tank.is_none()
             || !m.running

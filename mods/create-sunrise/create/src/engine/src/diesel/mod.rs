@@ -290,8 +290,7 @@ impl Diesel {
             }
             Machine::Burner => {
                 // Its whole tick by formula (D3): the glue only for what it does in the world.
-                let speed = kinetics.speed(pos).unwrap_or(0.0);
-                let (busy, drained) = self.burners.get_mut(&pos)?.busy(speed, sleep);
+                let (busy, drained) = self.burners.get_mut(&pos)?.busy(sleep);
                 if drained {
                     unsaved.push((pos[0] >> 4, pos[2] >> 4));
                 }

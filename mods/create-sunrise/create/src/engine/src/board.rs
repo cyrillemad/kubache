@@ -636,6 +636,30 @@ pub fn ejector_slot(facing: Dir, side: Dir, charged: bool) -> Option<[f64; 3]> {
 /// The ejector's board (`create.weighted_ejector.stack_size`, `between(0, 64)`).
 pub const EJECTOR: Board = scroll_value("Ejected Stack Size", 64);
 
+/// The diesel burner's board (Kubache: its power is set by hand), a column for every 10 %.
+pub const BURNER: Board = Board {
+    title: "Burner Power",
+    max: crate::diesel::burner::POWER_MAX,
+    milestone: 10,
+    rows: &["Power"],
+    icons: false,
+};
+
+/// The burner's power as its board and its value box show it.
+pub fn burner_text(power: i32) -> String {
+    format!("{}%", power * 10)
+}
+
+/// The burner's value box: on the two sides its shaft (along `axis`) does not leave by, and
+/// under it, which stays in reach in the middle of a 3 × 3 of burners.
+pub fn burner_slot(axis: Axis, side: Dir) -> Option<[f64; 3]> {
+    if side == Dir::Up || side.axis() == axis {
+        return None;
+    }
+    let out = if side == Dir::Down { 15.5 } else { 14.5 };
+    Some(sided_offset([0.5, 0.5, out / 16.0], side))
+}
+
 /// `FactoryPanelBehaviour.createBoard`: the target amount, up to 100 items (row 0) or stacks
 /// (row 1), a milestone every 10.
 pub const FACTORY: Board = Board {
@@ -831,6 +855,22 @@ pub fn filter_text(s: Settings, max: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_burner_s_power_is_set_from_its_sides_and_from_below() {
+        for axis in [Axis::X, Axis::Z] {
+            for side in Dir::ALL {
+                let slot = burner_slot(axis, side);
+                let open = side == Dir::Down || (side.axis() != axis && side != Dir::Up);
+                assert_eq!(slot.is_some(), open, "{axis:?} {side:?}");
+                if let Some(slot) = slot {
+                    assert!(hits_box(slot, slot));
+                }
+            }
+        }
+        assert_eq!(burner_text(0), "0%");
+        assert_eq!(burner_text(BURNER.max), "300%");
+    }
 
     #[test]
     fn a_wrench_or_an_arm_on_a_funnel_or_smart_chute_filter_slot_is_kept() {

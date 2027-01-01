@@ -91,10 +91,10 @@ fn active_interval_ends_before_press_can_start() {
     motor.tank = Some((gas, 1000));
     motor.modular_output(Dir::South);
     let mut burner = Burner::default();
-    burner.redstone = 15;
+    burner.valve = 60.;
     burner.set_tank(Some((gas, 100)));
     for _ in 0..30 {
-        burner.step(0.);
+        burner.step();
     }
     assert!(burner.ignited);
     let mut mixer = Mixer::default();
@@ -128,6 +128,6 @@ fn active_interval_ends_before_press_can_start() {
     assert_eq!(n, 2);
     assert_eq!(keys.map(|p| l.stock[&p].1), [8, 1000, 70, 98, 0, 99]);
     assert_eq!(flow.advance(&mut l, &mut motor, 1, true), 0);
-    burner.redstone = 1;
+    burner.valve = 4.;
     assert_eq!(flow.hot_limit(&l, &burner, &mixer), 0);
 }
