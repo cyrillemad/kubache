@@ -422,12 +422,22 @@ impl World {
                 e.machine = Machine::of(&e.ty, pos, &w.blocks[&pos], &e.nbt);
             }
         }
-        w.seed = SEED;
-        w.original_blocks = w.blocks.clone();
-        w.original_entities = w.entities.clone();
-        w.original_bounds = w.bounds;
-        w.lay_pipes();
+        w.back_up();
         w
+    }
+    /// A world that `build` fills, backed up like one of a structure.
+    pub fn built(build: impl FnOnce(&mut World)) -> World {
+        let mut w = World::default();
+        build(&mut w);
+        w.back_up();
+        w
+    }
+    fn back_up(&mut self) {
+        self.seed = SEED;
+        self.original_blocks = self.blocks.clone();
+        self.original_entities = self.entities.clone();
+        self.original_bounds = self.bounds;
+        self.lay_pipes();
     }
     /// `restore`.
     pub fn restore(&mut self) {

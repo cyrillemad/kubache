@@ -290,6 +290,30 @@ fn water(host: &dyn ClientHost, world: &World, s: &SectionDraw, out: &mut Vec<Sc
     }));
 }
 
+/// Whether the scene's living part draws the block at `p`.
+fn is_living(scene: &Scene, p: Pos) -> bool {
+    let draws = |s| scene.live.as_ref().is_some_and(|live| live.draws(s));
+    scene.world.state(p).is_some_and(draws)
+}
+
+/// What the scene's living part draws of a section.
+fn living(scene: &Scene, s: &SectionDraw, out: &mut Vec<SceneFace>) {
+    let Some(live) = &scene.live else {
+        return;
+    };
+    let positions = s.selection.positions().into_iter();
+    for p in positions.filter(|&p| is_living(scene, p)) {
+        out.extend(live.faces(&scene.world, p).into_iter().map(|f| {
+            let corners = f.corners.map(|c| s.transform.point(c).array());
+            let colors = [dimmed(f.rgb, s.brightness); 4];
+            match f.sprite {
+                Some(sprite) => SceneFace::textured(corners, colors, sprite, f.uv),
+                None => SceneFace::flat(corners, colors),
+            }
+        }));
+    }
+}
+
 /// The scene directions that lie to the right of, up from and towards whoever looks along
 /// `view` (`SceneTransform.apply`).
 fn towards(view: &Mat) -> [V3; 3] {
@@ -425,8 +449,12 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, scene: &Sc
             }
         }
         water(host, world, &s, &mut faces);
+        living(scene, &s, &mut faces);
         if let Some(p) = f.selected.filter(|&p| s.selection.contains(p))
-            && let Some(bb) = world.state(p).and_then(|b| bounds(&shape(host, b)))
+            && let Some(bb) = world.state(p).and_then(|b| match &scene.live {
+                Some(live) if live.draws(b) => bounds(&live.boxes(world, p)),
+                _ => bounds(&shape(host, b)),
+            })
         {
             let c = p.corner();
             let bb = bb.moved(c.x, c.y, c.z);
@@ -435,6 +463,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, scene: &Sc
         }
         let blocks = positions
             .iter()
+            .filter(|&&p| !is_living(scene, p))
             .filter_map(|&p| block(host, world, p, f.tick as i64, f.pt))
             .collect();
         sections.push(SceneSection::new(

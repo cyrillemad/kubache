@@ -8,6 +8,7 @@ use crate::game::ClientGame;
 use glam::{Mat4, Vec3};
 use mod_api::{BlockEntityDataView, SceneView};
 use sunrise_client::{block_entity_render::diffuse_lights, gfx, hud::HudBatch, mesher::Vertex};
+use sunrise_items::blocks::RenderShape;
 use sunrise_world::level::data::state_flags;
 /// Prepared scene data. Entity fields remain borrowed for the duration of the draw.
 pub struct SceneBlock<'a> {
@@ -148,6 +149,12 @@ fn step(direction: sunrise_assets::model::Direction) -> [i32; 3] {
     sunrise_core::geometry::Direction::ALL[direction as usize].normal()
 }
 
+/// Whether a scene block is drawn with its model: not one that its block entity draws whole, as
+/// the chunk mesh leaves it out too. A turning cogwheel would stand still in the same place.
+fn draws_model(shape: RenderShape, has_entity: bool) -> bool {
+    shape == RenderShape::Model || !has_entity
+}
+
 /// Whether a face of the scene block at `pos` that culls toward `toward` is hidden: its
 /// neighbour that way is a solid block of the scene. A neighbour past the edge of the `i32`
 /// positions does not exist and is not solid, so the face is kept; the mod-supplied position
@@ -279,6 +286,8 @@ impl ClientGame<'_> {
         let grass = self.client.client_pack.item_renderer.grass_color(0.5, 1.0) as u32;
         let tables = &self.client.client_pack.context.mesh.tables;
         for block in blocks {
+            let shape = self.common.res.facts().get(block.state).render_shape;
+            let has_model = draws_model(shape, block.entity.is_some());
             let at = Vec3::new(
                 block.pos[0] as f32,
                 block.pos[1] as f32,
@@ -293,7 +302,8 @@ impl ClientGame<'_> {
             else {
                 continue;
             };
-            for face in models.iter().flat_map(|(_, model)| &model.faces) {
+            let models = models.iter().filter(|_| has_model);
+            for face in models.flat_map(|(_, model)| &model.faces) {
                 if let Some(cull) = face.quad.cull
                     && face_culled(block.pos, step(cull), |p| solid.contains(&p))
                 {
@@ -479,6 +489,16 @@ pub(in crate::game::client_side) fn project_quads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_block_entity_draws_whole_has_no_still_model_beside_it() {
+        assert!(!draws_model(RenderShape::Animated, true));
+        assert!(draws_model(RenderShape::Model, true), "a clutch's casing");
+        assert!(
+            draws_model(RenderShape::Animated, false),
+            "nothing else draws it"
+        );
+    }
 
     /// Two sections whose blocks touch both keep the faces between them: one may move away.
     #[test]

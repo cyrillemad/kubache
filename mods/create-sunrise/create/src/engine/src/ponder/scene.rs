@@ -2,6 +2,7 @@
 
 use super::anim::{Chaser, Lerped};
 use super::geom::{Aabb, Face, Mat, Pos, Selection, V3, v3};
+use super::live::Live;
 use super::outline::{Outliner, Quad, Slot};
 use super::world::{State, World, circle, particle_radii};
 use crate::gauge::{SpeedLevel, mix_colors};
@@ -419,12 +420,15 @@ pub struct SectionDraw {
 }
 
 /// `PonderScene`.
-#[derive(Clone)]
 pub struct Scene {
     /// The scene's id, `create.ponder.<id>` in the language file.
     pub id: String,
     /// Java's English title.
     pub title: String,
+    /// What its texts' keys begin with.
+    pub namespace: &'static str,
+    /// The rules of another mod that go on in it.
+    pub live: Option<Box<dyn Live>>,
     pub world: World,
     pub(super) schedule: Arc<Vec<Arc<Instruction>>>,
     active: Vec<Active>,
@@ -472,6 +476,8 @@ impl Scene {
         Scene {
             id: "missing_title".into(),
             title: String::new(),
+            namespace: "create",
+            live: None,
             plate_size: world.size()[0],
             world,
             schedule: Arc::default(),
@@ -565,6 +571,9 @@ impl Scene {
             }
             self.active.push(Active::new(what.clone()));
         }
+        if let Some(live) = &mut self.live {
+            live.begin(&mut self.world);
+        }
     }
 
     /// `fadeOut`: the rest of the schedule is dropped and everything shown fades.
@@ -609,6 +618,9 @@ impl Scene {
             if blocking {
                 break;
             }
+        }
+        if let Some(live) = &mut self.live {
+            live.tick(&mut self.world);
         }
         self.spawns.append(&mut self.world.spawns);
         self.finished |= active.is_empty();
@@ -1079,7 +1091,11 @@ impl Scene {
                 let Some(state) = self.world.state(p).filter(|s| !s.is_air()) else {
                     continue;
                 };
-                let hits = shape(state).into_iter();
+                let boxes = match &self.live {
+                    Some(live) if live.draws(state) => live.boxes(&self.world, p),
+                    _ => shape(state),
+                };
+                let hits = boxes.into_iter();
                 let hits = hits.filter_map(|bb| {
                     bb.moved(p.corner().x, p.corner().y, p.corner().z)
                         .clip(a, b)

@@ -57,7 +57,9 @@ fn ours(host: &dyn ClientHost) -> bool {
 /// Whether an event whose screen is mod `to`'s is for ours: a server's dialog or pack prompt over
 /// it names none, while the host still answers that our screen is open.
 fn told(to: Option<&str>) -> bool {
-    to == Some(MOD) && OPEN.with_borrow(|o| !o.is_empty())
+    // Only an open screen is busy: with drawing itself.
+    let open = || OPEN.with(|o| o.try_borrow().map_or(true, |o| !o.is_empty()));
+    to == Some(MOD) && open()
 }
 
 /// Whether a Ponder screen can open while mod `shown`'s screen is: only over none, or its own.
@@ -182,9 +184,14 @@ fn identify(host: &dyn ClientHost, v: &mut View) {
     let [x, y] = v.mouse.map(f64::from);
     let (from, to) = (back.point(v3(x, y, 1000.0)), back.point(v3(x, y, -100.0)));
     let hit = scene.block_at(from, to, 1.0, &|s| scene_draw::shape(host, s));
-    let item = hit
-        .and_then(|p| scene.world.state(p))
-        .and_then(|s| picked(&s.name).find_map(|name| ui::stack_of(host, &name)));
+    let item = hit.and_then(|p| {
+        let state = scene.world.state(p)?;
+        let live = scene.live.as_ref().filter(|live| live.draws(state));
+        if let Some(live) = live {
+            return ui::stack_of(host, &live.item(&scene.world, p)?);
+        }
+        picked(&state.name).find_map(|name| ui::stack_of(host, &name))
+    });
     (v.selected, v.identified) = (hit, item);
 }
 
@@ -414,6 +421,13 @@ mod tests {
         assert!(free(Some(MOD)));
         assert!(!free(Some("other")));
         reset();
+    }
+
+    #[test]
+    fn a_tooltip_drawn_by_the_screen_itself_finds_it_open() {
+        // The name of a block under the pointer is asked for while the screen draws.
+        let free = OPEN.with_borrow_mut(|_| free(Some(MOD)));
+        assert!(free);
     }
 
     #[test]
