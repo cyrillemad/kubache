@@ -57,7 +57,9 @@ fn ours(host: &dyn ClientHost) -> bool {
 /// Whether an event whose screen is mod `to`'s is for ours: a server's dialog or pack prompt over
 /// it names none, while the host still answers that our screen is open.
 fn told(to: Option<&str>) -> bool {
-    to == Some(MOD) && OPEN.with_borrow(|o| !o.is_empty())
+    // Only an open screen is busy: with drawing itself.
+    let open = || OPEN.with(|o| o.try_borrow().map_or(true, |o| !o.is_empty()));
+    to == Some(MOD) && open()
 }
 
 /// Whether a Ponder screen can open while mod `shown`'s screen is: only over none, or its own.
@@ -419,6 +421,13 @@ mod tests {
         assert!(free(Some(MOD)));
         assert!(!free(Some("other")));
         reset();
+    }
+
+    #[test]
+    fn a_tooltip_drawn_by_the_screen_itself_finds_it_open() {
+        // The name of a block under the pointer is asked for while the screen draws.
+        let free = OPEN.with_borrow_mut(|_| free(Some(MOD)));
+        assert!(free);
     }
 
     #[test]
