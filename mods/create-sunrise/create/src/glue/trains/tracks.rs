@@ -2100,13 +2100,14 @@ fn expand_bounds(bounds: &mut [f32; 6], rel: [f32; 3]) {
     }
 }
 
-/// Widens `bounds` around a curve's `endpoints`, relative to the block entity at `origin`.
-fn expand_curve_bounds(bounds: &mut [f32; 6], origin: [i32; 3], endpoints: [[i32; 3]; 2]) {
-    for p in endpoints {
-        expand_bounds(
-            bounds,
-            [0, 1, 2].map(|k| (i64::from(p[k]) - i64::from(origin[k])) as f32),
-        );
+/// The render bounds of a track block that draws `curves`: never culled while it has any.
+/// Finite bounds would not do, however wide: the engine hides an ordinary block entity with its
+/// own section, while the curve runs on into other sections.
+fn track_bounds(bounds: &mut [f32; 6], curves: &[Saved]) {
+    if !curves.is_empty() {
+        let (min, max) = bounds.split_at_mut(3);
+        min.fill(f32::NEG_INFINITY);
+        max.fill(f32::INFINITY);
     }
 }
 
@@ -2216,11 +2217,10 @@ impl BlockEntityPart for TrackEntity {
         if event.state.block() != states::key(Block::Track) {
             return;
         }
-        let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));
-        let origin = event.pos;
-        for s in curves {
-            expand_curve_bounds(event.bounds, origin, [s.from, s.to]);
-        }
+        track_bounds(
+            event.bounds,
+            &saved::curves_of(event.entity.nbt().get(&CURVES.into())),
+        );
     }
 
     fn block_entity_submit(
@@ -2431,9 +2431,9 @@ mod tests {
     }
 
     use super::{
-        CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, connected_of,
-        connected_to_nbt, curve_cell, curve_cost, data_target, decompose, end_of, end_to_nbt,
-        expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, supports, target_data,
+        CONNECTED, Compound, End, Saved, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape,
+        connected_of, connected_to_nbt, curve_cell, curve_cost, data_target, decompose, end_of,
+        end_to_nbt, plan_debit, ramp_neighbour, straight_cost, supports, target_data, track_bounds,
         within_reach,
     };
     use super::{decode_curve_pick, encode_curve_pick};
@@ -2631,17 +2631,34 @@ mod tests {
         assert!(!within_reach(&curve([reach, 0, 0]), [0; 3]));
     }
 
+    /// The engine hides a block entity with finite bounds while its own section is out of the
+    /// eye's view, and one track block draws the whole curve, up to 32 blocks away.
     #[test]
-    fn curve_bounds_expand_around_both_endpoints_without_wrapping() {
-        let origin = [i32::MIN, 0, i32::MAX];
-        let mut bounds = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        expand_curve_bounds(&mut bounds, origin, [origin, [i32::MAX, 0, i32::MIN]]);
-        let span = u32::MAX as f32;
-        assert_eq!(bounds, [-1.0, -1.0, -span, span, 2.0, 2.0]);
+    fn a_track_that_draws_a_curve_is_never_culled_by_its_own_section() {
+        let block = [-1.0, -1.0, -1.0, 2.0, 2.0, 2.0];
+        let mut straight = block;
+        track_bounds(&mut straight, &[]);
+        assert_eq!(straight, block);
 
-        let mut bounds = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        expand_curve_bounds(&mut bounds, [5, 7, 9], [[3, 9, 13], [8, 4, 8]]);
-        assert_eq!(bounds, [-3.0, -4.0, -2.0, 5.0, 4.0, 6.0]);
+        let up = [0.0, 1.0, 0.0];
+        let curve = Saved {
+            from: [0, 64, 0],
+            to: [20, 64, 20],
+            starts: [[1.0, 64.0, 0.5], [20.5, 64.0, 20.0]],
+            axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            normals: [up, up],
+            girder: false,
+        };
+        let mut turned = block;
+        track_bounds(&mut turned, &[curve]);
+        assert!(
+            turned[..3].iter().all(|v| *v == f32::NEG_INFINITY),
+            "{turned:?}"
+        );
+        assert!(
+            turned[3..].iter().all(|v| *v == f32::INFINITY),
+            "{turned:?}"
+        );
     }
 
     /// Applies a decomposed pose to `v`: scale z, rotate (Rodrigues), translate.
