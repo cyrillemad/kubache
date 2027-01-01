@@ -333,7 +333,7 @@ const RADIAL_CHASSIS: Board = board::chassis("Radius when Sticky", 16);
 fn board_pick(b: Board, v: i32) -> Settings {
     if b == CHASSIS || b == RADIAL_CHASSIS {
         board::chassis_settings(v)
-    } else if b.icons || b == board::EJECTOR || b == board::TABLE_CLOTH {
+    } else if b.icons || b == board::EJECTOR || b == board::TABLE_CLOTH || b == board::BURNER {
         Settings { row: 0, value: v }
     } else if b.title == board::FILTER_TITLE {
         board::filter_settings(v)
@@ -394,6 +394,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
         B::PulseRepeater | B::PulseExtender | B::PulseTimer => (board::DIODE, &[][..]),
         b if create_engine::dye::is_valve_handle(b) => (board::VALVE_HANDLE, &[][..]),
         B::WeightedEjector => (board::EJECTOR, &[][..]),
+        B::CreatedieselgeneratorsBurner => (board::BURNER, &[][..]),
         // `ChassisScrollValueBehaviour.createBoard` (`contraptions.chassis.range`, a radial
         // chassis' `radius`), ranges 1 to `maxChassisRange`.
         B::LinearChassis | B::SecondaryLinearChassis => (CHASSIS, &[][..]),
@@ -740,6 +741,8 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
                 .to_owned()
         } else if b == board::EJECTOR {
             board::ejector_text(s)
+        } else if b == board::BURNER {
+            board::burner_text(s.value)
         } else if b == CHASSIS || b == RADIAL_CHASSIS {
             board::chassis_text(s)
         } else if b == board::FACTORY {

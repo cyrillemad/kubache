@@ -6,14 +6,14 @@
 //!   `lit` with `setBlockAndUpdate` (the basin, the tower and the boiler above read it), tells
 //!   comparators of a new `redstoneOutput`, plays the ignition and extinguishing sounds, and
 //!   tells its clients what they draw from.
-//! - **Signal.** `neighborChanged`: `redstonePower` is the best neighbour signal, read in the
-//!   level tick after a neighbour changed.
+//! - **Power.** Kubache: set by hand on a value box (`interaction::values`), not by the shaft nor
+//!   by redstone. A burner saved with a redstone signal gets the top of the scale once ([`read`]),
+//!   so what it heated stays superheated.
 //! - **Heaters.** The basin and the tower read the burner's `blaze` as a blaze burner's (Create's
 //!   `BasinBlockEntity.getHeatLevelOf`); the boiler asks [`boiler_heat`] (`BoilerHeater`).
 //! - **Clients.** `BurnerRenderer`: the shaft turns as a shaft, and the two small gauge dials
-//!   swing with the valve (`lerp(valve, -45, 45)`). The client counts the valve itself from the
-//!   last one it was told and the shaft's speed, as Java's client ticks it; `tickAudio`'s fire
-//!   sound and particles come from the same numbers.
+//!   swing with the valve (`lerp(valve, -45, 45)`, over the whole scale). `tickAudio`'s fire
+//!   sound and particles come from the same valve.
 
 use crate::glue::kinetics;
 use crate::glue::server::ServerLevel;
@@ -47,8 +47,8 @@ const OUTPUT: &str = "RedstoneOutput";
 /// The keys the burner saves.
 pub(crate) const KEYS: &[&str] = &[VALVE, HEAT, TICK, TANK, POWER, OUTPUT];
 
-/// What the burner's clients draw from: `[valve, redstone power, multiplier]` (0 multiplier: no
-/// fuel it can burn).
+/// What the burner's clients draw from: `[valve, multiplier]` (0 multiplier: no fuel it can
+/// burn).
 pub const VIEW: &str = "BurnerView";
 
 /// `CDGPartialModels.SMALL_GAUGE_DIAL`.
@@ -61,8 +61,6 @@ pub(crate) fn cell() -> Cell {
 }
 
 thread_local! {
-    /// Burners whose neighbour changed, by level.
-    static SIGNALS: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// Each burner the client knows: what it draws and hears from.
     static CLIENT: RefCell<HashMap<[i32; 3], Shown>> = RefCell::new(HashMap::new());
     /// [`DIAL`] resolved on the last bake.
@@ -83,7 +81,7 @@ pub(crate) fn turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some((fx, heat, view)) = with_world(|w| {
         let b = w.dims[dim].diesel.burners.get_mut(&pos)?;
         let fx = b.take_effects();
-        Some((fx, b.heat, [b.valve, b.redstone as f32, b.multiplier]))
+        Some((fx, b.heat, [b.valve, b.multiplier]))
     })
     .flatten() else {
         return;
@@ -159,8 +157,8 @@ fn sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32) {
     );
 }
 
-/// Tells the burner's clients its valve, redstone power and multiplier.
-fn tell_clients(lv: &mut ServerLevel<'_>, pos: [i32; 3], view: [f32; 3]) {
+/// Tells the burner's clients its valve and multiplier.
+fn tell_clients(lv: &mut ServerLevel<'_>, pos: [i32; 3], view: [f32; 2]) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
@@ -181,40 +179,8 @@ pub(crate) fn boiler_heat(dim: usize, pos: [i32; 3]) -> Option<i32> {
     .flatten()
 }
 
-/// A neighbour of the block at `pos` (state `state`) changed: a burner's signal is read in the
-/// level tick.
-pub(crate) fn neighbor_changed(dim: usize, pos: [i32; 3], state: u32) {
-    let burner = with_world(|w| {
-        w.table
-            .get(state)
-            .is_some_and(|(b, _)| b == Block::CreatedieselgeneratorsBurner)
-    });
-    if burner == Some(true) {
-        SIGNALS.with_borrow_mut(|c| c.push((dim, pos)));
-    }
-}
-
-/// The burners' level tick: signals read, entities inside a lit burner hurt.
+/// The burners' level tick: entities inside a lit burner hurt.
 pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let now: Vec<[i32; 3]> = SIGNALS.with_borrow_mut(|c| {
-        if c.is_empty() {
-            return Vec::new();
-        }
-        let (now, later): (Vec<_>, Vec<_>) = c.drain(..).partition(|e| e.0 == dim);
-        *c = later;
-        now.into_iter().map(|e| e.1).collect()
-    });
-    for pos in now {
-        let power = lv.best_neighbor_signal(pos);
-        with_world(|w| {
-            if let Some(b) = w.dims[dim].diesel.burners.get_mut(&pos)
-                && b.set_redstone(power)
-            {
-                w.mark_unsaved(dim, pos);
-            }
-        });
-    }
     hurt_inside(lv);
 }
 
@@ -234,7 +200,8 @@ fn write(
         TANK.into(),
         Tag::Compound(crate::glue::fluids::fluid_tank_tag(held)),
     );
-    out.insert(POWER.into(), Tag::Int(b.redstone));
+    // Always none: [`read`] takes an older save's signal over into the valve once.
+    out.insert(POWER.into(), Tag::Int(0));
     out.insert(OUTPUT.into(), Tag::Byte(b.output as i8));
 }
 
@@ -262,8 +229,7 @@ pub(crate) fn save_entities(
     });
 }
 
-/// `read`: what [`write`] wrote (an old `RedstonePower` boolean reads as 15). The block state is
-/// looked at again in its first turn.
+/// `read`: what [`write`] wrote. The block state is looked at again in its first turn.
 pub(crate) fn load_entity(dim: usize, pos: [i32; 3], tag: &Compound) {
     let Some(b) = read(tag) else {
         return;
@@ -288,18 +254,21 @@ fn read(tag: &Compound) -> Option<Burner> {
         _ => 0,
     };
     let mut b = Burner::default();
-    b.valve = float(VALVE);
+    let top = burner::POWER_MAX as f32 / 10.0;
+    // A burner a redstone signal held open (`4 × power`, superheated with any fuel) keeps its
+    // heat: the top of the scale.
+    b.valve = if int(POWER) > 0 {
+        top
+    } else {
+        crate::glue::finite_f32(float(VALVE)).clamp(0.0, top)
+    };
     b.heat = float(HEAT);
     b.tick = int(TICK);
     b.tank = match tag.get(&TANK.into()) {
         Some(Tag::Compound(c)) => crate::glue::fluids::fluid_tank_of_tag(c),
         _ => None,
     };
-    b.redstone = int(POWER);
     b.output = int(OUTPUT);
-    if matches!(tag.get(&POWER.into()), Some(Tag::Byte(1))) {
-        b.redstone = 15;
-    }
     Some(b)
 }
 
@@ -413,34 +382,11 @@ fn hurt_inside(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// What the client knows of a burner: the valve it was told, from when, and how fast it moves.
+/// What the client knows of a burner.
 #[derive(Clone, Copy, Debug, Default)]
 struct Shown {
-    /// The valve at `since` (game time), moving `rate` a tick.
     valve: f32,
-    since: f64,
-    rate: f32,
-    redstone: i32,
     multiplier: f32,
-}
-
-impl Shown {
-    /// The valve at game time `now`, clamped as the server's.
-    fn valve_at(&self, now: f64) -> f32 {
-        if self.since.is_nan() {
-            return self.valve;
-        }
-        (self.valve + self.rate * (now - self.since) as f32).clamp(0.0, 1.0)
-    }
-
-    /// A new shaft speed at `now`: the valve keeps where it is.
-    fn set_rate(&mut self, rate: f32, now: f64) {
-        if rate != self.rate {
-            self.valve = self.valve_at(now);
-            self.since = now;
-            self.rate = rate;
-        }
-    }
 }
 
 /// `tickAudio` for every burner the client knows: the fire's sound every 20 ticks and the
@@ -475,10 +421,8 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
             CLIENT.with_borrow_mut(|c| c.remove(&pos));
             continue;
         }
-        let valve = s.valve_at(now);
-        let heat = burner::heat_of(valve, s.redstone, s.multiplier);
-        // `Math.min(3, redstonePower != 0 ? 10 : valveState)`.
-        let open = (if s.redstone != 0 { 10.0 } else { valve }).min(3.0);
+        let heat = burner::heat_of(s.valve, s.multiplier);
+        let open = s.valve;
         if open == 0.0 || heat == -1.0 {
             continue;
         }
@@ -510,10 +454,11 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
         };
         puff(&SMOKE, open, 0.75);
         // `chance(1)`: `nextInt(1) != 1`, always true.
-        if s.redstone != 0 && heat >= 1.8 {
+        // Past the original's valve (`redstonePower != 0` there) it smokes hard.
+        if open > 1.0 && heat >= 1.8 {
             puff(&LARGE_SMOKE, open, 0.75);
             puff(&FLAME, open, 0.75);
-            puff(&COSY_SMOKE, valve, 1.75);
+            puff(&COSY_SMOKE, open, 1.75);
         }
         let soul = heat >= 1.8 && {
             let bound = (1.0 + heat * 2.0) as i64;
@@ -524,8 +469,7 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     }
 }
 
-// Redstone multiplies heat by up to 61. Scaling range by that value
-// made a single burner audible hundreds of blocks away.
+// A volume above 1 widens the range a sound is heard in.
 fn fire_volume(heat: f32) -> f32 {
     (heat * 0.3).clamp(0.0, 1.0)
 }
@@ -535,20 +479,14 @@ mod audio_tests {
     use super::*;
 
     #[test]
-    fn redstone_cannot_extend_the_fire_sound() {
+    fn no_power_extends_the_fire_sound() {
         assert_eq!(fire_volume(2.0), 0.6);
-        for power in 0..=15 {
-            assert!(fire_volume(burner::heat_of(1.0, power, 1.5)) <= 1.0);
+        for power in 0..=burner::POWER_MAX {
+            assert!(fire_volume(burner::heat_of(power as f32 / 10.0, 1.5)) <= 1.0);
         }
         assert!(super::super::in_audio_range([0.0; 3], [15.9, 0.0, 0.0]));
         assert!(!super::super::in_audio_range([0.0; 3], [0.0, 16.0, 0.0]));
         assert!(!super::super::in_audio_range([0.0; 3], [12.0, 0.0, 12.0]));
-        let shown = Shown {
-            valve: 0.7,
-            since: f64::NAN,
-            ..Shown::default()
-        };
-        assert_eq!(shown.valve_at(150.0), 0.7);
     }
 }
 
@@ -570,15 +508,11 @@ impl BlockEntityPart for BurnerEntity {
             Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
             _ => 0.0,
         };
-        let (valve, redstone, multiplier) = (f(0).clamp(0.0, 1.0), f(1) as i32, f(2));
-        CLIENT.with_borrow_mut(|c| {
-            let s = c.entry(pos).or_default();
-            // The valve is taken from now on; `since` is set at its first draw or tick.
-            s.valve = valve;
-            s.since = f64::NAN;
-            s.redstone = redstone;
-            s.multiplier = multiplier;
-        });
+        let shown = Shown {
+            valve: f(0).clamp(0.0, burner::POWER_MAX as f32 / 10.0),
+            multiplier: f(1),
+        };
+        CLIENT.with_borrow_mut(|c| c.insert(pos, shown));
     }
 
     fn on_chunk_unloaded(&self, host: HostSide, event: &mut OnChunkUnloadedEvent<'_>) {
@@ -604,25 +538,15 @@ impl BlockEntityPart for BurnerEntity {
             return;
         };
         let rpm = kinetics::speeds_of(event.entity.nbt())[0];
-        let now = event.draw.game_time() as f64 + f64::from(event.draw.partial());
-        let valve = CLIENT.with_borrow_mut(|c| {
-            let s = c.entry(event.pos).or_insert(Shown {
-                valve: burner::VALVE_PLACED,
-                ..Shown::default()
-            });
-            if s.since.is_nan() {
-                s.since = now;
-            }
-            s.set_rate(rpm / 5000.0, now);
-            s.valve_at(now)
-        });
+        let valve =
+            CLIENT.with_borrow(|c| c.get(&event.pos).map_or(burner::VALVE_PLACED, |s| s.valve));
         draw(event.draw, event.pos, axis, rpm, valve);
     }
 }
 
 /// `BurnerRenderer.renderSafe`: the shaft (`ShaftRenderer`) and the two dials at x 0.25 and 0.75,
 /// y 0.25, z 0.5 (the whole turned a quarter about y on the x axis), swinging
-/// `±lerp(valve, -45, 45)` degrees about x.
+/// `±lerp(valve, -45, 45)` degrees about x, the valve as a share of its scale.
 fn draw(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], axis: Axis, rpm: f32, valve: f32) {
     let phase =
         create_engine::client::rotation_offset(Block::CreatedieselgeneratorsBurner, axis, pos);
@@ -632,7 +556,7 @@ fn draw(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], axis: Axis, rpm: f
     let Some(dial) = RESOLVED.with_borrow(|r| *r) else {
         return;
     };
-    let rotation = -45.0 + 90.0 * valve;
+    let rotation = -45.0 + 90.0 * valve * 10.0 / burner::POWER_MAX as f32;
     for (x, angle) in [(0.25f32, rotation), (0.75, -rotation)] {
         draw.push();
         if axis == Axis::X {
@@ -666,16 +590,24 @@ mod tests {
         b.valve = 0.75;
         b.heat = 1.05;
         b.tick = 1234;
-        b.redstone = 3;
         b.output = 6;
         let mut tag = Compound::new();
         tag.insert(VALVE.into(), Tag::Float(b.valve.to_bits()));
         tag.insert(HEAT.into(), Tag::Float(b.heat.to_bits()));
         tag.insert(TICK.into(), Tag::Int(b.tick));
-        tag.insert(POWER.into(), Tag::Int(b.redstone));
+        tag.insert(POWER.into(), Tag::Int(0));
         tag.insert(OUTPUT.into(), Tag::Byte(b.output as i8));
         let got = read(&tag).unwrap();
         assert_eq!(got, b);
+        // A lever's burner of an older save, whole signal or boolean: the top of the scale.
+        for signal in [Tag::Int(1), Tag::Int(15), Tag::Byte(1)] {
+            tag.insert(POWER.into(), signal);
+            assert_eq!(read(&tag).unwrap().power(), burner::POWER_MAX);
+        }
+        // A broken valve stays on the scale.
+        tag.insert(POWER.into(), Tag::Int(0));
+        tag.insert(VALVE.into(), Tag::Float(99.0f32.to_bits()));
+        assert_eq!(read(&tag).unwrap().power(), burner::POWER_MAX);
         assert_eq!(read(&Compound::new()), None);
     }
 }

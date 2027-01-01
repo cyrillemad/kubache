@@ -241,6 +241,7 @@ pub(crate) fn value_box_slot(
             (side.axis() != f.axis() && side.axis() != create_engine::kinetics::Axis::Y)
                 .then(|| board::sided_offset([0.5, 0.5, 1.0], side))
         }),
+        (B::CreatedieselgeneratorsBurner, Some(axis), _) => board::burner_slot(axis, side),
         // Create: Diesel Generators' engines' rotation direction (D1).
         (b, ..) if create_engine::diesel::engine::Kind::of(b).is_some() => {
             crate::glue::diesel::engines::value_box_slot(b, info, side)
@@ -495,6 +496,7 @@ pub(crate) fn clipboard_key(block: B) -> Option<&'static str> {
         B::CartAssembler => "CartMovementMode",
         B::PulseRepeater | B::PulseExtender | B::PulseTimer => "Timings",
         B::WeightedEjector => "Settings",
+        B::CreatedieselgeneratorsBurner => "BurnerPower",
         b if create_engine::dye::is_valve_handle(b) => "Settings",
         _ => return None,
     })
@@ -503,7 +505,9 @@ pub(crate) fn clipboard_key(block: B) -> Option<&'static str> {
 /// `getValueSettings` of a block's value `v` as its board shows it: an option or an ejector's
 /// stack size on row 0, a diode's delay on its unit's row, a speed or angle by its sign.
 pub(crate) fn board_pick(block: B, v: i32) -> board::Settings {
-    if option_names(block).is_some() || block == B::WeightedEjector {
+    if option_names(block).is_some()
+        || matches!(block, B::WeightedEjector | B::CreatedieselgeneratorsBurner)
+    {
         board::Settings { row: 0, value: v }
     } else if create_engine::world::diode_kind(block).is_some() {
         board::diode_settings(v)
@@ -623,6 +627,16 @@ pub(crate) fn settings_at(
             }
             Some(direction(dim, pos))
         }
+        // The burner's power, set by hand alone (Kubache).
+        B::CreatedieselgeneratorsBurner => with_world(|w| {
+            let b = w.dims[dim].diesel.burners.get_mut(&pos)?;
+            let changed = pick.is_some_and(|s| b.set_power(s.value));
+            let power = b.power();
+            if changed {
+                w.mark_unsaved(dim, pos);
+            }
+            Some(power)
+        }),
         // `PumpjackCrankBlockEntity.crankSize` (DIESEL-D2).
         B::CreatedieselgeneratorsPumpjackCrank => {
             use crate::glue::diesel::pumpjack::{crank_size, set_crank_size};

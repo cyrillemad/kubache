@@ -1,6 +1,6 @@
 //! A value box's value on the face of the block looked at (`ScrollValueRenderer` with
 //! `ValueBox.TextValueBox.renderContents`): the number a creative motor, a rotation speed
-//! controller, a valve handle or a brass diode is set to, drawn by the block's own block entity (the kinetic
+//! controller, a valve handle, a diesel burner or a brass diode is set to, drawn by the block's own block entity (the kinetic
 //! one) on the box of the face looked at, whether the box itself is hovered or not. The client
 //! asks the server for the setting while it looks at such a block (the question a board asks,
 //! `create:value_settings` with the position alone), every half second; the server sends the
@@ -37,6 +37,7 @@ fn text_of(block: B, value: i32, degrees: &str) -> Option<String> {
         B::CreativeMotor | B::RotationSpeedController => Some(value.abs().to_string()),
         // `ValveHandleScrollValueBehaviour`: the angle in degrees.
         b if create_engine::dye::is_valve_handle(b) => Some(format!("{}{degrees}", value.abs())),
+        B::CreatedieselgeneratorsBurner => Some(create_engine::board::burner_text(value)),
         // `BrassDiodeBlockEntity.format`: ticks, seconds or minutes.
         B::PulseRepeater | B::PulseExtender | B::PulseTimer => Some(if value < 60 {
             format!("{value}t")

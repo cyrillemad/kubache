@@ -348,7 +348,8 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
     let mut e = engine::Engine::new(engine::Kind::Modular);
     e.length = 2;
     let mut b = Burner::default();
-    b.redstone = site.0[&g.fire].props["_power"].parse().unwrap();
+    // The capture's burner was opened by redstone, 4 × its power, past today's hand scale.
+    b.valve = 4. * site.0[&g.fire].props["_power"].parse::<f32>().unwrap();
     b.tick = site.0[&g.fire].props["_tick"].parse().unwrap();
     let mut m = Mixer::default();
     let mut pr = Press::default();
@@ -479,7 +480,7 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
         }
         let fuel = l.stock[&g.fire].1;
         b.set_tank((fuel > 0).then_some((gas, fuel)));
-        b.step(0.);
+        b.step();
         let left = b.tank.map_or(0, |q| q.1);
         fired += fuel - left;
         l.stock.get_mut(&g.fire).unwrap().1 = left;
@@ -635,7 +636,7 @@ fn simulate(site: &Site, g: &Plant, case: Case, mode: Mode) -> Run {
         if let Some(h) = &mut history {
             let valid = heat
                 && b.ignited
-                && burner::opening(b.valve, b.redstone) > 10.
+                && b.valve > 10.
                 && b.tank.is_some()
                 && e.tank.is_some()
                 && l.on
