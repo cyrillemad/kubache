@@ -49,6 +49,7 @@ impl crate::game::ServerGame<'_> {
         let on_block = matches!(self.server.guest_use, Some(GuestUse::OnBlock { .. }));
         let mut block_hit = block_hit;
         let (mut use_block, mut use_item) = (TriState::Default, TriState::Default);
+        let mut deferred = false;
         let block_phase = sunrise_level::spans::guard("use_block");
         if let Some(hit) = block_hit {
             let held = self.common.held().cloned();
@@ -59,7 +60,8 @@ impl crate::game::ServerGame<'_> {
                 native_hooks::BlockClickAnswer::Go {
                     use_block: block,
                     use_item: item,
-                } => (use_block, use_item) = (block, item),
+                    server_feedback,
+                } => (use_block, use_item, deferred) = (block, item, server_feedback),
                 native_hooks::BlockClickAnswer::Canceled(answer)
                     if answer.consumes_action() || answer == Answer::Fail =>
                 {
@@ -350,9 +352,14 @@ impl crate::game::ServerGame<'_> {
                             self.trigger_default_block_use(hit.pos);
                         }
                     }
+                    if deferred
+                        && let Some(GuestUse::OnBlock { server_feedback, .. }) = &mut self.server.guest_use
+                    {
+                        *server_feedback = true;
+                    }
                     if result.should_swing() {
                         // SUCCESS swings on the client too; the beds, light, respawn anchor and sign's own uses are SUCCESS_SERVER.
-                        if server_only_block_use(self.common.res.facts().get(state), branch) {
+                        if deferred || server_only_block_use(self.common.res.facts().get(state), branch) {
                             self.swing_arm();
                         } else {
                             self.swing_arm_predicted();

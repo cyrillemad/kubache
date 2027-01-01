@@ -644,6 +644,7 @@ pub enum BlockClickAnswer {
     /// The block's use and the item's `useOn` run as these say.
     Go {
         use_block: TriState,
+        server_feedback: bool,
         use_item: TriState,
     },
 }

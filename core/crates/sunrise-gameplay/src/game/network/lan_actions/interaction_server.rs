@@ -815,6 +815,10 @@ impl crate::game::ServerGame<'_> {
                         ..
                     })
                 );
+                let deferred = matches!(
+                    g.server.guest_use,
+                    Some(GuestUse::OnBlock { server_feedback: true, .. })
+                );
                 (g.server.forced_hit, g.server.guest_use) = saved;
                 reset_use_attack_strength(
                     &mut g.server.attack_ticks,
@@ -826,18 +830,19 @@ impl crate::game::ServerGame<'_> {
                     result.map(|used| used.is_some()),
                     attempt,
                     fell_through,
+                    deferred,
                 )
             };
             let used = match actor {
                 Some(actor) => actor.with_guest(self, gi, conn, action),
                 None => self.as_guest_at(gi, conn, action),
             };
-            let (swung, result, attempt, fell_through) = used.map_err(|_| ActionRefused::Stale)?;
+            let (swung, result, attempt, fell_through, deferred) = used.map_err(|_| ActionRefused::Stale)?;
             block_fell_through = fell_through;
             self.lan_swing_back(conn, Some(swung));
             #[cfg(test)]
             crate::game::state_seam::tests::record_pending_placement_sounds(self, conn, heard);
-            self.guest_use_sounds(conn, logged, heard);
+            self.guest_use_sounds(conn, logged, heard, deferred);
             // A placement that did nothing at the top or bottom of the
             // world says why. Vanilla asks twice for the top (once
             // before the swing, once in the check that also has the

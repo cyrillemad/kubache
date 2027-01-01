@@ -19,6 +19,9 @@ pub trait Hooks {
     /// `SuccessServer` or `Consume` end it as used, with the swing they name.
     /// A spectator never reaches item use after a `Pass`; the client goes
     /// straight to the other hand instead.
+    /// When a client defers prediction for access control, the server listener can
+    /// set `server_feedback` and continue after authorization. The actual block use
+    /// then supplies the actor's sound and swing. This flag does not grant access.
     /// A mod that keeps players out of land cancels with `Fail`.
     /// On the server, a consuming result fires `any_block_use` once, including
     /// a consuming cancel. The inner criteria are skipped by cancellation unless
@@ -48,6 +51,7 @@ pub trait Hooks {
         click: &BlockClick<'_>,
         use_block: &mut TriState,
         use_item: &mut TriState,
+        server_feedback: &mut bool,
         cancellation_result: &mut mod_api::InteractionResult,
         canceled: &mut bool,
     );

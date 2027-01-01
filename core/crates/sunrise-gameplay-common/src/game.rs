@@ -908,6 +908,7 @@ pub enum FallStep {
 pub enum GuestUse {
     OnBlock {
         hand: Hand,
+        server_feedback: bool,
         block_fell_through: bool,
     },
     Item(Hand),
@@ -923,6 +924,7 @@ impl GuestUse {
         Self::OnBlock {
             hand,
             block_fell_through: false,
+            server_feedback: false,
         }
     }
 }
