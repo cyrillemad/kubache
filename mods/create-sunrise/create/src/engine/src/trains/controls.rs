@@ -44,8 +44,22 @@ impl Train {
             self.backwards = true;
         }
         self.at_station = None;
-        let rate = if countering { 2.0 } else { 1.0 } * self.acceleration(speeds);
-        if (target - self.speed).abs() >= 1.0e-5 {
+        let rate = if countering && self.speed != 0.0 {
+            2.0 * self.deceleration(speeds)
+        } else if target.abs() < self.speed.abs() {
+            self.deceleration(speeds)
+        } else {
+            self.acceleration(speeds)
+        };
+        // Do not spend the remainder of a brake step accelerating in reverse.
+        let target = if speeds.required && countering && self.speed != 0.0 {
+            0.0
+        } else {
+            target
+        };
+        if (target - self.speed).abs() <= rate + 1e-12 {
+            self.speed = target;
+        } else {
             self.speed = if self.speed < target {
                 (self.speed + rate).min(target)
             } else {

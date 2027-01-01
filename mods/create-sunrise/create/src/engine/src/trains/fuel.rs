@@ -34,7 +34,7 @@ pub const PORTION: u32 = 100;
 
 /// The server's train speeds (`CTrains`): an unfuelled train's (`trainStats`), each fuel tier's,
 /// and whether a train needs fuel to run at all (`fuelRequired`, Kubache's: without fuel its top
-/// speeds are 0 and it brakes at its last tier's acceleration).
+/// speeds are 0 and it brakes using its last tier).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speeds {
     pub standard: Stats,
@@ -65,8 +65,7 @@ impl Speeds {
         required: true,
     };
 
-    /// 70% of the former speed and half the acceleration. Braking uses the
-    /// same acceleration, so stopping distance at top speed stays within 2%.
+    /// Reduced traction and top speed, with independent service braking.
     pub const KUBACHE: Speeds = Speeds {
         standard: stats(19.6, 9.8, 1.5),
         tiers: [
@@ -469,7 +468,7 @@ impl Train {
         if self.fuel_ticks > 0 {
             s.tier(self.fuel_tier)
         } else if s.required {
-            // No fuel, none to be had: it stands, braking as it ran.
+            // No fuel, none to be had: it stands, keeping its braking tier.
             Stats {
                 top_speed: 0.0,
                 turning_top_speed: 0.0,
@@ -493,6 +492,12 @@ impl Train {
     /// `acceleration`: in blocks a tick, a tick.
     pub fn acceleration(&self, s: &Speeds) -> f64 {
         self.stats(s).acceleration / 400.0
+    }
+
+    /// The fuel-required profile doubles service braking without changing traction.
+    /// Losing power preserves the last tier's brakes. Standard Create stays unchanged.
+    pub fn deceleration(&self, s: &Speeds) -> f64 {
+        self.acceleration(s) * if s.required { 2.0 } else { 1.0 }
     }
 
     /// `burnFuel`: a tick of its fuel burns; with none left it takes a portion of the best fuel
@@ -759,7 +764,7 @@ mod tests {
     }
 
     /// Without fuel a train does not move, driven or scheduled; with lava it runs at the lava
-    /// speeds; when the lava runs out it brakes to a stop at its acceleration, a step at a time,
+    /// speeds; when the lava runs out it brakes to a stop at its service rate, a step at a time,
     /// and its owner is told; after refuelling it sets off again.
     #[test]
     fn a_lava_train_stands_without_fuel_brakes_smoothly_when_it_runs_out_and_refuelled_runs() {
@@ -813,7 +818,7 @@ mod tests {
             "{top}"
         );
         assert_eq!((t.fuel_ticks, t.speed), (0, 0.0), "out of lava, it stopped");
-        let step = speeds.tier(1).acceleration / 400.0;
+        let step = 2.0 * speeds.tier(1).acceleration / 400.0;
         let peak = seen.iter().position(|v| *v == top).unwrap_or(0);
         for w in seen[peak..].windows(2) {
             assert!(w[0] - w[1] <= step + 1e-12, "a jerk: {} -> {}", w[0], w[1]);
@@ -897,7 +902,11 @@ mod tests {
         t.burn_fuel(1, &mut NoFuel);
         assert_eq!(t.fuel_ticks, 0);
         assert_eq!(t.max_speed(&s), 0.0);
-        assert_eq!(t.acceleration(&s), 0.75 / 400.0, "it brakes as it ran");
+        assert_eq!(
+            t.acceleration(&s),
+            0.75 / 400.0,
+            "the last tier still supplies the base rate"
+        );
     }
 
     /// A scheduled run down a 1200-block straight to a station 1100 blocks on: its top speed, the
@@ -953,6 +962,46 @@ mod tests {
             diesel.cars[0][0].1, 100_000,
             "the lava is left while diesel lasts"
         );
+    }
+
+    #[test]
+    fn diesel_stop_distance_in_both_directions() {
+        use crate::trains::Manual;
+        use crate::trains::test_support::{assemble, at, straight};
+        for dir in [-1.0, 1.0] {
+            for (throttle, expected_ticks, expected_distance) in
+                [(0.0, 112, 69.93), (-dir, 56, 34.65)]
+            {
+                let mut r = straight(600);
+                r.speeds = Speeds::KUBACHE;
+                r.add_station(at([500, 64, 1]));
+                r.ensure(std::iter::once((
+                    0,
+                    &crate::track_curves::Curves::default(),
+                )));
+                let a = assemble(&mut r, &[[260, 64, 0]], [1., 0., 0.]);
+                let t = &mut r.trains[a].train;
+                t.fuel_ticks = 600;
+                t.fuel_tier = 5;
+                t.speed = dir * 1.26;
+                t.manual = Some(Manual {
+                    throttle,
+                    ..Manual::default()
+                });
+                let start = t.points[0].at(&r.net.graph)[0];
+                let mut events = Vec::new();
+                for _ in 0..expected_ticks {
+                    r.tick_fuelled(&mut events, &mut NoFuel);
+                }
+                let t = &r.trains[a].train;
+                let distance = (t.points[0].at(&r.net.graph)[0] - start).abs();
+                assert!(t.speed.abs() < 1e-9, "remaining speed {}", t.speed);
+                assert!(
+                    (distance - expected_distance).abs() < 0.02,
+                    "distance {distance}"
+                );
+            }
+        }
     }
 
     #[test]
