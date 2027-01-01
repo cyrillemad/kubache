@@ -10,7 +10,9 @@
 //!   the recipe its fluid and heat allow (the hottest first), counts its time down while every
 //!   output level above takes a portion, and at 0 distils one portion for each heater of the
 //!   highest heat under it, each result into the level `i + 1` above. Without fluid or heat it
-//!   stops; with an output level full it waits.
+//!   stops; with an output level full it waits. Kubache: a portion is distilled only when all
+//!   its results fit, so nothing is spilled (the original spills what the heaters past the
+//!   first do not fit).
 //! - **Heat** is read by the glue (`BasinBlockEntity.getHeatLevelOf` under each block of the
 //!   bottom level) when the tower forms or loads and when something under it changes
 //!   ([`Distillation::heat_checks`]).
@@ -273,6 +275,14 @@ impl Distillation {
         (o == at && same_tower(c, m, o, mo)).then_some(o)
     }
 
+    /// Whether the level controlled from `c` has room for `amount` more.
+    fn has_room(&self, c: [i32; 3], amount: u32) -> bool {
+        self.levels
+            .multis
+            .get(&c)
+            .is_some_and(|m| m.capacity().saturating_sub(m.tank.amount) >= amount)
+    }
+
     /// The tank the `FLUIDS` handler at `pos` reaches: its level's fluid and capacity.
     pub fn tank(&self, pos: [i32; 3]) -> Option<(Option<(Fluid, u32)>, u32)> {
         let (_, m) = self.levels.get(pos)?;
@@ -413,8 +423,7 @@ impl Distillation {
                     can_fill = false;
                     break;
                 };
-                let mo = &self.levels.multis[&o];
-                if mo.capacity().saturating_sub(mo.tank.amount) < *amount {
+                if !self.has_room(o, *amount) {
                     can_fill = false;
                     s.full = true;
                     break;
@@ -435,6 +444,16 @@ impl Distillation {
             self.done.push((c, m.width));
             if r.heat.met(s.heat) {
                 for _ in 0..s.count {
+                    // Kubache: each heater's portion needs its own room. The original looks for
+                    // one portion's room and spills what the other heaters' do not fit.
+                    let fits = r.results.iter().enumerate().all(|(i, (_, amount))| {
+                        self.output(c, &m, i)
+                            .is_some_and(|o| self.has_room(o, *amount))
+                    });
+                    if !fits {
+                        s.full = true;
+                        break;
+                    }
                     let Some(own) = self.levels.multis.get_mut(&c) else {
                         break;
                     };
@@ -604,6 +623,17 @@ mod tests {
         d.set_tank([0, 2, 0], None);
         run(&mut d, 60);
         assert_eq!((held(&d, 0), held(&d, 1), held(&d, 2)), (900, 30, 70));
+        // Nine heaters with room for two portions of the second result: two portions distilled,
+        // the rest of the oil stays; nothing is lost (the original spills what does not fit).
+        let mut d = tower(3, 3, 72_000, Heat::Kindled, 9);
+        d.set_tank([0, 2, 0], Some((Fluid::Milk, 72_000 - 150)));
+        run(&mut d, 60);
+        assert_eq!(
+            (held(&d, 0), held(&d, 1), held(&d, 2)),
+            (71_800, 60, 72_000 - 10)
+        );
+        run(&mut d, 1);
+        assert!(d.stills[&[0, 0, 0]].full);
         // Two levels only: the second result has no level, the still waits.
         let mut d = tower(1, 2, 100, Heat::Kindled, 1);
         run(&mut d, 200);
