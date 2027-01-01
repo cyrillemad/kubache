@@ -2298,6 +2298,20 @@ impl Behaviours {
     ) -> i32 {
         self.sim(level, ticks).best_neighbor_signal(pos)
     }
+    /// What a comparator reads of the block at `pos`, 0 to 15; None if it has no such output.
+    /// `direction` points from the block to the comparator.
+    pub fn analog_output<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> Option<i32> {
+        let mut sim = self.sim(level, ticks);
+        let state = sim.state(pos);
+        sim.has_analog_output(state)
+            .then(|| sim.analog_output(state, pos, direction))
+    }
     /// `BlockState.onProjectileHit` of a target block (`TargetBlock`) hit by
     /// a projectile at `location` on the face with normal `face`; `arrow`
     /// for an `AbstractArrow`. Returns the output strength, or None when the

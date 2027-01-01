@@ -41,3 +41,33 @@ pub trait LevelSignalsBackend {
     /// asking no side past the first that does. False where `signal` is None.
     fn level_has_neighbor_signal(&self, level: LevelRef, pos: [i32; 3]) -> bool;
 }
+/// The handles' writes of the `level_signals` area, implemented by the game and reached through [`BackendMut`].
+// hidden: a handle's backend, reached through `BackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait LevelSignalsBackendMut {
+    /// Side: server.
+    /// What a comparator beside the block at `pos` reads of it
+    /// (`BlockState.getAnalogOutputSignal`), 0 to 15, a mod's `analog_output` included. `side`
+    /// leads from the comparator to `pos`. `Ok(None)`: the block has no such output. Like a
+    /// comparator, it unpacks the loot of an unopened container, so it takes a host to write to.
+    /// `Unavailable` off the level in place, outside build height or where `pos` is not loaded;
+    /// a read never loads a chunk.
+    fn level_analog_output(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Direction,
+    ) -> Result<Option<u8>, LevelReadError>;
+    /// Side: server.
+    /// What a comparator reads of the item frame at `pos` that faces `facing`
+    /// (`ItemFrame.getAnalogOutput`): 0 when it is empty, else 1 to 8 by the turn of its item.
+    /// None where there is no such frame or more than one, as for the comparator, and off the
+    /// level in place.
+    fn level_item_frame_analog_output(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        facing: Direction,
+    ) -> Option<u8>;
+}
