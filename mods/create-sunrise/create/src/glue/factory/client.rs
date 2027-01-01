@@ -17,7 +17,9 @@ use std::cell::{Cell, RefCell};
 
 use create_engine::belt;
 use create_engine::kinetics::Dir as EDir;
-use factory::net::{HoldAtEnd, Replica, Store, proto};
+#[cfg(test)]
+use factory::net::HoldAtEnd;
+use factory::net::{Replica, Store, playback, proto};
 use factory::{Dir, Lines, Slope};
 
 use crate::platform::ClientHost;
@@ -25,7 +27,17 @@ use crate::platform::ClientHost;
 type ClientCopy = Replica<Box<dyn Store>>;
 
 fn fresh() -> ClientCopy {
-    Replica::new(Box::new(Lines::new()))
+    let mut copy = Replica::new(Box::new(Lines::new()) as Box<dyn Store>);
+    if std::env::var("KUBACHE_FLOW_LAZY").is_ok_and(|v| v == "1") {
+        copy.defer_motion();
+    }
+    if std::env::var("KUBACHE_FLOW_SYNC").is_ok_and(|v| v == "1") {
+        copy.sync_motion();
+    }
+    if std::env::var("KUBACHE_FLOW_PROBE").is_ok_and(|v| v == "1") {
+        copy.monitor_motion();
+    }
+    copy
 }
 
 thread_local! {
@@ -42,6 +54,10 @@ pub fn active() -> bool {
 /// Bytes from the server on `channel` (`Subsystem::server_message`). True when the channel is
 /// the new core's.
 pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+    if channel == playback::CHANNEL {
+        COPY.with_borrow_mut(|c| c.clock_response(data));
+        return true;
+    }
     if channel != proto::CHANNEL {
         return false;
     }
@@ -56,10 +72,13 @@ pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) ->
 /// Each tick of the client's level (`Subsystem::client_tick`): the copy's lines move on, and
 /// the server is asked for the lines the copy lost track of.
 pub fn client_tick(host: &mut dyn ClientHost) {
-    let wants = COPY.with_borrow_mut(|c| {
-        c.tick(&mut HoldAtEnd);
-        c.wants()
+    let (wants, ping) = COPY.with_borrow_mut(|c| {
+        c.tick_display();
+        (c.wants(), c.clock_request())
     });
+    if let Some(data) = ping {
+        crate::glue::net::send_to_server(host, playback::CHANNEL, &data);
+    }
     if !wants.is_empty() {
         crate::glue::net::send_to_server(host, proto::CHANNEL, &proto::encode_want(&wants));
     }
@@ -68,7 +87,12 @@ pub fn client_tick(host: &mut dyn ClientHost) {
 /// The client left its world (`Subsystem::client_reset`): drop the copy.
 pub fn client_reset() {
     ACTIVE.set(false);
-    COPY.with_borrow_mut(|c| *c = fresh());
+    COPY.with_borrow_mut(|c| {
+        if let Some(stats) = c.motion_stats() {
+            crate::create_log!("[math] client flow {stats:?}");
+        }
+        *c = fresh();
+    });
 }
 
 /// A chunk left the client's view (`Subsystem::client_chunk_unload`): the lines whose
@@ -110,7 +134,7 @@ fn slope(s: Slope) -> belt::Slope {
 pub fn belt_contents(controller: [i32; 3]) -> Option<(belt::Contents, Vec<f32>)> {
     COPY.with_borrow(|c| {
         let mut items = Vec::new();
-        let shape = c.view(controller, &mut items)?;
+        let shape = c.display_view(controller, &mut items)?;
         let mut drawn = Vec::with_capacity(items.len());
         let mut prev = Vec::with_capacity(items.len());
         for (i, before) in items {
@@ -153,6 +177,71 @@ mod tests {
         COPY.with_borrow_mut(|c| *c = Replica::new(Box::new(TestLines::with_uids_from(500))));
         f();
         client_reset();
+    }
+
+    #[test]
+    fn clock_only_retimes_the_draw_view() {
+        let mut host = crate::platform::testing::FakeHost::new();
+        let c = [1, 70, -3];
+        let key = Frame::Key {
+            id: ItemId(0),
+            key: "minecraft:stone".into(),
+        };
+        let snapshot = Frame::Line(Snapshot {
+            line: LineId {
+                index: 2,
+                generation: 0,
+            },
+            seq: 0,
+            shape: LineShape {
+                controller: c,
+                length: 10,
+                facing: Dir::East,
+                slope: Slope::Horizontal,
+            },
+            speed: 0.0625,
+            items: vec![ItemView {
+                uid: Uid(1),
+                item: ItemId(0),
+                count: 1,
+                pos: 2.,
+                side: 0.,
+                locked: false,
+            }],
+        });
+        COPY.with_borrow_mut(|copy| {
+            *copy = fresh();
+            copy.sync_motion();
+        });
+        assert!(server_message(
+            &mut host,
+            proto::CHANNEL,
+            &proto::encode(100, &[key, snapshot])
+        ));
+        let nonce = COPY.with_borrow_mut(|copy| {
+            copy.tick(&mut HoldAtEnd);
+            let ping = copy.clock_request().unwrap();
+            playback::request(&ping).unwrap()
+        });
+        for _ in 0..4 {
+            COPY.with_borrow_mut(|copy| copy.tick(&mut HoldAtEnd));
+        }
+        assert!(server_message(
+            &mut host,
+            playback::CHANNEL,
+            &playback::response(nonce, 105)
+        ));
+        COPY.with_borrow_mut(|copy| copy.tick(&mut HoldAtEnd));
+        let (contents, previous) = belt_contents(c).unwrap();
+        assert_eq!(contents.items.items[0].position, 2. + 7. / 16.);
+        assert_eq!(previous, vec![2. + 6. / 16.]);
+        COPY.with_borrow(|copy| {
+            let mut items = Vec::new();
+            copy.view(c, &mut items).unwrap();
+            assert_eq!(items[0].0.pos, 2. + 6. / 16.);
+        });
+        client_reset();
+        assert!(!active());
     }
 
     #[test]

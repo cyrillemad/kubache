@@ -1,0 +1,18 @@
+tick sprint 1100
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+create_debug ledger
+setblock 692 64 -2318 minecraft:stone
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+setblock 692 64 -2318 create:fluid_pipe[north=true,south=true]
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory

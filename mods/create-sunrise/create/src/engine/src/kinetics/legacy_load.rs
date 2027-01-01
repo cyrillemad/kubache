@@ -56,6 +56,9 @@ impl Kinetics {
 
     pub(crate) fn migrate_saves_without_kinetic_state(&mut self) {
         let pending = std::mem::take(&mut self.legacy_loads);
+        if !pending.is_empty() {
+            self.speed_revision = self.speed_revision.wrapping_add(1);
+        }
         let mut visited = HashSet::new();
         for (start, stamp) in pending {
             if !self.nodes[start as usize].live

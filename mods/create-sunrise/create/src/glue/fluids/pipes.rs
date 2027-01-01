@@ -207,11 +207,27 @@ pub(crate) fn tick_pipes(lv: &mut ServerLevel<'_>) {
     put_transport(dim, transport);
 }
 
+fn event_pipes() -> bool {
+    crate::glue::factory::profile::settings().pipe_events
+}
+
 /// FluidTransportBehaviour.tick on this block entity's registration turn.
 /// For valves this precedes the pointer's tick, as SmartBlockEntity.tick does.
 pub(crate) fn tick_transport_pipe(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].fluid_transport.pipes.contains_key(&pos)) != Some(true) {
+    if with_world(|w| {
+        let d = &w.dims[dim];
+        if event_pipes()
+            && d.fluid_transport
+                .can_skip_turn(pos, Some(d.kinetics.speed_revision()))
+        {
+            crate::glue::factory::profile::skipped();
+            crate::glue::probe::count("transport.dormant", 1);
+            return false;
+        }
+        d.fluid_transport.pipes.contains_key(&pos)
+    }) != Some(true)
+    {
         return;
     }
     let mut transport =
@@ -238,17 +254,19 @@ fn put_transport(dim: usize, mut transport: create_engine::fluids::runtime::Tran
 }
 pub(crate) fn finish_ticks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    with_world(|w| {
-        let positions = w.dims[dim]
-            .fluid_transport
-            .pipes
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        for p in positions {
-            w.mark_unsaved(dim, p);
-        }
-    });
+    if !crate::glue::persist::incremental() {
+        with_world(|w| {
+            let positions = w.dims[dim]
+                .fluid_transport
+                .pipes
+                .keys()
+                .copied()
+                .collect::<Vec<_>>();
+            for p in positions {
+                w.mark_unsaved(dim, p);
+            }
+        });
+    }
     super::flows::send(lv);
     super::drawn::send(lv);
 }
@@ -267,6 +285,12 @@ impl Host for TransportHost<'_, '_> {
     }
     fn loaded(&self, p: [i32; 3]) -> bool {
         self.0.is_loaded(p)
+    }
+    fn speed_revision(&self) -> Option<u64> {
+        if !event_pipes() {
+            return None;
+        }
+        with_world(|w| w.dims[self.0.dim].kinetics.speed_revision())
     }
     fn speed(&self, p: [i32; 3]) -> f32 {
         with_world(|w| w.speed(self.0.dim, p))
@@ -421,9 +445,7 @@ impl Host for TransportHost<'_, '_> {
     }
     fn identity(&self, face: Face) -> [i32; 3] {
         let pos = handler_position(self.0, face);
-        with_world(|w| w.tank(self.0.dim, pos).map(|(p, _)| p))
-            .flatten()
-            .unwrap_or(pos)
+        with_world(|w| w.fluid_identity(self.0.dim, pos)).unwrap_or(pos)
     }
     fn keep_alive(&mut self, face: Face) {
         crate::glue::contraptions::actors::pfi_keep_flow(self.0, face.connected());

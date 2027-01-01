@@ -4,11 +4,15 @@ pub(in crate::glue::factory) mod checkpoint;
 mod commit;
 pub(super) mod drive;
 mod exchange;
+pub mod journal;
 mod parking;
+pub(super) mod proof;
+mod shared;
 mod simulate;
 #[cfg(test)]
 pub(super) mod tests;
 use super::{CHAINS, Chain, Route, Store, items, route, run};
+use crate::glue::owned::LevelLists;
 use crate::glue::{
     factory::{
         bridge::{self, side::OldWorld, store::dir_to_core},
@@ -29,6 +33,11 @@ use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
 #[derive(Clone)]
 struct Ticket {
+    group_size: u8,
+    input_turn: Option<u8>,
+    output_turn: Option<u8>,
+    // Absent for legacy clocks and observation-only projections.
+    power: Option<Vec<i32>>,
     at: u64,
     shape: LineShape,
     segment: u8,
@@ -59,6 +68,7 @@ impl Ticket {
         dim: usize,
         s: &Store,
         chain: &Chain,
+        at: u64,
         game_tick: u64,
     ) -> Option<Self> {
         let r = chain.run.as_ref()?;
@@ -109,7 +119,6 @@ impl Ticket {
         {
             return None;
         }
-        let at = phase::completed(dim);
         let last = r.batch.feed(r.fed.checked_sub(1)?)?;
         let cooldown =
             u64::from(funnel::EXTRACTION_COOLDOWN).saturating_sub(at.checked_sub(last)?) as u32;
@@ -130,6 +139,10 @@ impl Ticket {
             );
         }
         Some(Self {
+            group_size: 1,
+            input_turn: None,
+            output_turn: None,
+            power: None,
             at: game_tick,
             shape,
             segment,
@@ -179,7 +192,44 @@ impl Ticket {
             == Some(true)
     }
 
-    fn try_resume(mut self, lv: &mut ServerLevel<'_>, apply: bool) -> Option<()> {
+    // Even in the explicit closed-world mode, never advance an unaccounted
+    // motor, an input crossing a column, or an occupied production area.
+    fn can_publish(&self, lv: &ServerLevel<'_>) -> bool {
+        let c = self.shape.controller;
+        let home = column(c);
+        if self.route.columns().len() != 1 || self.resources().iter().any(|&p| column(p) != home) {
+            return false;
+        }
+        let stable = with_world(|w| {
+            if w.dims
+                .get(lv.dim)
+                .is_none_or(|d| crate::glue::chunkload::worksites::moving(d).contains(&home))
+            {
+                return false;
+            }
+            self.power
+                .as_ref()
+                .is_some_and(|before| drive::matches_power(w, lv.dim, [c, self.press_pos], before))
+        });
+        if stable != Some(true) {
+            crate::glue::probe::count("factory.offline_unconfirmed_power", 1);
+            return false;
+        }
+        let a = self.route.source;
+        let b = self.route.target;
+        let lo = std::array::from_fn(|i| f64::from(a[i].min(b[i])) - 1.);
+        let hi = std::array::from_fn(|i| f64::from(a[i].max(b[i])) + 2.);
+        let clear = lv
+            .level
+            .entities_in(&*lv.host, lo, hi)
+            .is_some_and(|v| v.is_empty());
+        if !clear {
+            crate::glue::probe::count("factory.offline_dynamic", 1);
+        }
+        clear
+    }
+
+    fn validate(&self, lv: &mut ServerLevel<'_>) -> Option<items::Items> {
         let c = self.shape.controller;
         let dim = lv.dim;
         // Do not ask for capabilities across a missing boundary.
@@ -219,9 +269,28 @@ impl Ticket {
         {
             return None;
         }
+        Some(source)
+    }
+
+    fn try_resume(
+        self,
+        lv: &mut ServerLevel<'_>,
+        apply: bool,
+        settled: Option<simulate::ResultLine>,
+    ) -> Option<()> {
+        let source = self.validate(lv)?;
         // The current tick will still run normally, including the inlet.
         let game_tick = u64::try_from(lv.game_time()).ok()?;
         let now = game_tick.checked_sub(1)?;
+        let result = self.result_at(now, settled)?;
+        self.publish_single(lv, apply, source, game_tick, result)
+    }
+
+    fn result_at(
+        &self,
+        now: u64,
+        settled: Option<simulate::ResultLine>,
+    ) -> Option<simulate::ResultLine> {
         let result = if now == self.at {
             // Disk flattens the queue. Even without elapsed time, restore
             // the pending result before the first live tick moves it.
@@ -232,10 +301,28 @@ impl Ticket {
                 taken: 0,
                 given: 0,
                 steps: 0,
+                settled_at: None,
             }
+        } else if let Some(r) = settled.filter(|r| r.settled_at.is_some_and(|at| at <= now)) {
+            crate::glue::probe::count("factory.offline_cache_hit", 1);
+            r
         } else {
             self.project(now)?
         };
+        Some(result)
+    }
+
+    fn publish_single(
+        mut self,
+        lv: &mut ServerLevel<'_>,
+        apply: bool,
+        source: items::Items,
+        game_tick: u64,
+        result: simulate::ResultLine,
+    ) -> Option<()> {
+        let now = game_tick.checked_sub(1)?;
+        let c = self.shape.controller;
+        let dim = lv.dim;
         // The host can roll back a transaction, but independent column
         // saves cannot be rolled back together after a crash.
         let local = self.local_writes(result.taken, result.given);
@@ -250,7 +337,7 @@ impl Ticket {
         if apply && !local {
             crate::glue::probe::count("factory.offline_cross_column_preview", 1);
         }
-        let apply = apply && local;
+        let apply = apply && local && self.can_publish(lv);
         if apply {
             self.commit(lv, &source, game_tick, &result)?;
         }
@@ -363,6 +450,7 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
         return Vec::new();
     };
     let mut tickets = Vec::new();
+    let mut readings = HashMap::new();
     let mut uses = HashMap::<Pos, usize>::new();
     let mut count = |route: Route| {
         for p in [route.source, route.target] {
@@ -381,7 +469,23 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                             continue;
                         };
                         count(chain.route);
-                        if let Some(t) = Ticket::capture(w, dim, s, chain, now) {
+                        if let Some(t) =
+                            Ticket::capture(w, dim, s, chain, phase::completed(dim), now)
+                        {
+                            if let Some(r) = &chain.run {
+                                readings.insert(
+                                    *c,
+                                    shared::Reading {
+                                        at: r.sampled_at,
+                                        space: r.space - r.sampled_delivered,
+                                        given: r.delivered - r.sampled_delivered,
+                                        stock: r.supply - r.sampled_fed,
+                                        fed: r.fed - r.sampled_fed,
+                                        line_index: Some(chain.line.index),
+                                        order: w.block_entity_turn(dim, t.inlet_pos),
+                                    },
+                                );
+                            }
                             tickets.push(t);
                         }
                     }
@@ -393,9 +497,16 @@ fn snapshot(dim: usize, chunk: [i32; 2]) -> Vec<Ticket> {
                     tickets.push(t);
                 }
             }
+            if applying() {
+                for t in &mut tickets {
+                    if t.route.columns().len() == 1 {
+                        t.power = drive::local_power(w, dim, [t.shape.controller, t.press_pos]);
+                    }
+                }
+            }
         })
     });
-    tickets.retain(|t| uses[&t.route.source] == 1 && uses[&t.route.target] == 1);
+    let mut tickets = shared::select(tickets, &uses, &readings);
     tickets.sort_by_key(|t| t.shape.controller);
     tickets
 }
@@ -437,15 +548,32 @@ pub(crate) fn resume(lv: &mut ServerLevel<'_>) {
         return;
     }
     let apply = applying();
-    let pending = STATE
-        .with_borrow_mut(|s| s.owners.get_mut(&lv.dim).map(parking::Owners::take))
-        .unwrap_or_default();
+    let pending = STATE.with_borrow_mut(|s| {
+        let Some(owners) = s.owners.get_mut(&lv.dim) else {
+            return Vec::new();
+        };
+        if apply {
+            owners.settle_due(lv.game_time().max(0) as u64);
+        }
+        owners.take()
+    });
     if !pending.is_empty() {
         crate::glue::factory::ensure_port(lv);
     }
-    for (ticket, frozen) in pending {
-        if ticket.try_resume(lv, apply && frozen).is_none() {
+    let mut groups = std::collections::BTreeMap::<Pos, Vec<_>>::new();
+    for (ticket, frozen, settled) in pending {
+        if ticket.group_size > 1 {
+            groups
+                .entry(ticket.common_port())
+                .or_default()
+                .push((ticket, frozen, settled));
+        } else if ticket.try_resume(lv, apply && frozen, settled).is_none() {
             crate::glue::probe::count("factory.offline_rejected", 1);
+        }
+    }
+    for group in groups.into_values() {
+        if !apply || shared::resume(lv, group).is_none() {
+            crate::glue::probe::count("factory.shared_rejected", 1);
         }
     }
 }

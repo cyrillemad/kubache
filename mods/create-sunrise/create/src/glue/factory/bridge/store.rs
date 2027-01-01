@@ -303,6 +303,13 @@ impl<L: LineStore> Store<L> {
         self.by_line.get(&line).copied()
     }
 
+    /// Pending input immediately after deferred transfers are flushed.
+    #[cfg(feature = "math-shadow")]
+    pub(crate) fn queued(&self, line: LineId) -> Option<&[(Uid, Item)]> {
+        let controller = self.controller_of(line)?;
+        Some(&self.belts.get(&controller)?.queued)
+    }
+
     /// Every live belt, by controller.
     #[allow(dead_code)] // For the phase's passengers once `game.rs` is live.
     pub fn controllers(&self) -> impl Iterator<Item = Pos> + '_ {

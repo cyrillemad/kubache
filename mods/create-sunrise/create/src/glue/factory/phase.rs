@@ -58,6 +58,25 @@ fn take(noted: &'static std::thread::LocalKey<Noted>, dim: usize) -> Vec<[i32; 3
     })
 }
 
+#[cfg(feature = "math-shadow")]
+fn project_transport(dim: usize, now: u64, s: &mut Store) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ON.get_or_init(|| std::env::var("KUBACHE_FLOW_SERVER").is_ok_and(|v| v == "1")) {
+        return;
+    }
+    use crate::glue::probe::count;
+    // The press path drains these same pool counters when running together.
+    if !super::shadow::chests::live::enabled() {
+        let [travel, _] = s.lines.take_projected_steps();
+        count("factory.live_motion_ticks", travel);
+    }
+    super::shadow::execute_routes(dim, now, s);
+    count(
+        "factory.transport_admitted",
+        s.lines.project_transport() as u64,
+    );
+}
+
 /// The belts' phase of level `lv`'s tick: runs only where a belt items port is installed.
 pub fn run(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -75,12 +94,20 @@ pub fn run(lv: &mut ServerLevel<'_>) {
     let (speeds, blocks) = (take(&SPEEDS, dim), take(&BLOCKS, dim));
     {
         let _t = timer("factory.sync");
-        with_world(|w| bridge::with_store(dim, |s| sync(w, dim, s, &speeds, &blocks)));
+        with_world(|w| {
+            bridge::with_store(dim, |s| {
+                sync(w, dim, s, &speeds, &blocks);
+                #[cfg(feature = "math-shadow")]
+                super::shadow::chests::live::before(w, dim, s);
+            })
+        });
     }
     {
         let _t = timer("factory.tick");
         if let Some(mut world) = game_world(lv) {
-            bridge::with_store(dim, |s| s.tick(&mut *world));
+            bridge::with_store(dim, |s| {
+                s.tick(&mut *world);
+            });
         }
     }
     let records = {
@@ -98,9 +125,14 @@ pub fn run(lv: &mut ServerLevel<'_>) {
         with_world(|w| {
             bridge::read_store(dim, |s| {
                 super::shadow::after_phase(dim, now, s, w, &records)
-            })
+            });
+            if super::shadow::chests::live::enabled() {
+                bridge::with_store(dim, |s| super::shadow::chests::live::after(w, dim, s, now));
+            }
         });
     }
+    #[cfg(feature = "math-shadow")]
+    bridge::with_store(dim, |s| project_transport(dim, now, s));
     {
         let _t = timer("factory.publish");
         publish(lv, &records);
@@ -141,7 +173,7 @@ pub fn block_changed(dim: usize, pos: [i32; 3]) {
 }
 
 /// The controller of the live belt with a segment at `pos`.
-fn controller_at(w: &CreateWorld, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
+pub(super) fn controller_at(w: &CreateWorld, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
     let d = &w.dims[dim];
     let c = d.belt_of.get(&pos).copied().unwrap_or(pos);
     d.belts.contains_key(&c).then_some(c)
@@ -225,6 +257,7 @@ pub(crate) fn sync<L: LineStore>(
     woken.dedup();
     #[cfg(feature = "math-shadow")]
     if super::shadow::enabled() {
+        super::shadow::chests::changed(dim, blocks, speeds);
         for c in woken.iter().copied().chain(
             speeds
                 .iter()

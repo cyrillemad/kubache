@@ -1,7 +1,7 @@
 //! Discover the whole connected component, including competing consumers
 //! and fuel producers. This is a read-only plan, never another inventory.
-use super::{Error, Plant};
-use std::collections::{BTreeSet, VecDeque};
+use super::{Error, Plant, partition};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Drive {
@@ -49,32 +49,47 @@ impl Plan {
 }
 
 impl Plant {
+    // Power connects scheduling domains even when the sole interaction
+    // between their material clocks is an externally scheduled fuel event.
+    fn coupled(&self, drives: &[Drive], ports: &[Port]) -> Option<Vec<Vec<usize>>> {
+        if drives.len() != self.jobs.len() || ports.len() != self.bins.len() {
+            return None;
+        }
+        Some(partition::components(
+            self.graph.ops.iter().zip(drives).map(|(op, drive)| {
+                let fuel = match *drive {
+                    Drive::Engine { supply, .. } => Some(supply),
+                    _ => None,
+                };
+                op.resources().chain(fuel)
+            }),
+        ))
+    }
+
+    /// Build all wake groups in one pass. Every endpoint must be confirmed.
+    /// For partially known sites use discover on the component of interest.
+    pub fn discover_all(&self, drives: &[Drive], ports: &[Port]) -> Option<Vec<Plan>> {
+        self.coupled(drives, ports)?
+            .into_iter()
+            .map(|members| self.plan(&members, drives, ports))
+            .collect()
+    }
+
     /// Unknown endpoints fail closed only in the component being inspected.
     /// IDs are indices into this exact graph, never matched by item name.
     pub fn discover(&self, seed: usize, drives: &[Drive], ports: &[Port]) -> Option<Plan> {
-        let ops = &self.graph.ops;
-        if seed >= ops.len() || drives.len() != ops.len() || ports.len() != self.bins.len() {
-            return None;
-        }
-        let mut users = vec![Vec::new(); ports.len()];
-        for (i, op) in ops.iter().enumerate() {
-            users[op.output.0].push(i);
-            for &(b, _) in &op.inputs {
-                users[b].push(i);
-            }
-            if let Drive::Engine { supply, .. } = drives[i] {
-                if let Some(list) = users.get_mut(supply) {
-                    list.push(i);
-                }
-            }
-        }
+        let members = self
+            .coupled(drives, ports)?
+            .into_iter()
+            .find(|g| g.binary_search(&seed).is_ok())?;
+        self.plan(&members, drives, ports)
+    }
+
+    fn plan(&self, members: &[usize], drives: &[Drive], ports: &[Port]) -> Option<Plan> {
         let mut plan = Plan::default();
-        let mut todo = VecDeque::from([seed]);
-        while let Some(i) = todo.pop_front() {
-            if !plan.operations.insert(i) {
-                continue;
-            }
-            let op = &ops[i];
+        for &i in members {
+            plan.operations.insert(i);
+            let op = &self.graph.ops[i];
             let j = self.jobs[i];
             let fuel = match drives[i] {
                 Drive::Unknown => return None,
@@ -88,13 +103,7 @@ impl Plant {
                     Some(supply)
                 }
             };
-            for b in op
-                .inputs
-                .iter()
-                .map(|x| x.0)
-                .chain([op.output.0])
-                .chain(fuel)
-            {
+            for b in op.resources().chain(fuel) {
                 if !plan.buffers.insert(b) {
                     continue;
                 }
@@ -106,7 +115,6 @@ impl Plant {
                         plan.schedule(arrival.map(|t| t.max(self.now)));
                     }
                 }
-                todo.extend(users[b].iter().copied());
             }
             if j.remaining == 0 {
                 for &(b, n) in &op.inputs {

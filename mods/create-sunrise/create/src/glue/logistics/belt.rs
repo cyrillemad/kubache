@@ -1846,6 +1846,10 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         }
         let left = left.map_or(0, |l| l.count().min(255) as u8) + kept;
         if left != item.count {
+            #[cfg(feature = "math-shadow")]
+            super::funnel::trace_transfer(
+                self.lv, pos, self.controller, "off_belt", &item.item, item.count.saturating_sub(left),
+            );
             super::flaps::funnel(self.lv, pos, true);
             // Only the item's identity is read, so a fresh stack stands for the one inserted.
             if let Some(moved) = belt_stack(self.lv, item) {

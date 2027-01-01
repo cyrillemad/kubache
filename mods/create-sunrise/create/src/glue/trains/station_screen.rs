@@ -1550,9 +1550,26 @@ pub fn debug_command(
             }
             // One way to a station, for tests: there it waits `seconds` if given (then its
             // schedule ends), else it stays.
-            "to" => {
-                let Some(train) = assembly::present_train(dim, pos) else {
-                    return format!("no train at {pos:?}");
+            "to" | "dispatch" => {
+                // In an isolated benchmark a stopped train may start between
+                // stations. Give it a schedule without moving it or its cargo.
+                let (train, rest) = if *op == "dispatch" {
+                    if runner.is_some() || !std::env::var("KUBACHE_RAIL_LAB").is_ok_and(|v| v == "1") {
+                        return "dispatch requires the lab console".to_owned();
+                    }
+                    let Some((id, dest)) = rest.split_first() else { return "missing train id".to_owned(); };
+                    let Ok(id) = id.parse::<u32>() else { return "invalid train id".to_owned(); };
+                    if dest.is_empty() || !with_world(|w| w.railway.trains.iter().any(|t|
+                        t.id == id && t.players == 0 && t.train.speed == 0.0 && t.train.manual.is_none()
+                        && t.train.nav.is_none() && t.schedule.is_none())).unwrap_or(false) {
+                        return "need a stopped, unoccupied, unscheduled train and destination".to_owned();
+                    }
+                    (id, dest)
+                } else {
+                    let Some(train) = assembly::present_train(dim, pos) else {
+                        return format!("no train at {pos:?}");
+                    };
+                    (train, rest)
                 };
                 let (name, seconds) = match rest.split_last() {
                     Some((last, head)) if !head.is_empty() && last.parse::<i32>().is_ok() => {
@@ -1574,26 +1591,44 @@ pub fn debug_command(
                 let ok = super::conductor::set_schedule(train, schedule, false);
                 format!("train {train} to {name} (wait {seconds:?} s): {ok}")
             }
-            "go" => {
+            // Console-only lab shuttle: dwell at both ends, then repeat.
+            "go" | "shuttle" => {
+                use create_engine::schedule::{Condition, Entry, Schedule, TimeUnit};
+                let cyclic = *op == "shuttle";
+                let (seconds, rest) = if cyclic {
+                    if runner.is_some() || !std::env::var("KUBACHE_RAIL_LAB").is_ok_and(|v| v == "1") {
+                        return "shuttle requires the lab console".to_owned();
+                    }
+                    let Some((delay, dest)) = rest.split_first() else {
+                        return "expected shuttle <seconds> <station>".to_owned();
+                    };
+                    let Some(n) = delay.parse::<i32>().ok().filter(|n| (1..=3600).contains(n)) else {
+                        return "expected 1..3600 seconds".to_owned();
+                    };
+                    (n, dest)
+                } else {
+                    (3, rest)
+                };
                 let Some(train) = assembly::present_train(dim, pos) else {
                     return format!("no train at {pos:?}");
                 };
                 let here = with_world(|w| w.railway.stations.get(&Place { dim, pos }).cloned())
                     .flatten()
                     .unwrap_or_default();
-                let schedule = create_engine::schedule::Schedule {
+                let there = rest.join(" ");
+                if cyclic && (here.is_empty() || there.is_empty() || here == there) {
+                    return "need two different named stations".to_owned();
+                }
+                let wait = || vec![vec![Condition::Delay {
+                    value: seconds,
+                    unit: TimeUnit::Seconds,
+                }]];
+                let schedule = Schedule {
                     entries: vec![
-                        // A few seconds there, as a new schedule entry's default delay.
-                        create_engine::schedule::Entry::station(
-                            &rest.join(" "),
-                            vec![vec![create_engine::schedule::Condition::Delay {
-                                value: 3,
-                                unit: create_engine::schedule::TimeUnit::Seconds,
-                            }]],
-                        ),
-                        create_engine::schedule::Entry::station(&here, Vec::new()),
+                        Entry::station(&there, wait()),
+                        Entry::station(&here, if cyclic { wait() } else { Vec::new() }),
                     ],
-                    cyclic: false,
+                    cyclic,
                     saved_progress: 0,
                 };
                 let ok = super::conductor::set_schedule(train, schedule, false);

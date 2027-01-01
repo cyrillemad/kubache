@@ -1076,12 +1076,16 @@ fn set_curves(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     let data = Compound::from([
         (CURVES.into(), saved::curves_to_nbt(&curves)),
-        (CONNECTED.into(), connected_to_nbt(&connected)),
+        (CONNECTED.into(), connected_to_nbt(connected)),
     ]);
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
-fn connected_to_nbt(connected: &[[i32; 3]]) -> Tag {
+fn connected_to_nbt(mut connected: Vec<[i32; 3]>) -> Tag {
+    // Connected is a set of client crack-overlay positions. Neighbouring
+    // chunks can register their endpoints in either order on restart.
+    // Keep the engine's connection order and curve geometry untouched.
+    connected.sort_unstable();
     Tag::List(
         connected
             .iter()
@@ -2540,7 +2544,9 @@ mod tests {
     fn a_track_keeps_the_tracks_it_is_connected_to() {
         // The other end of each of its curves, whichever end draws it.
         let connected = [[0, 64, 0], [8, 64, 8]];
-        let data = Compound::from([(CONNECTED.into(), connected_to_nbt(&connected))]);
+        let encoded = connected_to_nbt(connected.to_vec());
+        assert_eq!(encoded, connected_to_nbt(vec![connected[1], connected[0]]));
+        let data = Compound::from([(CONNECTED.into(), encoded)]);
         assert_eq!(connected_of(&data), connected);
         assert!(connected_of(&Compound::new()).is_empty());
         // What an update tag carries for a key the block entity does not hold.

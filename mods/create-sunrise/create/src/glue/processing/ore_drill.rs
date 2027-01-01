@@ -200,12 +200,17 @@ pub(crate) fn coasted_shows(lv: &mut ServerLevel<'_>) {
 }
 fn refresh_head(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some(drill) = with_world(|w| w.dims[dim].ore_drills.get(&pos).cloned()).flatten() else {
+    // The casing check is event-driven, including while the display is refreshed.
+    let Some((drill, ground)) = with_world(|w| {
+        let d = &w.dims[dim];
+        let ground = !d.drill_deferred.contains(&pos) && !d.drill_checks.contains(&pos);
+        Some((d.ore_drills.get(&pos)?.clone(), ground))
+    })
+    .flatten() else {
         return;
     };
     let head = lv.slot(pos, HEAD).map(|s| stacks::id(&*lv.host, &s));
-    let (ground, speed) = (structure::supported(lv, pos), lv.speed(pos));
-    let shown = shown_now(lv, pos, &drill, head, ground, speed);
+    let shown = shown_now(lv, pos, &drill, head, ground, lv.speed(pos));
     show(lv, pos, &shown);
 }
 

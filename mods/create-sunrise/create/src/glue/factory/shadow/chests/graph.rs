@@ -1,5 +1,6 @@
 //! Observed physical dependencies, not an executable recipe. Never move
-//! inventory from these snapshots. Rebuild on admission, discard on cancel.
+//! inventory from these snapshots. Rebuild on local edits, discard on cancel.
+mod changes;
 mod dot;
 pub(super) mod execute;
 mod pipes;
@@ -33,6 +34,8 @@ enum Link {
 struct Snapshot {
     edges: BTreeSet<(Node, Node, Link)>,
     unknown: BTreeSet<Node>,
+    supplies: BTreeMap<Pos, Pos>,
+    watch: BTreeSet<Pos>,
 }
 
 impl Snapshot {
@@ -46,8 +49,16 @@ impl Snapshot {
     fn fuel(&mut self, w: &CreateWorld, dim: usize, engine: Pos) -> Option<Vec<Pos>> {
         let d = w.dims.get(dim)?;
         let (fluid, _) = d.diesel.engines.get(&engine)?.tank?;
-        let source = pipes::supply(&d.fluid_transport, engine, fluid)?;
-        let (tank, m) = w.tank(dim, source.tank)?;
+        let (tank, paths) =
+            pipes::feeds(&d.fluid_transport, engine, fluid, &mut self.watch, |p| {
+                Some(w.tank(dim, p)?.0)
+            })?;
+        let (controller, m) = w.tank(dim, tank)?;
+        if controller != tank {
+            return None;
+        }
+        self.watch
+            .extend(create_engine::tank::blocks(tank, m.width, m.height));
         if m.tank.fluid != Some(fluid)
             || m.tank.amount == 0
             || m.tank.amount > m.capacity()
@@ -55,19 +66,24 @@ impl Snapshot {
         {
             return None;
         }
-        let mut last = Node::Tank(tank);
-        for p in source.path {
-            let next = if d.fluid_transport.pumps.contains_key(&p) {
-                Node::Pump(p)
-            } else {
-                Node::Pipe(p)
-            };
-            self.edges.insert((last, next, Link::Fluid(fluid.key())));
-            last = next;
+        self.supplies.insert(engine, tank);
+        let mut pumps = BTreeSet::new();
+        for source in paths {
+            pumps.extend(source.pumps);
+            let mut last = Node::Tank(tank);
+            for p in source.path {
+                let next = if d.fluid_transport.pumps.contains_key(&p) {
+                    Node::Pump(p)
+                } else {
+                    Node::Pipe(p)
+                };
+                self.edges.insert((last, next, Link::Fluid(fluid.key())));
+                last = next;
+            }
+            self.edges
+                .insert((last, Node::Generator(engine), Link::Fluid(fluid.key())));
         }
-        self.edges
-            .insert((last, Node::Generator(engine), Link::Fluid(fluid.key())));
-        Some(source.pumps)
+        Some(pumps.into_iter().collect())
     }
 
     fn power(&mut self, w: &CreateWorld, dim: usize, parts: [(Pos, Node); 2]) {
@@ -78,7 +94,9 @@ impl Snapshot {
             if !seen.insert(node) {
                 continue;
             }
-            let Some(roots) = drive::sources(w, dim, [p, p]) else {
+            let Some(roots) = drive::traced_sources(w, dim, [p, p], |pos| {
+                self.watch.insert(pos);
+            }) else {
                 self.unknown.insert(node);
                 continue;
             };
@@ -147,34 +165,62 @@ impl Snapshot {
 pub(super) struct Index {
     checks: execute::Checks,
     pending: BTreeSet<Pos>,
+    regroup: BTreeSet<Pos>,
+    watches: BTreeMap<Pos, BTreeSet<Pos>>,
+    stale_stock: BTreeSet<Pos>,
     lines: BTreeMap<Pos, Snapshot>,
     users: BTreeMap<Node, BTreeSet<Pos>>,
 }
 
 impl Index {
     pub(super) fn admit(&mut self, c: Pos) {
-        if crate::glue::probe::on() {
+        if super::live::observing() {
             self.pending.insert(c);
         }
     }
     pub(super) fn remove(&mut self, c: Pos) {
-        self.checks.cancel(c);
+        self.stale_stock.remove(&c);
         self.pending.remove(&c);
+        self.unlink(c, true);
+    }
+
+    fn unlink(&mut self, c: Pos, retiring: bool) {
+        self.checks.cancel(c);
         if let Some(line) = self.lines.remove(&c) {
+            for &pos in &line.watch {
+                if let Some(set) = self.watches.get_mut(&pos) {
+                    set.remove(&c);
+                    if set.is_empty() {
+                        self.watches.remove(&pos);
+                    }
+                }
+            }
             for n in line.nodes() {
                 if let Some(set) = self.users.get_mut(&n) {
                     set.remove(&c);
-                    if set.is_empty() {
+                    // A survivor's own counters omit this consumer's transfers.
+                    // Replacing a snapshot preserves its immutable chest route.
+                    if retiring && matches!(n, Node::Inventory(_)) {
+                        self.stale_stock.extend(set.iter().copied());
+                    }
+                    // One survivor per old join reaches every fragment after a split.
+                    if let Some(&next) = set.first() {
+                        self.regroup.insert(next);
+                    } else {
                         self.users.remove(&n);
                     }
                 }
             }
         }
     }
-    fn insert(&mut self, c: Pos, g: Snapshot) {
-        self.remove(c);
+    fn insert(&mut self, c: Pos, mut g: Snapshot) {
+        self.unlink(c, false);
         for n in g.nodes() {
+            g.watch.insert(n.pos());
             self.users.entry(n).or_default().insert(c);
+        }
+        for &pos in &g.watch {
+            self.watches.entry(pos).or_default().insert(c);
         }
         self.lines.insert(c, g);
     }
@@ -213,10 +259,11 @@ impl Index {
         now: u64,
         samples: &execute::Samples,
     ) {
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && self.regroup.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.pending);
+        let _timing = crate::glue::probe::timer("factory.graph_update");
+        let mut pending = std::mem::take(&mut self.pending);
         for &c in &pending {
             let Some(g) = sites
                 .get(&c)
@@ -238,6 +285,7 @@ impl Index {
             );
             self.insert(c, g);
         }
+        pending.append(&mut self.regroup);
         let mut visited = BTreeSet::new();
         for c in pending {
             if !visited.contains(&c) {
@@ -338,8 +386,15 @@ pub(crate) fn received(
     collector: Pos,
     target: Pos,
 ) {
-    if !crate::glue::probe::on() {
+    if !super::live::observing() {
         return;
+    }
+    if after < stack.count() as u32 {
+        super::CHAINS.with_borrow_mut(|levels| {
+            if let Some(chains) = levels.get_mut(&lv.dim) {
+                chains.graph.external_transfer(target);
+            }
+        });
     }
     let route = DROPS.with_borrow_mut(|m| {
         let w = m.get_mut(&id)?;

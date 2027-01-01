@@ -86,22 +86,63 @@ impl Ticket {
         game_tick: u64,
         r: &ResultLine,
     ) -> Option<()> {
-        if !self.local_writes(r.taken, r.given) {
+        commit_all(lv, game_tick, &[(self, source, r)])
+    }
+}
+
+pub(super) fn commit_all(
+    lv: &mut ServerLevel<'_>,
+    game_tick: u64,
+    lanes: &[(&Ticket, &items::Items, &ResultLine)],
+) -> Option<()> {
+    let (first, _, _) = *lanes.first()?;
+    let dim = lv.dim;
+    let mut free = first.space;
+    let mut stock = first.supply;
+    let mut prepared = Vec::new();
+    for &(ticket, source, r) in lanes {
+        if ticket.common_port() != first.common_port()
+            || ticket.input_turn.is_some() != first.input_turn.is_some()
+            || (first.input_turn.is_some()
+                && (ticket.supply != first.supply || ticket.input != first.input))
+            || (first.input_turn.is_none()
+                && (ticket.space != first.space || ticket.output != first.output))
+            || super::column(ticket.shape.controller) != super::column(first.shape.controller)
+            || usize::from(ticket.group_size) != lanes.len()
+        {
             return None;
         }
-        let dim = lv.dim;
+        if first.input_turn.is_some() {
+            stock = stock.checked_sub(r.taken)?;
+        } else {
+            free = free.checked_sub(r.given)?;
+        }
+        // Validate the exchange at the ownership boundary as well as in
+        // the projector. A pending press result counts as one belt item.
+        if r.taken > ticket.supply
+            || r.given > ticket.space
+            || ticket.belt.to_save().items.len() as u64 + u64::from(r.taken)
+                != r.belt.to_save().items.len() as u64 + u64::from(r.given)
+            || !ticket.local_writes(r.taken, r.given)
+        {
+            return None;
+        }
+
         let target = items::items_at(
             lv,
-            self.route.target,
-            Some(items::face(self.moving.opposite())),
+            ticket.route.target,
+            Some(items::face(ticket.moving.opposite())),
         )?;
-        let input = ItemResource::of(&items::stack_of(&*lv.host, &self.input, 1)?);
-        let output = ItemResource::of(&items::stack_of(&*lv.host, &self.output, 1)?);
-        let limit = u32::from(items::stack_limit(&*lv.host, &self.output).min(64));
+        let input = ItemResource::of(&items::stack_of(&*lv.host, &ticket.input, 1)?);
+        let output = ItemResource::of(&items::stack_of(&*lv.host, &ticket.output, 1)?);
+        let limit = u32::from(items::stack_limit(&*lv.host, &ticket.output).min(64));
         let due = game_tick.checked_add(r.cooldown.into())?;
-        factory::persist::prepare_exchange(lv, self.shape.controller)?;
-        lv.host
-            .transaction(|host, tx| {
+        prepared.push((ticket, source, r, target, input, output, limit, due));
+    }
+    factory::persist::prepare_exchange(lv, first.shape.controller)?;
+    lv.host
+        .transaction(|host, tx| {
+            for (ticket, source, r, target, input, output, limit, due) in prepared {
                 let mut left = r.taken;
                 for i in 0..27 {
                     if left == 0 {
@@ -122,10 +163,11 @@ impl Ticket {
                 {
                     return Err(());
                 }
-                self.install(host, tx, dim, due, r)
-            })
-            .ok()?;
-        factory::persist::changed(lv, self.shape.controller);
-        Some(())
-    }
+                ticket.install(host, tx, dim, due, r)?;
+            }
+            Ok(())
+        })
+        .ok()?;
+    factory::persist::changed(lv, first.shape.controller);
+    Some(())
 }

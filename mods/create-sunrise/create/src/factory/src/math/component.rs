@@ -1,6 +1,9 @@
 //! Exact prefix of connected one-to-one press lines. Independent clocks
 //! remain valid until a common budget runs out or power changes. No
 //! arbitration of same-tick conflicts outside the host.
+mod delivery;
+pub use delivery::{Delivery, first_full};
+
 use super::Batch;
 use crate::Pos;
 use std::collections::BTreeMap;

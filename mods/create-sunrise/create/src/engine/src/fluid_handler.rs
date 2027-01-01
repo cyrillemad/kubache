@@ -138,9 +138,9 @@ pub enum Reached {
     Drain(Option<(Fluid, u32)>),
     /// A drilling machine's `fluidTank` (`ExcavatingBlockEntityImpl`).
     OreDrill(Option<(Fluid, u32)>),
-    /// A machine of Create: Diesel Generators' tank, with its capacity
+    /// A Diesel Generators machine, its tank controller, contents and capacity
     /// ([`crate::diesel::Diesel::tank`]; none reach one before its front).
-    Diesel(crate::diesel::Machine, Option<(Fluid, u32)>, u32),
+    Diesel(crate::diesel::Machine, [i32; 3], Option<(Fluid, u32)>, u32),
 }
 
 impl Reached {
@@ -153,7 +153,7 @@ impl Reached {
             Reached::Spout(_) => (Store::Spout, pos),
             Reached::Drain(_) => (Store::Drain, pos),
             Reached::OreDrill(_) => (Store::OreDrill, pos),
-            Reached::Diesel(m, ..) => (Store::Diesel(m), pos),
+            Reached::Diesel(m, at, ..) => (Store::Diesel(m), at),
             Reached::Creative(..) => return None,
         })
     }
@@ -174,7 +174,7 @@ impl Reached {
             Reached::Spout(f) => vec![(f, crate::spout::CAPACITY)],
             Reached::Drain(f) => vec![(f, crate::drain::CAPACITY)],
             Reached::OreDrill(f) => vec![(f, crate::ore_drill::TANK)],
-            Reached::Diesel(_, f, capacity) => vec![(f, capacity)],
+            Reached::Diesel(_, _, f, capacity) => vec![(f, capacity)],
         }
     }
 
@@ -206,7 +206,7 @@ impl Reached {
             // An item drain's tank `forbidInsertion`.
             Reached::Drain(_) => 0,
             Reached::OreDrill(t) => fill_tank(t, crate::ore_drill::TANK, fluid, amount),
-            Reached::Diesel(_, t, capacity) => fill_tank(t, *capacity, fluid, amount),
+            Reached::Diesel(_, _, t, capacity) => fill_tank(t, *capacity, fluid, amount),
         }
     }
 
@@ -243,7 +243,7 @@ impl Reached {
             Reached::Spout(t)
             | Reached::Drain(t)
             | Reached::OreDrill(t)
-            | Reached::Diesel(_, t, _) => drain_tank(t, only, amount),
+            | Reached::Diesel(_, _, t, _) => drain_tank(t, only, amount),
         }
     }
 
@@ -270,6 +270,13 @@ impl Reached {
 }
 
 impl CreateWorld {
+    /// All ports sharing a tank must reserve space against the same position.
+    pub fn fluid_identity(&self, dim: usize, pos: [i32; 3]) -> [i32; 3] {
+        self.reach_fluids(dim, pos)
+            .and_then(|r| r.store(pos))
+            .map_or(pos, |(_, at)| at)
+    }
+
     /// The fluid store of Create's block at `pos`, as its `FLUIDS` handler reaches it; none for
     /// another block (a hose pulley's is the glue's).
     pub fn reach_fluids(&self, dim: usize, pos: [i32; 3]) -> Option<Reached> {
@@ -298,7 +305,16 @@ impl CreateWorld {
             }
             b if crate::diesel::Machine::of(b).is_some() => {
                 let (m, fluid, capacity) = d.diesel.tank(pos)?;
-                Reached::Diesel(m, fluid, capacity)
+                // The pipe connects to a part, but reservations, journal entries
+                // and change notifications belong to the actual fluid store.
+                use crate::diesel::{Machine, engine};
+                let at = match m {
+                    Machine::Engine => engine::tank_at(&d.diesel.engines, pos),
+                    Machine::Barrel => d.diesel.barrels.controller(pos)?,
+                    Machine::Distillation => d.diesel.distillation.levels.controller(pos)?,
+                    Machine::Pumpjack | Machine::Burner | Machine::Canister => pos,
+                };
+                Reached::Diesel(m, at, fluid, capacity)
             }
             _ => return None,
         })
@@ -334,7 +350,7 @@ impl CreateWorld {
                     o.set_tank(t);
                 }
             }
-            Reached::Diesel(_, t, _) => d.diesel.set_tank(pos, t),
+            Reached::Diesel(_, _, t, _) => d.diesel.set_tank(pos, t),
             Reached::Boiler(_) | Reached::Creative(..) => {}
         }
     }
@@ -453,6 +469,31 @@ mod tests {
     const A: Fluid = Fluid::Water;
     const B: Fluid = Fluid::Lava;
     const C: Fluid = Fluid::Honey;
+
+    #[test]
+    fn oil_barrels_share_a_store_but_distillation_levels_stay_separate() {
+        let names = [
+            "createdieselgenerators:oil_barrel",
+            "createdieselgenerators:distillation_tank",
+        ];
+        let mut w = CreateWorld::new(crate::world::StateTable::new(
+            10,
+            names.into_iter().map(|name| (name, std::iter::empty())),
+        ));
+        for y in 64..66 {
+            w.block_changed(0, [5, y, 0], 0, 10);
+            w.dims[0].diesel.barrels.tick();
+            for x in 0..2 {
+                for z in 0..2 {
+                    w.block_changed(0, [x, y, z], 0, 11);
+                }
+            }
+        }
+        assert_eq!(w.fluid_identity(0, [5, 65, 0]), [5, 64, 0]);
+        for y in 64..66 {
+            assert_eq!(w.fluid_identity(0, [1, y, 1]), [0, y, 0]);
+        }
+    }
 
     #[test]
     fn a_basin_fills_its_inputs_never_its_outputs() {

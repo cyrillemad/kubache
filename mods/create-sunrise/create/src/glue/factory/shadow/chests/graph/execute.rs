@@ -1,7 +1,7 @@
 //! Compile a read-only prefix from one dimension at the end of a belt phase.
-use super::super::{Events, Route, Transfer};
+use super::super::{Events, Route, Transfer, offline::proof::Proof};
 use super::{Chain, CreateWorld, Index, Node, Pos, Snapshot, Store, count, drive};
-use factory::math::component::{self, Delta, Line, Port, Projection, Stop};
+use factory::math::component::{self, Line, Port, Projection, Stop};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // The first stock sample is taken after extraction. Later transactions in
@@ -39,31 +39,146 @@ impl Samples {
     }
 }
 
-struct Watch {
-    through: u64,
-    expected: Delta,
-    taken: u64,
-    given: u64,
+use create_engine::tank::Fluid;
+use factory::math::runtime::{self, Schedule, Tank};
+
+// All engines sharing a source see its stock exactly once. Predict the
+// total, not a division of transfers between pump branches.
+#[derive(Default)]
+struct Fuel {
+    engines: BTreeMap<Pos, (Pos, Fluid, Tank)>,
+    sources: BTreeMap<Pos, Fluid>,
+    totals: BTreeMap<Pos, u64>,
+}
+impl Fuel {
+    fn add(&mut self, source: Pos, n: u32) {
+        *self.totals.entry(source).or_default() += u64::from(n);
+    }
+    fn capture(
+        w: &CreateWorld,
+        dim: usize,
+        nodes: &BTreeSet<Node>,
+        supplies: &BTreeMap<Pos, Pos>,
+    ) -> Option<Self> {
+        let mut fuel = Self::default();
+        for &n in nodes {
+            match n {
+                Node::Tank(p) => {
+                    let (at, m) = w.tank(dim, p)?;
+                    if at != p {
+                        return None;
+                    }
+                    let f = m.tank.fluid?;
+                    fuel.sources.insert(p, f);
+                    fuel.add(p, m.tank.amount);
+                }
+                Node::Generator(p) => {
+                    if let Some(e) = w.dims.get(dim)?.diesel.engines.get(&p) {
+                        let f = e.tank?.0;
+                        let tank = drive::tank(e)?;
+                        let source = *supplies.get(&p)?;
+                        fuel.engines.insert(p, (source, f, tank));
+                        fuel.add(source, tank.amount);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(fuel)
+    }
+    fn advance(&mut self, ticks: u64) -> Option<()> {
+        for (source, _, tank) in self.engines.values_mut() {
+            let b = tank.project(ticks)?;
+            if b.tank.amount == 0 {
+                return None;
+            }
+            let total = self.totals.get_mut(source)?;
+            *total = total.checked_sub(u64::from(tank.amount - b.tank.amount))?;
+            *tank = b.tank;
+            count("factory.fuel_steps", b.steps);
+            count("factory.fuel_skipped", ticks - b.steps);
+        }
+        Some(())
+    }
+    fn matches(&self, w: &CreateWorld, dim: usize) -> bool {
+        let mut actual = BTreeMap::<Pos, u64>::new();
+        for (&p, &(source, f, tank)) in &self.engines {
+            let Some(e) = w.dims[dim].diesel.engines.get(&p) else {
+                return false;
+            };
+            let Some((fluid, n)) = e.tank else {
+                return false;
+            };
+            if fluid != f
+                || e.debt.to_bits() != tank.debt.to_bits()
+                || e.settled_burn_rate() != Some(tank.rate)
+            {
+                return false;
+            }
+            *actual.entry(source).or_default() += u64::from(n);
+        }
+        for (&p, &f) in &self.sources {
+            let Some((at, m)) = w.tank(dim, p) else {
+                return false;
+            };
+            if at != p || (m.tank.amount > 0 && m.tank.fluid != Some(f)) {
+                return false;
+            }
+            *actual.entry(p).or_default() += u64::from(m.tank.amount);
+        }
+        actual == self.totals
+    }
+}
+
+pub(super) struct Window {
+    projection: Projection,
+    proof: Option<Proof>,
+    fuel: Fuel,
+    members: BTreeSet<Pos>,
+    actual: BTreeMap<Pos, (u64, u64)>,
 }
 
 #[derive(Default)]
 pub(super) struct Checks {
-    live: BTreeMap<Pos, Watch>,
-    due: BTreeSet<(u64, Pos)>,
+    windows: Schedule<Window>,
+    revoked: Vec<Pos>,
+    #[cfg(test)]
+    results: (usize, usize),
 }
 
 impl Checks {
     pub(super) fn cancel(&mut self, p: Pos) {
-        if let Some(v) = self.live.remove(&p) {
-            self.due.remove(&(v.through, p));
-            count("factory.component_cancelled", 1);
+        if let Some(window) = self.windows.take(p) {
+            if window.proof.is_some() && (cfg!(test) || super::super::live::enabled()) {
+                self.revoked.extend(window.projection.lines.keys().copied());
+            }
+            count(
+                "factory.component_cancelled",
+                window.projection.lines.len() as u64,
+            );
         }
     }
-    pub(super) fn arm(&mut self, now: u64, r: Projection) {
+    pub(super) fn arm(&mut self, now: u64, mut window: Window) {
+        let r = &window.projection;
+        let ticks = r.through - now;
+        let stop = r.stop;
+        let expected = r.lines.values().map(|d| d.given).sum();
+        if ticks > 0 {
+            let members = std::mem::take(&mut window.members);
+            if self
+                .windows
+                .park(members, Some(now + ticks), window)
+                .is_err()
+            {
+                count("factory.component_rejected", 1);
+                return;
+            }
+        }
         count("factory.component_projected", 1);
-        count("factory.component_ticks", r.through - now);
+        count("factory.component_ticks", ticks);
+        count("factory.component_expected", expected);
         count(
-            match r.stop {
+            match stop {
                 Stop::Power => "factory.component_power",
                 Stop::Stock => "factory.component_stock",
                 Stop::Contention => "factory.component_contention",
@@ -72,82 +187,179 @@ impl Checks {
             },
             1,
         );
-        for (c, expected) in r.lines {
-            if r.through == now {
-                continue;
-            }
-            count("factory.component_expected", expected.given);
-            self.due.insert((r.through, c));
-            self.live.insert(
-                c,
-                Watch {
-                    through: r.through,
-                    expected,
-                    taken: 0,
-                    given: 0,
-                },
-            );
-        }
     }
 }
 
 impl Index {
+    pub(in crate::glue::factory::shadow::chests) fn live_until(&self, c: Pos) -> Option<u64> {
+        let w = self.checks.windows.get(c)?;
+        w.proof.as_ref()?;
+        w.projection
+            .lines
+            .contains_key(&c)
+            .then_some(w.projection.through)
+    }
+
+    pub(in crate::glue::factory::shadow::chests) fn has_windows(&self) -> bool {
+        self.checks.windows.next().is_some()
+    }
+
+    pub(in crate::glue::factory::shadow::chests) fn revoked(
+        &mut self,
+    ) -> impl Iterator<Item = Pos> + '_ {
+        self.checks.revoked.drain(..)
+    }
+
+    #[cfg(test)]
+    pub(in crate::glue::factory::shadow::chests) fn results(&self) -> (usize, usize) {
+        self.checks.results
+    }
+    #[cfg(test)]
+    pub(in crate::glue::factory::shadow::chests) fn has_proof(&self, c: Pos) -> bool {
+        self.checks
+            .windows
+            .get(c)
+            .is_some_and(|w| w.proof.is_some())
+    }
     #[cfg(test)]
     pub(in crate::glue::factory::shadow::chests) fn deadline(&self, c: Pos) -> Option<u64> {
-        self.checks.live.get(&c).map(|w| w.through)
+        self.checks.windows.get(c).map(|w| w.projection.through)
     }
-    // Called before Chains consumes the events or removes drained lines.
+
+    // Before Chains consumes receipts and removes drained lines. No world
+    // queries while waiting, including for groups with a running engine.
     pub(in crate::glue::factory::shadow::chests) fn verify(
         &mut self,
         now: u64,
         s: &Store,
         events: &Events,
+        w: &CreateWorld,
+        dim: usize,
+        sites: &HashMap<Pos, Chain>,
     ) {
-        let checks = &mut self.checks;
-        if checks.live.is_empty() {
+        if self.checks.windows.next().is_none() {
             return;
         }
-        for c in events.feeds.keys() {
-            if let Some(v) = checks.live.get_mut(c) {
-                v.taken += 1;
+        for (&c, feed) in &events.feeds {
+            if let Some(window) = self.checks.windows.get_mut(c) {
+                if !sites
+                    .get(&c)
+                    .is_some_and(|l| l.route == feed.route && l.input == feed.key)
+                    || !window.actual.contains_key(&c)
+                {
+                    self.checks.cancel(c);
+                    continue;
+                }
+                window.actual.get_mut(&c).unwrap().0 += 1;
             }
         }
-        for (c, r) in &events.receipts {
-            if let Some(v) = checks.live.get_mut(c) {
-                if r.outcome == Transfer::Delivered {
-                    v.given += 1;
+        for (&c, r) in &events.receipts {
+            if let Some(window) = self.checks.windows.get_mut(c) {
+                if r.outcome == Transfer::Delivered
+                    && sites
+                        .get(&c)
+                        .is_some_and(|l| l.route.target == r.target && l.output == r.key)
+                    && let Some(n) = window.actual.get_mut(&c)
+                {
+                    n.1 += 1;
                 } else {
-                    checks.cancel(*c);
+                    self.checks.cancel(c);
                 }
             }
         }
-        while let Some(&(t, c)) = checks.due.first() {
-            if t > now {
-                break;
+        while let Some((t, window)) = self.checks.windows.due(now) {
+            let fuel_ok = window.fuel.matches(w, dim);
+            if !window.fuel.engines.is_empty() {
+                count(
+                    if fuel_ok {
+                        "factory.fuel_verified"
+                    } else {
+                        "factory.fuel_changed"
+                    },
+                    1,
+                );
             }
-            checks.due.pop_first();
-            let v = checks.live.remove(&c).unwrap();
-            // A press can already own a converted product that lands on
-            // the next tick. Include queued items exactly as persistence does.
-            let actual = s.export(c).map(|inv| {
-                inv.to_save()
-                    .items
-                    .iter()
-                    .map(|i| u64::from(i.count))
-                    .sum::<u64>()
+            let r = window.projection;
+            // Changes to the supply path or generator set may have arrived
+            // outside the belt's block callbacks. Revalidate only on wake.
+            let paths_ok = r.lines.keys().all(|&c| {
+                let Some(line) = sites.get(&c) else {
+                    return false;
+                };
+                Snapshot::line(w, dim, s, c, line).is_some_and(|g| {
+                    g.unknown.is_empty()
+                        && self.lines.get(&c).is_some_and(|before| {
+                            before.edges == g.edges && before.supplies == g.supplies
+                        })
+                })
             });
-            let ok = t == now
-                && v.taken == v.expected.taken
-                && v.given == v.expected.given
-                && actual == Some(v.expected.in_flight);
+            if !paths_ok {
+                self.pending.extend(r.lines.keys().copied());
+            }
+            let physical = if t == now
+                && paths_ok
+                && fuel_ok
+                && let Some(proof) = window.proof
+            {
+                Some(proof.verify(w, dim, s, &r))
+            } else {
+                None
+            };
+            let ok = physical != Some(false)
+                && t == now
+                && r.lines.iter().all(|(&c, d)| {
+                    let Some(line) = sites.get(&c) else {
+                        return false;
+                    };
+                    let Some(run) = &line.run else { return false };
+                    if run.batch.fed_by(now) != run.fed + u64::from(events.feeds.contains_key(&c))
+                        || run.batch.delivered_by(now)
+                            != run.delivered + u64::from(events.receipts.contains_key(&c))
+                    {
+                        return false;
+                    }
+                    // Include converted products queued for the next turn.
+                    let actual = s.export(c).map(|inv| {
+                        inv.to_save()
+                            .items
+                            .iter()
+                            .map(|i| u64::from(i.count))
+                            .sum::<u64>()
+                    });
+                    window.actual[&c] == (d.taken, d.given) && actual == Some(d.in_flight)
+                });
+            if physical.is_some() {
+                count(
+                    if ok {
+                        "factory.physical_verified"
+                    } else {
+                        "factory.physical_mismatch"
+                    },
+                    r.lines.len() as u64,
+                );
+            }
             count(
-                if ok {
-                    "factory.component_verified"
-                } else {
+                if !ok {
                     "factory.component_mismatch"
+                } else if !fuel_ok || !paths_ok {
+                    "factory.component_cancelled"
+                } else {
+                    "factory.component_verified"
                 },
-                1,
+                r.lines.len() as u64,
             );
+            #[cfg(test)]
+            if ok && fuel_ok && paths_ok {
+                self.checks.results.0 += 1;
+            } else {
+                self.checks.results.1 += 1;
+            }
+            // An empty input does not imply the line has drained. Recompile
+            // after receipts, including fuel actually delivered since the snapshot.
+            // A zero safe horizon never registers another alarm.
+            if ok && fuel_ok && paths_ok && matches!(r.stop, Stop::Stock | Stop::Power) {
+                self.pending.extend(r.lines.keys().copied());
+            }
         }
     }
 
@@ -168,25 +380,25 @@ impl Index {
         group: &BTreeSet<Pos>,
         now: u64,
         samples: &Samples,
-    ) -> Option<Projection> {
+    ) -> Option<Window> {
         let mut lines = Vec::new();
-        let mut generators = BTreeSet::new();
+        let mut nodes = BTreeSet::new();
+        let mut supplies = BTreeMap::new();
         for &c in group {
             let chain = sites.get(&c)?;
             let r = chain.run.as_ref()?;
             let current = Snapshot::line(w, dim, s, c, chain)?;
-            if chain.blocked
+            if self.stale_stock.contains(&c)
+                || chain.blocked
                 || !current.unknown.is_empty()
                 || current.edges != self.lines.get(&c)?.edges
+                || current.supplies != self.lines.get(&c)?.supplies
                 || r.fed.checked_sub(r.delivered)? != chain.queue.len() as u64
             {
                 return None;
             }
-            for node in current.nodes() {
-                if let Node::Generator(p) = node {
-                    generators.insert(p);
-                }
-            }
+            nodes.extend(current.nodes());
+            supplies.extend(current.supplies);
             let a = chain.route.source;
             let b = chain.route.target;
             lines.push(Line {
@@ -206,29 +418,74 @@ impl Index {
                 batch: &r.batch,
             });
         }
-        if generators.is_empty() {
+        if !nodes.iter().any(|n| matches!(n, Node::Generator(_))) {
             return None;
         }
-        let result = component::project(now, &lines, None)?;
-        let mut end = result.through;
-        // A generator shared by a belt, press and pump burns once. No
-        // physical tank credit from future, unconfirmed pipe transfers.
-        for p in generators {
-            if let drive::Drive::Diesel(Some(t)) = drive::trace(w, dim, p, end - now)? {
-                end = now.checked_add(t)?.checked_sub(1)?;
-            }
+        let mut fuel = Fuel::capture(w, dim, &nodes, &supplies)?;
+        let mut projection = component::project(now, &lines, None)?;
+        let (safe, limited) = runtime::horizon(
+            fuel.engines.values().map(|(_, _, t)| *t),
+            projection.through - now,
+        )?;
+        if limited {
+            projection =
+                component::project(now, &lines, Some(now.checked_add(safe)?.checked_add(1)?))?;
         }
-        if end == result.through {
-            Some(result)
+        fuel.advance(projection.through - now)?;
+        let members = nodes.into_iter().map(Node::pos).collect();
+        let actual = group.iter().map(|&c| (c, (0, 0))).collect();
+        let proof = if projection.through > now {
+            let candidate = Proof::capture(w, dim, s, sites, &lines, now);
+            count(
+                if candidate.is_some() {
+                    "factory.physical_candidates"
+                } else {
+                    "factory.physical_rejected"
+                },
+                lines.len() as u64,
+            );
+            candidate
         } else {
-            component::project(now, &lines, end.checked_add(1))
-        }
+            None
+        };
+        Some(Window {
+            proof,
+            projection,
+            fuel,
+            members,
+            actual,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fuel_is_local_to_a_source_even_for_the_same_fluid() {
+        let mut f = Fuel::default();
+        for (engine, source) in [(0, 4), (1, 4), (2, 5)] {
+            f.engines.insert(
+                [engine; 3],
+                (
+                    [source; 3],
+                    Fluid::Lava,
+                    Tank {
+                        amount: 10,
+                        debt: 0.,
+                        rate: 0.25,
+                    },
+                ),
+            );
+            f.add([source; 3], 10);
+        }
+        f.add([4; 3], 100);
+        f.add([5; 3], 100);
+        f.advance(8).unwrap();
+        assert_eq!(f.totals[&[4; 3]], 116);
+        assert_eq!(f.totals[&[5; 3]], 108);
+    }
+
     #[test]
     fn contemporaneous_samples_do_not_duplicate_inventory() {
         let r = Route {

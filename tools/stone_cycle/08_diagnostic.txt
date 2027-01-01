@@ -1,0 +1,51 @@
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+setblock 692 64 -2318 minecraft:air
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+execute if block 692 64 -2318 createdieselgenerators:gasoline
+data get block 692 64 -2317
+setblock 692 64 -2318 create:fluid_pipe[north=true,south=true]
+tick sprint 200
+data get block 691 65 -2322 TankContent
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 686 66 -2307 Psi
+create_debug ledger
+setblock 691 66 -2322 minecraft:air
+setblock 691 66 -2321 minecraft:air
+setblock 691 66 -2320 create:fluid_pipe[east=true,down=true]
+tick sprint 60
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+setblock 691 66 -2322 create:fluid_pipe[south=true,down=true]
+setblock 691 66 -2321 create:fluid_pipe[south=true,north=true,down=true]
+setblock 691 66 -2320 create:fluid_pipe[east=true,north=true,down=true]
+tick sprint 60
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+tick sprint 200
+create_debug station 0 0 0 trains
+data get block 688 64 -2314 FluidTank
+data get block 691 65 -2322 TankContent
+data get block 691 65 -2320 Theory
+create_debug ledger

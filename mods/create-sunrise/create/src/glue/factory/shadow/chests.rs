@@ -1,6 +1,7 @@
 //! Read-only taps at the two successful handoffs. Combine the chest receipts
 //! with the journal only after the belt releases its mutable store borrow.
 pub(crate) mod graph;
+pub(crate) mod live;
 pub(crate) mod offline;
 mod run;
 use super::{Forecast, Stage, Store};
@@ -77,6 +78,33 @@ pub(super) fn invalidate(dim: usize, line: LineId) {
     });
 }
 
+pub(in crate::glue::factory) fn changed(dim: usize, blocks: &[Pos], speeds: &[Pos]) {
+    if blocks.is_empty() && speeds.is_empty() {
+        return;
+    }
+    CHAINS.with_borrow_mut(|levels| {
+        if let Some(level) = levels.get_mut(&dim) {
+            for &p in blocks {
+                level.graph.changed(p);
+            }
+            for &p in speeds {
+                level.graph.speed_changed(p);
+            }
+        }
+    })
+}
+
+/// Emitted by the server's existing flow change detection, before publication.
+pub(crate) fn flow_changed(dim: usize, pos: Pos) {
+    if enabled() && live::observing() {
+        CHAINS.with_borrow_mut(|levels| {
+            if let Some(level) = levels.get_mut(&dim) {
+                level.graph.flow_changed(pos);
+            }
+        });
+    }
+}
+
 fn enabled() -> bool {
     crate::glue::factory::enabled() && super::enabled()
 }
@@ -149,9 +177,12 @@ pub(crate) fn fed(
         return;
     }
     let active = CHAINS.with_borrow(|levels| {
-        levels
-            .get(&lv.dim)
-            .is_some_and(|level| level.sites.contains_key(&c))
+        levels.get(&lv.dim).is_some_and(|level| {
+            level
+                .sites
+                .get(&c)
+                .is_some_and(|chain| chain.run.is_none() || !level.graph.needs_stock(c))
+        })
     });
     let stock = if active {
         None
@@ -161,7 +192,7 @@ pub(crate) fn fed(
     let empty = (0..size).all(|i| h.amount(&mut *lv.host, i) == 0);
     EVENTS.with_borrow_mut(|e| {
         let events = e.entry(lv.dim).or_default();
-        if crate::glue::probe::on() {
+        if live::observing() {
             events.samples.feed(route, stock);
         }
         events.feeds.insert(
@@ -229,7 +260,7 @@ pub(crate) fn received(
     };
     EVENTS.with_borrow_mut(|e| {
         let events = e.entry(lv.dim).or_default();
-        if crate::glue::probe::on() {
+        if live::observing() {
             events.samples.receive(target, outcome);
         }
         events.receipts.insert(
@@ -249,7 +280,7 @@ pub(super) fn after_phase(dim: usize, now: u64, s: &Store, w: &CreateWorld, reco
         CHAINS.with_borrow_mut(|levels| {
             let events = events.entry(dim).or_default();
             let chains = levels.entry(dim).or_default();
-            chains.graph.verify(now, s, events);
+            chains.graph.verify(now, s, events, w, dim, &chains.sites);
             chains.observe(now, s, records, events, |shape, segment, key| {
                 super::resolve(w, dim, shape, segment, key)
             });
@@ -289,6 +320,7 @@ struct Chain {
 #[derive(Default)]
 struct Chains {
     graph: graph::Index,
+    live: live::Live,
     batches: Stats,
     columns: HashMap<[i32; 2], std::collections::BTreeSet<Pos>>,
     sites: HashMap<Pos, Chain>,
@@ -410,6 +442,16 @@ impl Chains {
         if chain.route != feed.route || chain.input != feed.key || chain.line != line {
             self.cancel(line);
             return;
+        }
+        if self.graph.needs_stock(c)
+            && let Some(stock) = feed.stock
+            && let Some(run) = &mut chain.run
+        {
+            if run.resample(s, line, now, stock).is_some() {
+                self.graph.sampled(c);
+            } else {
+                self.batches.cancel(&mut chain.run);
+            }
         }
         if let Some(t) =
             self.batches

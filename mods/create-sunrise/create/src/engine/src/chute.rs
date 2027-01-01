@@ -234,6 +234,14 @@ impl crate::world::CreateWorld {
         }
     }
 
+    /// A stopped or removed stack must lose its saved ItemPosition even
+    /// when no other machine in this column has changed.
+    pub fn clear_chute_position(&mut self, dim: usize, pos: [i32; 3]) {
+        if self.dims[dim].chutes.remove(&pos).is_some() {
+            self.mark_unsaved(dim, pos);
+        }
+    }
+
     /// `ChuteBlockEntity.write`'s `ItemPosition` of the chutes in a column, to save.
     pub fn column_chutes(&self, dim: usize, cx: i32, cz: i32) -> Vec<([i32; 3], f32)> {
         let mut out: Vec<_> = self.dims[dim]

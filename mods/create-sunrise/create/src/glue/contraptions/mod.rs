@@ -107,7 +107,7 @@ use bearings::set_exception;
 // The pumpjack's bearing (DIESEL-D2).
 pub(crate) use bearings::{
     assemble_pumpjack, disassemble_pumpjack, pumpjack_assembled, pumpjack_blocks, pumpjack_changed,
-    swing_pumpjack,
+    pumpjack_fields, swing_pumpjack,
 };
 
 /// The key of a moving structure in its anchor's block entity data.

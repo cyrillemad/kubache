@@ -242,6 +242,27 @@ pub(crate) fn spill_removed(
 pub struct Processing;
 
 impl Subsystem for Processing {
+    // The casing is invisible. Put its break animation on the controller's model.
+    fn crack_parts(
+        &self,
+        host: &dyn ClientHost,
+        level: crate::platform::LevelRef,
+        block: Block,
+        pos: [i32; 3],
+        info: &StateInfo,
+    ) -> Option<Vec<[i32; 3]>> {
+        if block != Block::CreateoreexcavationDrillingStructure {
+            return None;
+        }
+        let at = create_engine::ore_drill::controller_at(pos, info.drill_cell);
+        let (Block::CreateoreexcavationDrillingMachine, _) =
+            super::cracks::block_at(host, level, at)?
+        else {
+            return None;
+        };
+        Some(vec![at])
+    }
+
     /// The goggles' facts of a deployer.
     fn goggle_facts(
         &self,

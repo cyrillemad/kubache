@@ -131,7 +131,7 @@ pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>
             };
             set_chute_stack(lv, pos, None);
             let dim = lv.dim;
-            with_world(|w| w.dims[dim].chutes.remove(&pos));
+            with_world(|w| w.clear_chute_position(dim, pos));
             items::give(&mut *lv.host, click.player, stack);
             true
         }
@@ -467,7 +467,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
         shown.push([pos[0], pos[1] + 1, pos[2]]);
         let Some(stack) = chute_stack(lv, pos) else {
             with_world(|w| {
-                w.dims[dim].chutes.remove(&pos);
+                w.clear_chute_position(dim, pos);
                 // Emptied (a hopper below took it): it may take from above again.
                 w.dims[dim].chute_pulls.wake(pos);
             });
@@ -477,7 +477,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
         if !active && position <= 0.5 {
             // A powered smart chute holds its stack in the middle; it ticks again once its
             // `powered` changes.
-            with_world(|w| w.dims[dim].chutes.remove(&pos));
+            with_world(|w| w.clear_chute_position(dim, pos));
             continue;
         }
         let motion = chute_motion(lv, pos);
@@ -488,7 +488,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
                     w.set_chute_position(dim, pos, p);
                 }
                 None => {
-                    w.dims[dim].chutes.remove(&pos);
+                    w.clear_chute_position(dim, pos);
                     w.dims[dim].chute_pulls.wake(pos);
                 }
             });
@@ -597,7 +597,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
                 w.set_chute_position(dim, pos, p);
             }
             None => {
-                w.dims[dim].chutes.remove(&pos);
+                w.clear_chute_position(dim, pos);
                 w.dims[dim].chute_pulls.wake(pos);
             }
         });
@@ -611,7 +611,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
             .collect();
     for pos in stale {
         with_world(|w| {
-            w.dims[dim].chutes.remove(&pos);
+            w.clear_chute_position(dim, pos);
             w.dims[dim].chute_pulls.wake(pos);
         });
     }

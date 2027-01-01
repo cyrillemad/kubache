@@ -47,7 +47,7 @@ impl ItemPart for Placement {
     }
 }
 
-pub(super) fn supported(lv: &ServerLevel<'_>, pos: Pos) -> bool {
+fn supported(lv: &ServerLevel<'_>, pos: Pos) -> bool {
     supports(pos).all(|p| {
         lv.is_loaded(p)
             && lv
@@ -105,7 +105,7 @@ fn check(lv: &mut ServerLevel<'_>, pos: Pos) {
     }
     let controller = |lv: &ServerLevel<'_>| matches!(lv.info(pos), Some((Drill, _)));
     if controller(lv) {
-        if supported(lv, pos) && assemble(lv, pos) {
+        if supported(lv, pos) && assemble(lv, pos) && controller(lv) {
             return;
         }
         // Only the controller drops the machine and its inventory, through normal removal.
@@ -179,6 +179,15 @@ fn drill_assembly_and_breakage() {
                     rim_controller(&s.level(), [15, 64, -15], Dir::South, false),
                     Some(P)
                 );
+                // Unloading an adjacent column must pause the drill without dropping anything.
+                with_world(|w| {
+                    w.column_unloaded(0, 1, -2);
+                    assert!(w.dims[0].drill_deferred.contains(&P));
+                    w.column_loaded(0, 1, -2);
+                });
+                tick(&mut s.level());
+                assert!(s.destroyed.is_empty());
+                assert_eq!(s.writes.len(), 17);
                 // Removing a corner support wakes the controller once, even with duplicate events.
                 let corner = [16, 62, -17];
                 s.place(corner, AIR);

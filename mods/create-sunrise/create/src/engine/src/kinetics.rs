@@ -534,6 +534,9 @@ impl Node {
 /// The kinetic parts of one dimension.
 #[derive(Default)]
 pub struct Kinetics {
+    // Invalidates pressure checks even when speeds change during the shared
+    // block entity walk, before the glue has drained speed notifications.
+    speed_revision: u64,
     nodes: Vec<Node>,
     free: Vec<u32>,
     /// The node of each position's kinetic block entity.
@@ -653,6 +656,21 @@ impl Kinetics {
         })
     }
 
+    /// True only between reading a kinetic save and initializing the member.
+    pub fn restoring_saved(&self, pos: [i32; 3]) -> bool {
+        self.at.get(&pos).is_some_and(|&id| {
+            let n = &self.nodes[id as usize];
+            n.load_origin == LoadOrigin::Saved && n.state.lifecycle.is_new()
+        })
+    }
+
+    /// Live positions for a single verified network, without scanning the level.
+    pub fn member_positions(&self, net: i64) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.networks
+            .members(Some(net), &self.nodes)
+            .map(|id| self.nodes[id as usize].pos)
+    }
+
     /// Whether the part at `pos` has not had its first tick: `read` may still give it its fields.
     pub fn before_first_tick(&self, pos: [i32; 3]) -> bool {
         self.at
@@ -684,6 +702,7 @@ impl Kinetics {
             n.state.overstressed = net.capacity < net.stress;
         }
         let n = &mut self.nodes[id as usize];
+        self.speed_revision = self.speed_revision.wrapping_add(1);
         n.state.speed = if n.state.overstressed {
             0.0
         } else {
@@ -989,6 +1008,7 @@ impl Kinetics {
                 (self.nodes.len() - 1) as u32
             }
         };
+        self.speed_revision = self.speed_revision.wrapping_add(1);
         self.at.insert(pos, id);
         if let Some(late) = &mut self.late
             && !self.in_walk
@@ -1042,6 +1062,7 @@ impl Kinetics {
     /// `updateSpeed = true`: it has no speed until its next tick attaches it again.
     fn clear_kinetic_information(&mut self, id: u32) {
         let n = &mut self.nodes[id as usize];
+        self.speed_revision = self.speed_revision.wrapping_add(1);
         n.state.speed = 0.0;
         n.state.theoretical = 0.0;
         n.state.source = None;
@@ -1154,6 +1175,7 @@ impl Kinetics {
             return;
         };
         self.update_drill(pos, self.nodes[id as usize].part.drill_input, None);
+        self.speed_revision = self.speed_revision.wrapping_add(1);
         self.order.remove(pos);
         self.networks.clear_entity_dirty(id, &self.nodes);
         self.nodes[id as usize].live = false;
@@ -1167,6 +1189,7 @@ impl Kinetics {
             return;
         };
         self.update_drill(pos, self.nodes[id as usize].part.drill_input, None);
+        self.speed_revision = self.speed_revision.wrapping_add(1);
         self.order.remove(pos);
         // destroyBlock makes the position absent before block entity removal callbacks.
         // Existing propagation frames retain their old entity's speed, as Java references do.
@@ -1335,6 +1358,10 @@ impl Kinetics {
         Some(self.nodes[*self.at.get(&pos)? as usize].part.generated)
     }
 
+    pub fn speed_revision(&self) -> u64 {
+        self.speed_revision
+    }
+
     pub fn speed(&self, pos: [i32; 3]) -> Option<f32> {
         Some(self.nodes[*self.at.get(&pos)? as usize].state.speed)
     }
@@ -1490,6 +1517,7 @@ impl Kinetics {
             self.add_flicker(id, flicker_gain(previous, shown));
             let n = &mut self.nodes[id as usize];
             n.state.overstressed = over;
+            self.speed_revision = self.speed_revision.wrapping_add(1);
             n.state.speed = shown;
             self.speed_notifications.push((n.pos, previous, shown));
             self.mark_changed(id);

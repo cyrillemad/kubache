@@ -28,6 +28,10 @@ pub trait Host {
         true
     }
     fn speed(&self, pos: Pos) -> f32;
+    /// None for hosts without an exact invalidation signal.
+    fn speed_revision(&self) -> Option<u64> {
+        None
+    }
     fn time(&self) -> i64;
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid>;
     fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
@@ -111,6 +115,7 @@ pub struct Transport {
     pub pumps: HashMap<Pos, Pump>,
     pub changed: Vec<Change>,
     scheduled: Vec<Change>,
+    checked_revision: Option<u64>,
 }
 pub fn sides(cell: Cell) -> u8 {
     match cell {
@@ -143,6 +148,7 @@ impl Transport {
             }
         }
         if matches!(cell, Cell::Pump(_)) {
+            self.checked_revision = None;
             self.pumps.entry(pos).or_insert(Pump {
                 speed: if restored { speed.abs() } else { 0. },
                 pending: if restored { 0 } else { 3 },
@@ -150,6 +156,7 @@ impl Transport {
         }
     }
     pub fn remove(&mut self, pos: Pos) {
+        self.checked_revision = None;
         self.pipes.remove(&pos);
         self.pumps.remove(&pos);
         self.changed.push(Change::Block(pos));
@@ -218,6 +225,7 @@ impl Transport {
     /// one. Freeze the due callbacks before this level's scheduled fluid ticks;
     /// block changes made during those ticks belong to the next level tick.
     pub fn begin_tick(&mut self) {
+        self.checked_revision = None;
         self.changed.retain(|change| {
             if matches!(change, Change::Block(_)) {
                 self.scheduled.push(*change);
@@ -229,6 +237,8 @@ impl Transport {
     }
 
     pub fn prepare(&mut self, host: &mut impl Host) {
+        // A new phase may have different pumps, chunks or host state.
+        self.checked_revision = None;
         self.pipes
             .retain(|p, _| sides(host.cell(*p, Dir::Down)) != 0);
         self.pumps
@@ -477,8 +487,25 @@ impl Transport {
         }
     }
 
+    /// Already validated in this phase. Never skip endpoints, networks,
+    /// pumps, unsettled pressure, pending block changes or a kinetic edge.
+    pub fn can_skip_turn(&self, pos: Pos, revision: Option<u64>) -> bool {
+        revision.is_some()
+            && self.checked_revision == revision
+            && self.changed.is_empty()
+            && !self.pumps.contains_key(&pos)
+            && self.pipes.get(&pos).is_some_and(dormant)
+    }
+
     pub fn tick_pipe(&mut self, host: &mut impl Host, pos: Pos) -> Option<(Fluid, Fluid)> {
-        self.refresh_pump_pressure(host);
+        let revision = host.speed_revision();
+        if revision.is_none() || self.checked_revision != revision || !self.changed.is_empty() {
+            self.refresh_pump_pressure(host);
+            self.checked_revision = revision;
+        }
+        if self.can_skip_turn(pos, revision) {
+            return None;
+        }
         let collision = self.tick_behaviour(host, pos);
         if collision.is_some() {
             // FluidReactions breaks the pipe within this tick, and its onRemove walks
@@ -504,7 +531,13 @@ impl Transport {
     }
 
     fn tick_behaviour(&mut self, host: &mut impl Host, pos: Pos) -> Option<(Fluid, Fluid)> {
-        let phase = self.pipes.get(&pos)?.phase;
+        let pipe = self.pipes.get(&pos)?;
+        // Pressure refresh runs before this test. Never sleep through a
+        // missing neighbour, a handler's manage() or a network teardown.
+        if dormant(pipe) {
+            return None;
+        }
+        let phase = pipe.phase;
         if phase == UpdatePhase::WaitForPumps {
             self.pipes.get_mut(&pos)?.phase = UpdatePhase::FlipFlows;
         } else {
@@ -599,6 +632,16 @@ impl Transport {
         None
     }
 }
+fn dormant(pipe: &FluidTransportBehaviour) -> bool {
+    pipe.phase == UpdatePhase::Idle
+        && pipe.interfaces.iter().all(|(_, c)| {
+            !c.has_pressure()
+                && c.flow.is_none()
+                && c.network.is_none()
+                && matches!(c.source, Some(Source::OtherPipe | Source::Blocked))
+        })
+}
+
 /// `FluidNetwork`: queues and frontier are live connection locations; a network
 /// waits for complete inbound and outbound half-flows before reaching any target.
 #[derive(Clone, Debug, PartialEq)]
@@ -795,17 +838,20 @@ impl FluidNetwork {
                     if !target.provides_handler() {
                         return false;
                     }
-                    let identity = match target {
-                        Source::Open(open) => Capability::Open(open.identity()),
-                        _ => Capability::Handler(host.identity(*face)),
-                    };
-                    let previous = if execute {
-                        0
-                    } else {
-                        *accumulated.get(&identity).unwrap_or(&0)
-                    };
+                    // Execution sees actual writes. Only a multi-port dry run
+                    // needs to accumulate offers against each shared store.
+                    let reservation = (!execute && self.targets.len() > 1).then(|| {
+                        let identity = match target {
+                            Source::Open(open) => Capability::Open(open.identity()),
+                            _ => Capability::Handler(host.identity(*face)),
+                        };
+                        accumulated.entry(identity).or_default()
+                    });
+                    let previous = reservation.as_deref().copied().unwrap_or(0);
                     let filled = host.fill(*face, target, fluid, give + previous, execute);
-                    accumulated.insert(identity, filled);
+                    if let Some(total) = reservation {
+                        *total = filled;
+                    }
                     left = left.saturating_sub(filled.saturating_sub(previous));
                     filled >= give + previous
                 });
@@ -822,10 +868,13 @@ mod tests {
     use super::*;
     #[derive(Default)]
     struct World {
+        machines: Option<Box<crate::world::CreateWorld>>,
         cells: HashMap<Pos, Cell>,
         tanks: HashMap<Pos, (Fluid, u32)>,
         kept: u32,
         rpm: Option<f32>,
+        revision: Option<u64>,
+        probes: std::cell::Cell<usize>,
     }
     impl Host for World {
         fn cell(&mut self, p: Pos, _: Dir) -> Cell {
@@ -834,7 +883,11 @@ mod tests {
         fn time(&self) -> i64 {
             0
         }
+        fn speed_revision(&self) -> Option<u64> {
+            self.revision
+        }
         fn speed(&self, _: Pos) -> f32 {
+            self.probes.set(self.probes.get() + 1);
             self.rpm.unwrap_or(32.)
         }
         fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
@@ -872,6 +925,9 @@ mod tests {
             took
         }
         fn fill(&mut self, f: Face, _: &mut Source, fluid: Fluid, n: u32, execute: bool) -> u32 {
+            if let Some(w) = &mut self.machines {
+                return w.fill_fluids(0, f.connected(), fluid, n, execute).unwrap();
+            }
             let t = self.tanks.entry(f.connected()).or_insert((fluid, 0));
             let took = if t.0 == fluid { n.min(8000 - t.1) } else { 0 };
             if execute {
@@ -879,10 +935,63 @@ mod tests {
             }
             took
         }
+        fn identity(&self, face: Face) -> Pos {
+            self.machines
+                .as_ref()
+                .map_or(face.connected(), |w| w.fluid_identity(0, face.connected()))
+        }
         fn keep_alive(&mut self, _: Face) {
             self.kept += 1;
         }
     }
+    #[test]
+    fn three_engine_ports_reserve_the_last_millibucket_once() {
+        use crate::world::{CreateWorld, StateTable};
+        let props = [("facing", "east"), ("pipe", "true"), ("powered", "false")];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            [(
+                "createdieselgenerators:large_diesel_engine",
+                props.into_iter(),
+            )]
+            .into_iter(),
+        ));
+        let controller = [0, 64, 0];
+        for x in 0..3 {
+            w.block_changed(0, [x, 64, 0], 0, 10);
+        }
+        crate::diesel::engine::form_line(&mut w, 0, controller, crate::kinetics::Axis::X);
+        let fluid = Fluid::Water;
+        assert_eq!(w.fill_fluids(0, controller, fluid, 999, true), Some(999));
+        let source = Source::handler();
+        if let Source::Handler(h) = &source {
+            h.manage();
+        }
+        let face = |x| Face {
+            pos: [x, 65, 0],
+            side: Dir::Down,
+        };
+        let start = face(-1);
+        let mut net = FluidNetwork::new(start, source.clone());
+        net.pause = 0;
+        net.queued.clear();
+        net.transfer_speed = 48;
+        net.fluid = Some(fluid);
+        net.targets = (0..3).map(|x| (face(x), source.clone())).collect();
+        let mut host = World {
+            machines: Some(Box::new(w)),
+            ..World::default()
+        };
+        host.tanks.insert(start.connected(), (fluid, 100));
+        net.tick(&mut Transport::default(), &mut host);
+        assert_eq!(host.tanks[&start.connected()].1, 99);
+        let w = host.machines.unwrap();
+        assert_eq!(
+            w.dims[0].diesel.tank(controller).unwrap().1,
+            Some((fluid, 1000))
+        );
+    }
+
     fn register(world: &World) -> Transport {
         let mut transport = Transport::default();
         for (&p, &cell) in &world.cells {
@@ -1028,6 +1137,68 @@ mod tests {
                 .pressure(),
             [32., 0.]
         );
+    }
+
+    #[test]
+    fn pressure_is_checked_once_until_a_mid_phase_speed_or_block_change() {
+        let p = [0, 0, 0];
+        let pump = [10, 0, 0];
+        let mut world = World::default();
+        world.cells.insert(p, Cell::Pipe(Dir::East.bit()));
+        world.cells.insert([1, 0, 0], Cell::Pipe(Dir::West.bit()));
+        world.cells.insert(pump, Cell::Pump(Dir::East));
+        let mut transport = register(&world);
+        for _ in 0..5 {
+            level_tick(&mut transport, &mut world);
+        }
+        world.revision = Some(5);
+        world.probes.set(0);
+        for _ in 0..100 {
+            transport.tick_pipe(&mut world, p);
+        }
+        assert_eq!(world.probes.get(), 1);
+        assert!(transport.can_skip_turn(p, Some(5)));
+        assert!(!transport.can_skip_turn(pump, Some(5)));
+        world.rpm = Some(64.);
+        world.revision = Some(6);
+        assert!(!transport.can_skip_turn(p, Some(6)));
+        transport.tick_pipe(&mut world, p);
+        assert_eq!(transport.pumps[&pump].speed, 64.);
+        transport.changed.push(Change::Block(p));
+        assert!(!transport.can_skip_turn(p, Some(6)));
+        transport.begin_tick();
+        transport.prepare(&mut world);
+        assert!(!transport.can_skip_turn(p, Some(6)));
+    }
+
+    #[test]
+    fn dry_pipe_wakes_on_pressure_invalidation_and_unresolved_sources() {
+        let p = [0, 0, 0];
+        let mut world = World::default();
+        world.cells.insert(p, Cell::Pipe(Dir::East.bit()));
+        world.cells.insert([1, 0, 0], Cell::Pipe(Dir::West.bit()));
+        let mut transport = register(&world);
+        for _ in 0..5 {
+            level_tick(&mut transport, &mut world);
+        }
+        assert!(dormant(&transport.pipes[&p]));
+        let snapshot = transport.clone();
+        for _ in 0..40 {
+            transport.tick_pipe(&mut world, p);
+        }
+        assert_eq!(snapshot, transport);
+        let pipe = transport.pipes.get_mut(&p).unwrap();
+        pipe.interfaces[0].1.set_pressure([1., 0.]);
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.set_pressure([0., 0.]);
+        pipe.interfaces[0].1.source = None;
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.source = Some(Source::handler());
+        assert!(!dormant(pipe));
+        pipe.interfaces[0].1.source = Some(Source::Blocked);
+        assert!(dormant(pipe));
+        pipe.phase = UpdatePhase::WaitForPumps;
+        assert!(!dormant(pipe));
     }
 
     #[test]
