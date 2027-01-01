@@ -4,6 +4,7 @@
 use std::sync::{OnceLock, RwLock};
 
 use create_engine::burner::Burner;
+use create_engine::ponder::live::Foreign;
 
 use super::world;
 use crate::platform::{Compound, Direction, LevelRef, ServerHost, Text};
@@ -83,6 +84,24 @@ pub fn add_dials(new: impl IntoIterator<Item = ForeignDial>) {
 pub(crate) fn dial(block: &str) -> Option<ForeignDial> {
     let dials = DIALS.read().ok()?;
     dials.iter().find(|dial| dial.block == block).copied()
+}
+
+static SCENES: RwLock<Vec<Foreign>> = RwLock::new(Vec::new());
+
+/// Gives items Ponder scenes, in this order and after Create's own.
+pub fn add_scenes(new: impl IntoIterator<Item = Foreign>) {
+    if let Ok(mut scenes) = SCENES.write() {
+        scenes.extend(new);
+    }
+}
+
+/// The scenes that other mods gave `item`.
+pub(crate) fn scenes_of(item: &str) -> Vec<Foreign> {
+    let Ok(scenes) = SCENES.read() else {
+        return Vec::new();
+    };
+    let of = scenes.iter().filter(|scene| scene.items.contains(&item));
+    of.copied().collect()
 }
 
 /// The fuel that a blaze burner has left.

@@ -182,9 +182,14 @@ fn identify(host: &dyn ClientHost, v: &mut View) {
     let [x, y] = v.mouse.map(f64::from);
     let (from, to) = (back.point(v3(x, y, 1000.0)), back.point(v3(x, y, -100.0)));
     let hit = scene.block_at(from, to, 1.0, &|s| scene_draw::shape(host, s));
-    let item = hit
-        .and_then(|p| scene.world.state(p))
-        .and_then(|s| picked(&s.name).find_map(|name| ui::stack_of(host, &name)));
+    let item = hit.and_then(|p| {
+        let state = scene.world.state(p)?;
+        let live = scene.live.as_ref().filter(|live| live.draws(state));
+        if let Some(live) = live {
+            return ui::stack_of(host, &live.item(&scene.world, p)?);
+        }
+        picked(&state.name).find_map(|name| ui::stack_of(host, &name))
+    });
     (v.selected, v.identified) = (hit, item);
 }
 

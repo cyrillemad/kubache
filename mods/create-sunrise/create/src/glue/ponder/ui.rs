@@ -19,18 +19,20 @@ const LINE: f32 = 9.0;
 /// `maxTitleWidth`.
 const TITLE: f32 = 180.0;
 
-/// `PonderLocalization`: a text of scene `id`, as the player's language has it.
-fn words(id: &str, w: &Words) -> Text {
+/// `PonderLocalization`: a text of scene `id` of a mod, as the player's language has it.
+fn words(namespace: &str, id: &str, w: &Words) -> Text {
     match w {
-        Words::Scene(n, en) => {
-            Text::translate_with_fallback(format!("create.ponder.{id}.text_{n}"), en, Vec::new())
-        }
+        Words::Scene(n, en) => Text::translate_with_fallback(
+            format!("{namespace}.ponder.{id}.text_{n}"),
+            en,
+            Vec::new(),
+        ),
         Words::Shared(key) => Text::translate(format!("create.ponder.shared.{key}"), Vec::new()),
     }
 }
 
 pub(super) fn title(s: &Scene) -> Text {
-    let key = format!("create.ponder.{}.header", s.id);
+    let key = format!("{}.ponder.{}.header", s.namespace, s.id);
     Text::translate_with_fallback(key, &s.title, Vec::new())
 }
 
@@ -167,7 +169,7 @@ fn text_window(
     let x = text_x(size, at, text.near, settled);
     let lines = wrapped(
         draw,
-        &words(&scene.id, &text.words),
+        &words(scene.namespace, &scene.id, &text.words),
         (size[0] - x).min(180.0).trunc(),
     );
     let w = lines
@@ -452,4 +454,21 @@ pub(super) fn identified(host: &dyn ClientHost, draw: &dyn DrawContext, v: &View
     let key = keys::label(host, "key.drop").unwrap_or_else(|| Text::literal("Q"));
     let text = Text::translate("ponder.ui.identify_mode", vec![colored(key, "white")]);
     wrapped(draw, &colored(text, "gray"), draw.size()[0] / 3.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_foreign_text_has_its_own_key_and_falls_back_to_english() {
+        let hi = Words::Scene(1, "Hi".to_owned());
+        for (namespace, key) in [
+            ("test", "test.ponder.one.text_1"),
+            ("create", "create.ponder.one.text_1"),
+        ] {
+            let text = Text::translate_with_fallback(key, "Hi", Vec::new());
+            assert_eq!(words(namespace, "one", &hi), text);
+        }
+    }
 }

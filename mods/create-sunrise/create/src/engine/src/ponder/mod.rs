@@ -8,6 +8,7 @@ pub mod fluid;
 pub mod geom;
 pub mod gui;
 pub mod layout;
+pub mod live;
 pub mod machines;
 pub mod outline;
 pub mod plumbing;

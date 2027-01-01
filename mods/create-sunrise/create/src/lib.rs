@@ -10,8 +10,10 @@ mod platform;
 #[cfg(feature = "math-shadow")]
 pub use glue::factory::shadow::chests::offline::journal as press_journal;
 
+pub use create_engine::ponder;
 pub use glue::foreign::{
-    BurnerFuel, ForeignDial, Withered, add_dials, burn_burner, burner_fuel, set_withered,
+    BurnerFuel, ForeignDial, Withered, add_dials, add_scenes, burn_burner, burner_fuel,
+    set_withered,
 };
 pub use glue::placement::{
     client_placement_banned, explosion_block_damage, fire_spread, server_placement_banned,

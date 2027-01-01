@@ -8,7 +8,6 @@ use crate::platform::{
     RenderTooltipTextureEvent, Text,
 };
 use create_engine::ponder::gui::Hold;
-use create_engine::ponder::registry;
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -84,7 +83,7 @@ pub(crate) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'
     let Some(id) = event.stack.item().id(host).map(str::to_owned) else {
         return;
     };
-    if registry::scenes_for(&id).next().is_none() {
+    if !load::known(&id) {
         return;
     }
     let Some(stack) = ItemStack::new(event.stack.item(), 1) else {
