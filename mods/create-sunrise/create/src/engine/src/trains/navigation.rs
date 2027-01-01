@@ -659,7 +659,7 @@ impl Railway {
     pub fn nearest_approachable(&self, i: usize, forward: bool) -> Option<usize> {
         let t = &self.trains[i];
         let g = &self.net.graph;
-        let braking = t.train.speed * t.train.speed / (2.0 * t.train.acceleration(&self.speeds));
+        let braking = t.train.speed * t.train.speed / (2.0 * t.train.deceleration(&self.speeds));
         let (min, max) = (0.75 * braking, (1.5 * braking).max(32.0));
         let start = t.train.leading(g, forward);
         // `getPresentTrain` is another train.

@@ -515,6 +515,7 @@ impl crate::game::ClientGame<'_> {
                 sunrise_gameplay_common::game::native_hooks::BlockClickAnswer::Go {
                     use_block: block,
                     use_item: item,
+                    ..
                 } => (use_block, use_item) = (block, item),
                 sunrise_gameplay_common::game::native_hooks::BlockClickAnswer::Canceled(answer) => {
                     canceled = Some(answer);

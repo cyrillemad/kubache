@@ -480,7 +480,7 @@ impl Train {
             if self.speed == 0.0 {
                 return Run::Still;
             }
-            let a = self.acceleration(speeds);
+            let a = self.deceleration(speeds);
             self.speed = if self.speed > 0.0 {
                 (self.speed - a).max(0.0)
             } else {
@@ -498,7 +498,7 @@ impl Train {
             return Run::Moving;
         };
         let dir = if nav.behind { -1.0 } else { 1.0 };
-        let accel = self.acceleration(speeds);
+        let accel = self.deceleration(speeds);
         let braking = self.speed * self.speed / (2.0 * accel);
         let look_ahead = if self.at_station.is_some() { 4.5 } else { 0.0 };
         let seen = self.scout(net, occ, me, &nav, accel);
@@ -534,14 +534,20 @@ impl Train {
             self.burn_fuel(me, fuel);
             let top = self.max_speed(speeds);
             // Out of fuel (Kubache's `fuelRequired`) its top speed is 0, which Create's trains
-            // never have: it brakes at its acceleration, and over the last ten blocks keeps the
+            // never have: it brakes at its service rate, and over the last ten blocks keeps the
             // approach of a train burning fuel, rather than losing half its speed a tick.
             let approach_top = if top > 0.0 {
                 top
             } else {
                 speeds.tier(self.fuel_tier).top_speed / 20.0
             };
-            let max_approach = approach_top * (target / 10.0);
+            // The 0.25 crossing allowance is not usable stopping distance. Keep a
+            // small crawl through the actual station/signal boundary.
+            let max_approach = if speeds.required {
+                (approach_top * ((target - 0.25) / 10.0)).max(1.0 / 64.0)
+            } else {
+                approach_top * (target / 10.0)
+            };
             if target < 10.0 && self.speed * dir > max_approach {
                 self.speed += (max_approach - self.speed.abs()) * 0.5 * dir;
             } else {
@@ -555,8 +561,16 @@ impl Train {
                     }
                 }
                 // `approachTargetSpeed`.
-                if (target_speed - self.speed).abs() >= 1.0e-5 {
-                    let a = self.acceleration(speeds);
+                if (target_speed - self.speed).abs() < 1.0e-5 {
+                    self.speed = target_speed;
+                } else {
+                    let a = if target_speed.abs() < self.speed.abs()
+                        || target_speed * self.speed < 0.0
+                    {
+                        self.deceleration(speeds)
+                    } else {
+                        self.acceleration(speeds)
+                    };
                     self.speed = if self.speed < target_speed {
                         (self.speed + a).min(target_speed)
                     } else {

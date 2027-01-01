@@ -47,6 +47,7 @@ impl crate::game::ServerGame<'_> {
         conn: u32,
         logged: usize,
         heard: usize,
+        deferred: bool,
     ) {
         let Some(placer) = self
             .server
@@ -86,7 +87,9 @@ impl crate::game::ServerGame<'_> {
                     self.common.world.block(x, y, z),
                 )
             });
-        if hand_operated && self.server.audio_capture_active {
+        // Deferred clicks produced no local sound. Leave those events in the
+        // ordinary broadcast queue so the actor and observers each hear them once.
+        if hand_operated && !deferred && self.server.audio_capture_active {
             let capture = &mut self.server.pending_sounds;
             let start = heard.min(capture.len());
             sounds.extend(capture.drain(start..));

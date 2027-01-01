@@ -1,7 +1,12 @@
 //! Canonical native package files shared by data preparation and engine validation.
-use crate::{Manifest, Package, mod_list::NATIVE_DIR};
+use crate::{
+    Manifest, Package,
+    manifest::{MANIFEST, MAX_MANIFEST},
+    mod_list::NATIVE_DIR,
+};
 use std::{
     fmt,
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -45,9 +50,60 @@ pub fn adjacent_manifests(executable: &Path) -> Result<Vec<AdjacentManifest>, Re
         .collect()
 }
 
+/// Where built-in mod `id` is staged under `root` (an executable's `sunrise-native-mods/`): the
+/// archive `<id>.smod`, else the folder `<id>`. The archive wins, because an update that brings it
+/// may leave the old folder behind. One archive opens far faster than a folder of thousands of
+/// small files, each of which an antivirus checks as it opens.
+pub fn staged_builtin(root: &Path, id: &str) -> PathBuf {
+    let archive = root.join(format!("{id}.smod"));
+    if archive.is_file() {
+        archive
+    } else {
+        root.join(id)
+    }
+}
+
+/// The manifest text of built-in mod `id` staged beside `executable`, before any validation.
+pub fn staged_builtin_manifest(executable: &Path, id: &str) -> Result<String, ReadError> {
+    let path = staged_builtin(&executable.with_file_name(NATIVE_DIR), id);
+    let read = || -> Result<String, String> {
+        if path.is_dir() {
+            return std::fs::read_to_string(path.join(MANIFEST)).map_err(|e| e.to_string());
+        }
+        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        zip.by_name(MANIFEST)
+            .map_err(|e| format!("{MANIFEST}: {e}"))?
+            .take(MAX_MANIFEST + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("{MANIFEST}: {e}"))?;
+        Ok(text)
+    };
+    read().map_err(|reason| ReadError::Package { path, reason })
+}
+
 /// The same package boundary for a known canonical path. The caller owns compiled-identity checks.
 pub fn read_native(path: &Path) -> Result<AdjacentManifest, ReadError> {
-    let package = Package::read(path).map_err(|reason| ReadError::Package {
+    read_with(path, Package::read)
+}
+
+/// [`read_native`] for the path [`staged_builtin`] gives: a folder or a staged archive.
+pub fn read_builtin(path: &Path) -> Result<AdjacentManifest, ReadError> {
+    read_with(path, |path| {
+        if path.is_file() {
+            Package::read_staged_archive(path)
+        } else {
+            Package::read(path)
+        }
+    })
+}
+
+fn read_with(
+    path: &Path,
+    read: impl FnOnce(&Path) -> Result<Package, String>,
+) -> Result<AdjacentManifest, ReadError> {
+    let package = read(path).map_err(|reason| ReadError::Package {
         path: path.to_owned(),
         reason,
     })?;

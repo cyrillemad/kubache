@@ -704,6 +704,7 @@ pub trait GameHooks<'g>: crate::game::native_hooks::fire::FireHooks<'g> {
         click: &BlockClick<'_>,
         use_block: &mut TriState,
         use_item: &mut TriState,
+        server_feedback: &mut bool,
         cancellation_result: &mut mod_api::InteractionResult,
         canceled: &mut bool,
     ) {
@@ -712,6 +713,7 @@ pub trait GameHooks<'g>: crate::game::native_hooks::fire::FireHooks<'g> {
             click,
             use_block,
             use_item,
+            server_feedback,
             cancellation_result,
             canceled,
         );

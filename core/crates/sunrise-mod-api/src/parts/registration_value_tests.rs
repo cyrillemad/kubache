@@ -947,6 +947,7 @@ impl Hooks for OffHandTop {
             *event.cancellation_result = InteractionResult::Fail;
             Flow::Cancel
         } else {
+            event.server_feedback = click.stack.is_none();
             // A held stick never uses the block; an empty hand always does.
             *event.use_block = if click.stack.is_some() {
                 TriState::False
@@ -1029,14 +1030,17 @@ fn a_block_use_hears_the_hand_the_hit_and_the_player() {
         );
         let (mut block, mut item) = (TriState::Default, TriState::Default);
         let (mut result, mut was_canceled) = (InteractionResult::Pass, false);
+        let mut server_feedback = false;
         dispatch_right_click_block(
             HostSide::Server(&mut host),
             &click,
             &mut block,
             &mut item,
+            &mut server_feedback,
             &mut result,
             &mut was_canceled,
         );
+        assert_eq!(server_feedback, !canceled && click.stack.is_none());
         assert_eq!(
             (was_canceled, result, block, item),
             (canceled, answer, use_block, TriState::Default),

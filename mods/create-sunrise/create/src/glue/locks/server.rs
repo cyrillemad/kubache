@@ -575,7 +575,7 @@ fn lock_click(
     }
 }
 
-pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> bool {
+pub(super) fn click(h: &mut dyn ServerHost, e: &mut RightClickBlockEvent<'_>) -> bool {
     let c = e.click;
     let Some(p) = h.player(c.player) else {
         return false;
@@ -596,6 +596,7 @@ pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> boo
         return true;
     };
     let mut managed = None;
+    let mut guarded = false;
     for pos in [Some(at), other].into_iter().flatten() {
         let Some(lock) =
             STATE.with_borrow(|s| s.columns.get(&column(lv.dim, pos))?.get(&pos).cloned())
@@ -606,6 +607,7 @@ pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> boo
         {
             return true;
         }
+        guarded = true;
         let held = items::held(lv.host, p, c.hand);
         let token = held
             .as_ref()
@@ -639,6 +641,11 @@ pub(super) fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent<'_>) -> boo
             LockClick::Tab if managed.is_none() => managed = Some((pos, lock, false)),
             _ => {}
         }
+    }
+    // Only after every lock has granted this click. Actual block consumption
+    // decides whether there is a swing or sound to return to the player.
+    if guarded {
+        e.server_feedback = true;
     }
     if let Some((pos, l, manage)) = managed {
         if !manage

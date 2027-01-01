@@ -26,7 +26,7 @@ impl Runtime {
 
     /// Validate compiled native mods (`built`, expecting `builtin = false`) and active built-in
     /// mods (`builtins`, expecting `builtin = true`) against executable-adjacent package folders
-    /// under `sunrise-native-mods/`.
+    /// under `sunrise-native-mods/`. A built-in may be an archive there ([`packages::staged_builtin`]).
     pub fn load_with_builtins(
         executable: &Path,
         built: &[BuiltMod],
@@ -43,8 +43,16 @@ impl Runtime {
             .map(|entry| (entry, false))
             .chain(builtins.iter().map(|entry| (entry, true)))
         {
-            let path = root.join(expected.id);
-            match packages::read_native(&path) {
+            let (path, package) = if expected_builtin {
+                let path = packages::staged_builtin(&root, expected.id);
+                let package = packages::read_builtin(&path);
+                (path, package)
+            } else {
+                let path = root.join(expected.id);
+                let package = packages::read_native(&path);
+                (path, package)
+            };
+            match package {
                 Ok(package) => {
                     let m = &package.manifest;
                     if m.id != expected.id
@@ -294,6 +302,87 @@ mod tests {
             &f.load().unwrap_err().refused[..],
             [PackageError::Read { .. }]
         ));
+    }
+
+    /// `<id>.smod` in the executable's native folder, holding `manifest` and one asset.
+    fn staged_archive(f: &Fixture, id: &str, manifest: &str) -> PathBuf {
+        use std::io::Write as _;
+        let root = f.0.join(NATIVE_DIR);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("{id}.smod"));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in [
+            ("sunrise-mod.toml", manifest),
+            ("assets/sunrise_probe/lang/en_us.json", "{}"),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    const PROBE: BuiltMod = BuiltMod {
+        id: "sunrise_probe",
+        version: "0.1.0",
+        side: Side::Client,
+    };
+    const PROBE_MANIFEST: &str = "id = 'sunrise_probe'\nname = 'Probe'\nversion = '0.1.0'\nside = 'client'\nbuiltin = true\n";
+
+    #[test]
+    fn a_builtin_loads_from_its_staged_archive_before_a_stale_folder() {
+        let f = Fixture::new("archive");
+        let executable = f.0.join("sunrise-client");
+        // What an update that replaced the folder by the archive may leave behind.
+        std::fs::create_dir_all(f.0.join(NATIVE_DIR).join(PROBE.id).join("assets")).unwrap();
+        let path = staged_archive(&f, PROBE.id, PROBE_MANIFEST);
+        assert_eq!(
+            packages::staged_builtin_manifest(&executable, PROBE.id).unwrap(),
+            PROBE_MANIFEST
+        );
+        let rt = Runtime::load_with_builtins(&executable, &[], &[PROBE]).unwrap();
+        assert_eq!(rt.packages()[0].path, path);
+        let source = crate::content::ContentSource::open(&path).unwrap();
+        assert!(source.is_archive());
+        assert_eq!(
+            source.names()[..],
+            ["assets/sunrise_probe/lang/en_us.json".to_owned()]
+        );
+        // Installed like any mod, the same archive is still refused.
+        let error = crate::Package::read(&path).err().expect("refused");
+        assert!(error.contains("cannot be packaged"), "{error}");
+    }
+
+    #[test]
+    fn a_staged_archive_must_hold_the_expected_builtin() {
+        for (label, manifest) in [
+            ("archive-version", PROBE_MANIFEST.replace("0.1.0", "0.2.0")),
+            (
+                "archive-content",
+                PROBE_MANIFEST.replace("builtin = true\n", "api = '0.2'\n"),
+            ),
+        ] {
+            let f = Fixture::new(label);
+            staged_archive(&f, PROBE.id, &manifest);
+            let error = Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[], &[PROBE])
+                .unwrap_err();
+            assert_eq!(error.refused.len(), 1, "{label}: {error}");
+        }
+        // A compiled (non built-in) mod is never read from an archive.
+        let f = Fixture::new("archive-native");
+        staged_archive(&f, PROBE.id, PROBE_MANIFEST);
+        assert!(Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[PROBE], &[]).is_err());
+    }
+
+    #[test]
+    fn a_missing_builtin_manifest_names_its_path() {
+        let f = Fixture::new("archive-missing");
+        let error = packages::staged_builtin_manifest(&f.0.join("sunrise-client"), PROBE.id)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(PROBE.id), "{error}");
     }
 
     #[test]

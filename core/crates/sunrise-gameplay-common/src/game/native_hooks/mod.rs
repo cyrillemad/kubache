@@ -210,17 +210,20 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         hand: Hand,
         stack: Option<&ItemStack>,
     ) -> BlockClickAnswer {
+        let mut server_feedback = false;
         let (mut use_block, mut use_item) = (TriState::Default, TriState::Default);
         if !mod_api::__private::listened(mod_api::HookId::RightClickBlock) {
             return BlockClickAnswer::Go {
                 use_block,
                 use_item,
+                server_feedback,
             };
         }
         let Ok(snapshot) = stack.try_into_api() else {
             return BlockClickAnswer::Go {
                 use_block,
                 use_item,
+                server_feedback,
             };
         };
         let click = self.block_click(hit, hand, snapshot.as_ref());
@@ -229,6 +232,7 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &click,
             &mut use_block,
             &mut use_item,
+            &mut server_feedback,
             &mut result,
             &mut canceled,
         );
@@ -238,6 +242,7 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             BlockClickAnswer::Go {
                 use_block,
                 use_item,
+                server_feedback,
             }
         }
     }
