@@ -194,6 +194,10 @@ pub struct Dimension {
     pub millstones: HashMap<[i32; 3], crate::processing::Millstone>,
     /// Create Ore Excavation's drilling machines and their state (`ExcavatingBlockEntity`).
     pub ore_drills: HashMap<[i32; 3], crate::ore_drill::Drill>,
+    /// One structural check per controller, even if several casing blocks broke together.
+    pub drill_checks: std::collections::BTreeSet<[i32; 3]>,
+    /// Incomplete chunk coverage is not a broken structure. Retry on column load.
+    pub drill_deferred: HashSet<[i32; 3]>,
     /// Create: Diesel Generators' machines and their state ([`crate::diesel`]).
     pub diesel: crate::diesel::Diesel,
     /// Drills that coasted through their goggles' show turn ([`crate::ore_drill::show_turn`])
@@ -1615,6 +1619,9 @@ impl BlockEntityTicks {
             }
             Block::CreateoreexcavationDrillingMachine => {
                 let speed = d.kinetics.speed(p).unwrap_or(0.0);
+                if d.drill_deferred.contains(&p) {
+                    return None;
+                }
                 let o = d.ore_drills.get_mut(&p)?;
                 // Drilling, blocked or counting to its next look, as the glue last saw it.
                 let progress = o.progress;
@@ -1878,6 +1885,7 @@ impl CreateWorld {
         }
         if block == Block::CreateoreexcavationDrillingMachine {
             d.ore_drills.entry(pos).or_default();
+            d.drill_checks.insert(pos);
         }
         d.diesel.placed(pos, block);
         // Create: Diesel Generators' oil barrel, along its state's axis (D3).
@@ -2522,6 +2530,17 @@ impl CreateWorld {
             self.table.get(old).map(|(b, _)| b),
             self.table.get(new).map(|(b, _)| b),
         );
+        if old != new {
+            if old_block == Some(Block::CreateoreexcavationDrillingMachine)
+                || new_block == Some(Block::CreateoreexcavationDrillingMachine)
+            {
+                self.dims[dim].drill_checks.insert(pos);
+            }
+            if let Some((Block::CreateoreexcavationDrillingStructure, info)) = self.table.get(old) {
+                let at = crate::ore_drill::controller_at(pos, info.drill_cell);
+                self.dims[dim].drill_checks.insert(at);
+            }
+        }
         // `BeltInventory.eject` reads the speed the belt turned at before the segment left.
         let belt_rpm = self
             .table
@@ -3276,7 +3295,16 @@ impl CreateWorld {
     /// A column loaded: kinetic positions in it answer `Level.isLoaded` (`validateKinetics`).
     pub fn column_loaded(&mut self, dim: usize, cx: i32, cz: i32) {
         self.dims[dim].kinetics.column_loaded(cx, cz);
-        self.dims[dim].unloaded_columns.remove(&(cx, cz));
+        let d = &mut self.dims[dim];
+        d.unloaded_columns.remove(&(cx, cz));
+        d.drill_deferred.retain(|&p| {
+            if crate::ore_drill::supports(p).any(|[x, _, z]| (x >> 4, z >> 4) == (cx, cz)) {
+                d.drill_checks.insert(p);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// A column left the level: invalidate entities without detaching their networks.
@@ -3284,6 +3312,15 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         d.kinetics.column_unloaded(cx, cz);
         d.unloaded_columns.insert((cx, cz));
+        // A cross-column drill waits until its full footprint is visible again.
+        for (&p, drill) in &mut d.ore_drills {
+            if (p[0] >> 4, p[2] >> 4) != (cx, cz)
+                && crate::ore_drill::supports(p).any(|[x, _, z]| (x >> 4, z >> 4) == (cx, cz))
+            {
+                drill.coast = None;
+                d.drill_deferred.insert(p);
+            }
+        }
         d.lifts.column_unloaded(cx, cz);
         d.displays.column_unloaded(cx, cz);
         d.levers.column_unloaded(cx, cz);
@@ -7294,14 +7331,18 @@ impl CreateWorld {
         }
     }
 
-    /// The block at `pos` changed: a drilling machine two above stands on it (`getBelow`) and
-    /// looks at its ground again.
-    pub fn drill_ground_changed(&mut self, dim: usize, pos: [i32; 3]) {
-        if let Some(o) = self.dims[dim]
-            .ore_drills
-            .get_mut(&[pos[0], pos[1] + 2, pos[2]])
-        {
-            o.coast = None;
+    /// A support changed. Even a sleeping, stopped drill must come apart.
+    pub fn drill_ground_changed(&mut self, dim: usize, [x, y, z]: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        if d.ore_drills.is_empty() {
+            return;
+        }
+        for cell in 0..9 {
+            let at = crate::ore_drill::controller_at([x, y + 1, z], cell);
+            if let Some(o) = d.ore_drills.get_mut(&at) {
+                o.coast = None;
+                d.drill_checks.insert(at);
+            }
         }
     }
 
@@ -17640,12 +17681,12 @@ pub(crate) mod tests {
             // Its slots change (a head taken out): the glue looks.
             w.slots_changed(0, ORE);
             assert!(handed(&tick(&mut w, 11, true, &none)));
-            // The block two under it changes; one beside it does not wake it.
+            // The corner support wakes it, a block outside the footprint does not.
             coast(&mut w);
-            w.drill_ground_changed(0, [ORE[0] + 1, ORE[1] - 2, ORE[2]]);
+            w.drill_ground_changed(0, [ORE[0] + 2, ORE[1] - 2, ORE[2]]);
             w.drill_ground_changed(0, [ORE[0], ORE[1] - 1, ORE[2]]);
             assert!(!handed(&tick(&mut w, 12, true, &none)));
-            w.drill_ground_changed(0, [ORE[0], ORE[1] - 2, ORE[2]]);
+            w.drill_ground_changed(0, [ORE[0] + 1, ORE[1] - 2, ORE[2] - 1]);
             assert!(handed(&tick(&mut w, 13, true, &none)));
             // Recipes read again.
             coast(&mut w);

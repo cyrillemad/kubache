@@ -1,0 +1,40 @@
+{
+  "template": "minecraft:glass",
+  "properties": {
+    "hardness": 10.0,
+    "explosion_resistance": 10.0,
+    "requires_tool": false,
+    "push_reaction": "IMMOVEABLE",
+    "sounds": "minecraft:copper_block",
+    "render_shape": "INVISIBLE",
+    "occludes": false
+  },
+  "item": false,
+  "state_properties": {
+    "cell": {
+      "type": "enum",
+      "values": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "14",
+        "15",
+        "16",
+        "17"
+      ]
+    }
+  },
+  "default_state": {
+    "cell": "0"
+  }
+}

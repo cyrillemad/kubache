@@ -42,6 +42,8 @@ pub struct StateInfo {
     pub target: Option<crate::steam::Face>,
     /// A threshold switch's `level` (0 to 5).
     pub level: u8,
+    /// Local cell of a drilling machine casing (0..18, excluding the controller).
+    pub drill_cell: u8,
     /// A train track's `shape`.
     pub track: Option<crate::track::TrackShape>,
     /// An item vault's `large`.
@@ -135,6 +137,7 @@ impl StateInfo {
                 "face" => s.face = crate::steam::Face::read(v),
                 "target" => s.target = crate::steam::Face::read(v),
                 "level" => s.level = v.parse().unwrap_or(0),
+                "cell" => s.drill_cell = v.parse().unwrap_or(0),
                 "powered_side" => s.powered_side = v == "true",
                 "top_shaft" => s.top_shaft = v == "true",
                 "bottom_shaft" => s.bottom_shaft = v == "true",
@@ -604,6 +607,7 @@ pub fn is_kinetic(block: Block) -> bool {
         face: None,
         target: None,
         level: 0,
+        drill_cell: 0,
         track: None,
         large: false,
         waterlogged: false,

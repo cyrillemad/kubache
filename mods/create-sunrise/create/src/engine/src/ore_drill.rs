@@ -3,12 +3,60 @@
 //! head in it, over a chunk with an ore vein, it runs the vein's drilling recipe, whose stress it
 //! puts on its network, and queues the recipe's rolled outputs for hoppers and funnels to take.
 //!
-//! The port's machine is one block (the addon's is a 3x3x2 multiblock with ghost parts): it turns
-//! on its own shaft and holds its queue and head in its own slots.
+//! The upper centre owns the shaft, queue and head. The other 17 cells point back to it.
 
 use crate::gauge::MEDIUM_SPEED;
 use crate::processing::{Output, Rng};
 use crate::tank;
+
+/// Cells are numbered x + 3*z + 9*y from the lower north-west corner.
+pub const CONTROLLER: u8 = 13;
+
+pub fn cell_at([x, y, z]: [i32; 3], cell: u8) -> [i32; 3] {
+    let n = i32::from(cell);
+    [x + n % 3 - 1, y + n / 9 - 1, z + n / 3 % 3 - 1]
+}
+
+pub fn controller_at(p: [i32; 3], cell: u8) -> [i32; 3] {
+    let delta = cell_at([0; 3], cell);
+    std::array::from_fn(|i| p[i] - delta[i])
+}
+
+pub fn supports(pos: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
+    (0..9).map(move |cell| {
+        let [x, y, z] = cell_at(pos, cell);
+        [x, y - 1, z]
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Obstruction {
+    Occupied,
+    NoGround,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub pos: [i32; 3],
+    pub obstruction: Option<Obstruction>,
+}
+
+/// `base` is the lower middle cell chosen by the block item.
+pub fn placement(
+    [x, y, z]: [i32; 3],
+    free: impl Fn([i32; 3]) -> bool,
+    solid: impl Fn([i32; 3]) -> bool,
+) -> Placement {
+    let pos = [x, y + 1, z];
+    let obstruction = if !(0..18).all(|i| free(cell_at(pos, i))) {
+        Some(Obstruction::Occupied)
+    } else if !supports(pos).all(solid) {
+        Some(Obstruction::NoGround)
+    } else {
+        None
+    };
+    Placement { pos, obstruction }
+}
 
 /// `QueueInventory.hasSpace`: at most 16 stacks wait in the queue.
 pub const QUEUE: usize = 16;

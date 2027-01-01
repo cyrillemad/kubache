@@ -666,6 +666,7 @@ pub enum Block {
     CreatedieselgeneratorsPumpjackHead,
     CreatedieselgeneratorsPumpjackHole,
     CreateoreexcavationDrillingMachine,
+    CreateoreexcavationDrillingStructure,
 }
 
 impl Block {
@@ -674,10 +675,10 @@ impl Block {
         ["create", "createdieselgenerators", "createoreexcavation"];
 
     /// Each namespace's blocks, `start..end` of `Block as usize`, by `NAMESPACES`' index.
-    pub const RANGES: [(usize, usize); 3] = [(0, 643), (643, 659), (659, 660)];
+    pub const RANGES: [(usize, usize); 3] = [(0, 643), (643, 659), (659, 661)];
 
     /// The name without its namespace, by `Block as usize`.
-    pub const NAMES: [&'static str; 660] = [
+    pub const NAMES: [&'static str; 661] = [
         "acacia_window",
         "acacia_window_pane",
         "adjustable_chain_gearshift",
@@ -1338,10 +1339,11 @@ impl Block {
         "pumpjack_head",
         "pumpjack_hole",
         "drilling_machine",
+        "drilling_structure",
     ];
 
     /// The full id (`create:shaft`), by `Block as usize`; sorted.
-    pub const IDS: [&'static str; 660] = [
+    pub const IDS: [&'static str; 661] = [
         "create:acacia_window",
         "create:acacia_window_pane",
         "create:adjustable_chain_gearshift",
@@ -2002,10 +2004,11 @@ impl Block {
         "createdieselgenerators:pumpjack_head",
         "createdieselgenerators:pumpjack_hole",
         "createoreexcavation:drilling_machine",
+        "createoreexcavation:drilling_structure",
     ];
 
     /// Each block's namespace, an index into `NAMESPACES`, by `Block as usize`.
-    pub const NAMESPACE: [u8; 660] = [
+    pub const NAMESPACE: [u8; 661] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -2028,10 +2031,11 @@ impl Block {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2,
+        2,
     ];
 
     /// Stress impact per RPM (CStress.setImpact; 0 when none is set), by `Block as usize`.
-    pub const IMPACT: [f32; 660] = [
+    pub const IMPACT: [f32; 661] = [
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -2068,11 +2072,11 @@ impl Block {
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
 
     /// Stress capacity per RPM generated (CStress.setCapacity), by `Block as usize`.
-    pub const CAPACITY: [f32; 660] = [
+    pub const CAPACITY: [f32; 661] = [
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -2109,11 +2113,11 @@ impl Block {
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 512.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
 
     /// Every block, by `Block as usize`.
-    pub const ALL: [Block; 660] = [
+    pub const ALL: [Block; 661] = [
         Block::AcaciaWindow,
         Block::AcaciaWindowPane,
         Block::AdjustableChainGearshift,
@@ -2774,6 +2778,7 @@ impl Block {
         Block::CreatedieselgeneratorsPumpjackHead,
         Block::CreatedieselgeneratorsPumpjackHole,
         Block::CreateoreexcavationDrillingMachine,
+        Block::CreateoreexcavationDrillingStructure,
     ];
 
     /// The blocks with a block entity (Create's: the blocks `AllBlockEntityTypes`

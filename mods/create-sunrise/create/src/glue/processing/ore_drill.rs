@@ -3,25 +3,22 @@
 //! queue, 0 to 15, which hoppers and funnels take from, and the head, 16. A player puts a head in
 //! with a click (`ExcavatingBlockEntity.onClick`) and takes it back with an empty hand.
 //!
-//! The port's machine is one block, not the addon's 3x3x2 multiblock: it turns on its own shaft
-//! (the face counter-clockwise of its facing, where the addon's kinetic input turns). It stands
-//! where the addon's main part stands, one above the spot it was placed on, and the ground it
-//! needs is the block two under it (`getBelow`). Its fluid tank (`ExcavatingBlockEntityImpl`, 16000
-//! mB, the lava the netherite and hardened diamond veins need) answers `FLUIDS` through its front,
-//! where the addon's `FLUID_IN` part sits below (`create_engine::fluid_handler::answers`): a pipe
-//! there fills it, and each cycle of a recipe needing a fluid drains its amount.
+//! The upper centre is the only machine. Its 17 casing blocks provide collision and forward
+//! interactions without creating extra inventories or ticking block entities.
+
+pub(super) mod structure;
 
 use super::{recipes, stacks};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{ItemStack, PlayerRef, SupportType};
+use crate::platform::{ItemStack, PlayerRef};
 use create_engine::kinetics::Dir;
 use create_engine::ore_drill::{self, Context, HEAD, QUEUE, Recipe, SLOTS};
 use create_engine::processing::Rng;
 use std::collections::HashMap;
 
 /// The front pipe enters the bottom layer. The rear funnel leaves the top layer.
-/// These cells are visual parts, so a real block in the same cell always takes priority.
+/// Casing cells encode their controller even when two machines touch.
 pub(crate) fn rim_candidate(p: [i32; 3], out: Dir, fluid: bool) -> Option<([i32; 3], Dir)> {
     let [x, y, z] = out.offset();
     if y != 0 {
@@ -39,85 +36,36 @@ pub(crate) fn rim_controller(
     out: Dir,
     fluid: bool,
 ) -> Option<[i32; 3]> {
-    use crate::glue::names::Named as _;
     let (at, facing) = rim_candidate(p, out, fluid)?;
-    if !lv.is_loaded(at) || !lv.is_loaded(p) {
+    if !lv.is_loaded(p) || !lv.is_loaded(at) {
         return None;
     }
-    let id = lv.block(at);
-    if id == 0
-        || with_world(|w| {
-            w.table.get(id).is_some_and(|(b, s)| {
-                b == create_engine::Block::CreateoreexcavationDrillingMachine
-                    && s.facing == Some(facing)
-            })
-        }) != Some(true)
-    {
+    let (create_engine::Block::CreateoreexcavationDrillingStructure, info) = lv.info(p)? else {
         return None;
-    }
-    crate::glue::is_air(&lv.block_state(p)?.block().name(&*lv.host)).then_some(at)
+    };
+    (ore_drill::controller_at(p, info.drill_cell) == at
+        && lv.facing_of(at, create_engine::Block::CreateoreexcavationDrillingMachine)
+            == Some(facing))
+    .then_some(at)
 }
 
 /// The tag of the heads (`CreateOreExcavation.DRILL_TAG`).
 pub const DRILLS: &str = "createoreexcavation:drills";
 
-thread_local! {
-    /// Drills a player just placed, to stand one higher (dimension, position).
-    static LIFT: std::cell::RefCell<std::collections::HashSet<(usize, [i32; 3])>> =
-        std::cell::RefCell::default();
-}
-
-/// `MultiBlockItem.placeBlock`: the addon's main part stands one above the spot the player places
-/// the machine on (its lower layer, ghost parts in the addon, stays free). A drill a player places
-/// moves up there at its first turn, when that block is air.
-pub(crate) fn placed(
-    host: &mut dyn crate::platform::ServerHost,
-    event: &crate::glue::subsystem::Placed,
-) {
-    use crate::glue::names::Named as _;
-    let Some(placer) = event.placer else {
-        return;
-    };
-    if !placer
-        .kind(&*host)
-        .is_some_and(|k| k.name(&*host) == "minecraft:player")
-    {
-        return;
-    }
-    let Some(dim) = placer.level(&*host).and_then(crate::glue::world::level_of) else {
-        return;
-    };
-    LIFT.with_borrow_mut(|l| l.insert((dim, [event.pos.x, event.pos.y, event.pos.z])));
-}
-
-/// Moves a just-placed drill one up (`placed`). True when it moved.
-fn lift(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    if !LIFT.with_borrow_mut(|l| l.remove(&(lv.dim, pos))) {
-        return false;
-    }
-    let above = [pos[0], pos[1] + 1, pos[2]];
-    if !lv
-        .block_name(above)
-        .is_some_and(|n| crate::glue::is_air(&n))
-    {
-        return false;
-    }
-    let (Some(state), Some(air)) = (lv.block_state(pos), lv.host.block_state_id("minecraft:air"))
-    else {
-        return false;
-    };
-    let flags = crate::glue::server::update_all();
-    lv.set_state(above, state, flags) && lv.set_state(pos, air, flags)
-}
-
 /// `ExcavatingBlockEntity.tick` at the drill's turn in the level's block-entity order.
 pub(crate) fn ore_drill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    if lift(lv, pos) || !recipes::ready() {
+    if !recipes::ready() {
         return;
     }
     let dim = lv.dim;
-    let Some(mut drill) = with_world(|w| w.dims[dim].ore_drills.get(&pos).cloned()).flatten()
-    else {
+    let Some(mut drill) = with_world(|w| {
+        let d = &w.dims[dim];
+        if d.drill_deferred.contains(&pos) || d.drill_checks.contains(&pos) {
+            return None;
+        }
+        d.ore_drills.get(&pos).cloned()
+    })
+    .flatten() else {
         return;
     };
     let Some(slots) = lv.slots(pos, SLOTS) else {
@@ -129,7 +77,9 @@ pub(crate) fn ore_drill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .map(|s| stacks::slot_of(host, s))
         .collect();
     let head = slots[HEAD].as_ref().map(|s| stacks::id(host, s));
-    let ground = ground(lv, pos);
+    // The structural pass already checked all nine supports. Pending/unloaded drills
+    // never enter this turn, and a change to any support invalidates the coast.
+    let ground = true;
     let chunk = [pos[0] >> 4, pos[2] >> 4];
     let vein = vein_of(lv, dim, pos, chunk);
     let speed = lv.speed(pos);
@@ -254,19 +204,9 @@ fn refresh_head(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let head = lv.slot(pos, HEAD).map(|s| stacks::id(&*lv.host, &s));
-    let (ground, speed) = (ground(lv, pos), lv.speed(pos));
+    let (ground, speed) = (structure::supported(lv, pos), lv.speed(pos));
     let shown = shown_now(lv, pos, &drill, head, ground, speed);
     show(lv, pos, &shown);
-}
-
-/// `getBelow` is a full block: two under the main part, under the machine's lower layer.
-fn ground(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    lv.level.block_face_sturdy(
-        &*lv.host,
-        [pos[0], pos[1] - 2, pos[2]],
-        crate::glue::decor::face_of(Dir::Up),
-        SupportType::Full,
-    ) == Some(true)
 }
 
 /// What the goggles show of `drill` at `pos` (`ExcavatingBlockEntity`'s client data), its head

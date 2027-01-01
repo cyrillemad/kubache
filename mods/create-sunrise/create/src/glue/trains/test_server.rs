@@ -421,6 +421,14 @@ impl TestServer {
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
+        Self::with_extra_states(cart_positions, attachments, [])
+    }
+
+    pub(in crate::glue) fn with_extra_states(
+        cart_positions: &[[f64; 3]],
+        attachments: fn(&mut dyn Registrar),
+        extra: impl IntoIterator<Item = (&'static str, u16)>,
+    ) -> (Self, CreateWorld) {
         crate::platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
             "create",
             Box::new(CartRegistration { attachments }),
@@ -428,6 +436,7 @@ impl TestServer {
         .unwrap();
         let states = CART_STATES
             .into_iter()
+            .chain(extra)
             .map(|(text, ordinal)| {
                 let key = crate::platform::__private::part_tests::block_key(states::split(text).0);
                 (

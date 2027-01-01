@@ -60,20 +60,21 @@ fn cell(level: &dyn LevelHost, p: [i32; 3], toward: Dir) -> Cell {
             .and_then(|s| level.state_string(s))
             .unwrap_or_default();
         let (name, props) = states::split(&text);
-        if crate::glue::is_air(name)
-            && let Some((at, facing)) =
-                crate::glue::processing::ore_drill::rim_candidate(p, toward.opposite(), true)
-            && let Some((Block::CreateoreexcavationDrillingMachine, s, _)) = create_block(level, at)
-            && s.facing == Some(facing)
-        {
-            return Cell::Port(facing);
-        }
         return if fluids::vanilla_target(name, props.iter().any(|(k, _)| *k == "honey_level")) {
             Cell::VanillaTarget
         } else {
             Cell::Solid
         };
     };
+    if block == Block::CreateoreexcavationDrillingStructure
+        && let Some((at, facing)) =
+            crate::glue::processing::ore_drill::rim_candidate(p, toward.opposite(), true)
+        && create_engine::ore_drill::controller_at(p, info.drill_cell) == at
+        && let Some((Block::CreateoreexcavationDrillingMachine, s, _)) = create_block(level, at)
+        && s.facing == Some(facing)
+    {
+        return Cell::Port(facing);
+    }
     block_cell(block, info, toward, || sides(level, state))
 }
 

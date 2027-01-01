@@ -28,7 +28,7 @@
     {
       "name": "drilling_machine",
       "entity": true,
-      "why": "Registration.DRILL_BLOCK: DrillBlock, SharedProperties::copperMetal then MultiblockPart.props() (strength 10, noOcclusion), pickaxe and iron tool, item MultiBlockItem stacksTo(1); DrillBlockEntity. The port's minimal machine is this one block drawing the jar's drill_model, without the ghost parts",
+      "why": "Registration.DRILL_BLOCK: DrillBlock, SharedProperties::copperMetal then MultiblockPart.props() (strength 10, noOcclusion), pickaxe and iron tool, item MultiBlockItem stacksTo(1); DrillBlockEntity. The upper centre owns the inventory and draws the whole machine.",
       "declaration": {
         "template": "minecraft:copper_block",
         "properties": {
@@ -36,7 +36,8 @@
           "explosion_resistance": 10.0,
           "requires_tool": true,
           "sounds": "minecraft:copper_block",
-          "occludes": false
+          "occludes": false,
+          "push_reaction": "IMMOVEABLE"
         },
         "item": true,
         "components": {
@@ -55,6 +56,51 @@
         },
         "default_state": {
           "facing": "north"
+        }
+      }
+    },
+    {
+      "name": "drilling_structure",
+      "entity": false,
+      "why": "Invisible casing. Each cell points to exactly one controller, including across chunk boundaries.",
+      "declaration": {
+        "template": "minecraft:glass",
+        "properties": {
+          "hardness": 10.0,
+          "explosion_resistance": 10.0,
+          "requires_tool": false,
+          "push_reaction": "IMMOVEABLE",
+          "sounds": "minecraft:copper_block",
+          "render_shape": "INVISIBLE",
+          "occludes": false
+        },
+        "item": false,
+        "state_properties": {
+          "cell": {
+            "type": "enum",
+            "values": [
+              "0",
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+              "7",
+              "8",
+              "9",
+              "10",
+              "11",
+              "12",
+              "14",
+              "15",
+              "16",
+              "17"
+            ]
+          }
+        },
+        "default_state": {
+          "cell": "0"
         }
       }
     }
@@ -117,9 +163,6 @@
   "pending": {
     "extractor": "block ExtractorBlock: the fluid well extractor comes with the full version",
     "sample_drill": "block SampleDrillBlock: the sample drill comes with the full version",
-    "kinetic_input": "block KineticInputBlock: a ghost part of the multiblock, which the minimal machine does without",
-    "multiblock": "block MultiblockBlock: a ghost part of the multiblock, which the minimal machine does without",
-    "io_block": "block IOBlock: a ghost part of the multiblock, which the minimal machine does without",
     "vein_atlas": "item OreVeinAtlasItem and its menu: the vein atlas comes with the full version"
   }
 }

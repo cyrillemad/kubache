@@ -326,6 +326,11 @@ impl Subsystem for Processing {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let _ = deployer::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
+        #[cfg(feature = "addons")]
+        {
+            let item = r.item_key(Block::CreateoreexcavationDrillingMachine.id());
+            r.item_part(item, ore_drill::structure::Placement);
+        }
         containers::register(r);
         recipes::register(r);
         crusher::register(r);
@@ -423,13 +428,6 @@ impl Subsystem for Processing {
         host: &mut dyn ServerHost,
         event: &mut super::subsystem::Placed,
     ) -> crate::platform::Flow {
-        #[cfg(feature = "addons")]
-        if !event.cancelled
-            && event.state.block() == super::states::key(Block::CreateoreexcavationDrillingMachine)
-        {
-            ore_drill::placed(host, event);
-            return crate::platform::Flow::Continue;
-        }
         if event.cancelled || event.state.block() != super::states::key(Block::Deployer) {
             return crate::platform::Flow::Continue;
         }
@@ -527,6 +525,7 @@ impl Subsystem for Processing {
             d.removed_deployers.clear();
         });
         THROWN.with_borrow_mut(Vec::clear);
+        ore_drill::structure::tick(lv);
         deployer::redstone_updates(lv);
         crafter::drop_removed(lv);
         fan::begin_tick(lv);
@@ -1106,6 +1105,12 @@ fn use_block(
     }
     let used = match block {
         Block::Millstone => millstone::use_millstone(&mut lv, pos, player, click.stack),
+        Block::CreateoreexcavationDrillingStructure if main => {
+            let at = create_engine::ore_drill::controller_at(pos, info.drill_cell);
+            lv.is_loaded(at)
+                && lv.info(at).is_some_and(|(b, _)| b == Block::CreateoreexcavationDrillingMachine)
+                && ore_drill::use_ore_drill(&mut lv, at, player, click.stack)
+        }
         Block::CreateoreexcavationDrillingMachine if main => {
             ore_drill::use_ore_drill(&mut lv, pos, player, click.stack)
         }

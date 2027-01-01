@@ -463,6 +463,14 @@ fn proxied(host: &dyn ClientHost, pos: [i32; 3]) -> [i32; 3] {
     };
     let at = |p: [i32; 3]| super::super::client_state(host, level.block_state(host, p)?);
     match at(pos) {
+        Some((create_engine::Block::CreateoreexcavationDrillingStructure, info)) => {
+            let centre = create_engine::ore_drill::controller_at(pos, info.drill_cell);
+            if matches!(at(centre), Some((create_engine::Block::CreateoreexcavationDrillingMachine, _))) {
+                centre
+            } else {
+                pos
+            }
+        }
         Some((create_engine::Block::WaterWheelStructure, info)) => info
             .facing
             .and_then(|f| create_engine::waterwheel::master(pos, f, &at))
