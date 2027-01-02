@@ -63,7 +63,7 @@ def run(config, out, order, windows, report):
         print(f"{name}: {game}", flush=True)
         with TemporaryDirectory(dir=out, prefix="lab-") as tmp:
             dest = Path(tmp) / "instance"
-            with (out / f"{name}.log").open("w", encoding="utf8") as log:
+            with (out / f"{name}.log").open("w", encoding="utf8", buffering=1) as log:
                 native = report["backend"] == "native"
                 with server(config, game, dest, log, native=native) as world:
                     phases = fan_wash.run(world, windows)
@@ -74,8 +74,11 @@ def run(config, out, order, windows, report):
             row = dict(label=label, game=str(game), phases=phases, items=items,
                        machines=len(state[0]), belt_chunks=len(state[1]))
             report["runs"].append(row)
-            if native and items != before_save:
-                raise ValueError("live and saved items differ")
+            if native:
+                row["live_matches_save"] = items == before_save
+                if items != before_save:
+                    row["live_items"] = before_save
+                    raise ValueError("live and saved items differ")
             row["output"] = fan_wash.verify(items)
             if reference is None:
                 reference = state

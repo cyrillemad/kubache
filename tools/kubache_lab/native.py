@@ -18,7 +18,7 @@ class NativeWorld:
         request = json.dumps(dict(op=op, **payload), allow_nan=False)
         self.proc.stdin.write(request + "\n")
         self.proc.stdin.flush()
-        deadline = time.monotonic() + (30 if op == "status" else 120)
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             try:
                 line = self.lines.get(timeout=max(0, deadline - time.monotonic()))

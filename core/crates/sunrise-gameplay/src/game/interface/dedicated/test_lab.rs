@@ -143,6 +143,14 @@ impl Lab {
                     return Ok(false);
                 }
                 Request::Step { ticks } if (1..=1_000_000).contains(&ticks) => {
+                    // SUNRISE_STILL seeds deterministic fixtures and starts the
+                    // world frozen. Give the simulation clock the same budget
+                    // as the outer server loop, including on the very first tick.
+                    game.common.clock.set_frozen(true);
+                    if !game.common.clock.start_step(ticks) {
+                        reply(json!({"error":"clock refused step"}))?;
+                        continue;
+                    }
                     self.ticks = ticks;
                     self.left = ticks;
                     self.start_tick = tick;

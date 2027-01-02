@@ -18,6 +18,20 @@ python -B tools/stage_create.py --exe-dir core/target/fast
 прирост от оптимизации. Для сравнения производительности используйте одинаковые
 профили компиляции и одинаковый способ управления тиками.
 
+Снимку Alpha с дизельными генераторами, буровыми и климатом нужна полная сборка.
+Используйте совместимую версию kubache-mods с поддержкой test-lab в overlay.
+Из корня движка с закоммиченными правками в обоих репозиториях выполните
+
+```powershell
+python -B ../kubache-mods/compose.py --engine . --out ../lab-composed
+Set-Location ../lab-composed
+cargo build --locked --profile fast -p kubache --no-default-features --features test-lab,slim-title
+python -B tools/stage_create.py --exe-dir core/target/fast --pack
+```
+
+Путь для compose должен быть новым. При отказе из-за отсутствующих модов
+смотрите журнал запуска и проверьте комплектацию до повторного теста.
+
 ## Запуск
 
 Подготовьте локальный JSON. Относительные пути считаются от его каталога.

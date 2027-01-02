@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 
 import bench_factory_live as live
-from .native import NativeWorld
+from .native import NativeWorld, PREFIX
 
 
 def coordinates(pos):
@@ -123,6 +123,8 @@ def server(config, game, dest, log, *, native=True):
             try:
                 for line in proc.stdout:
                     log.write(line)
+                    if native and not line.startswith(PREFIX):
+                        continue
                     lines.put(line)
             finally:
                 lines.put(None)

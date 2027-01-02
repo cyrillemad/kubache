@@ -55,6 +55,17 @@ class NativeTests(unittest.TestCase):
             world.step(4)
         self.assertNotIn('"step"', world.proc.stdin.getvalue())
 
+    def test_server_iterations_are_not_world_ticks(self):
+        stats = dict(ledger=1, efficient=1, held=28, checks=400, mismatches=0)
+        world = self.connect(dict(tick=12, ticks=400, elapsed_ns=10, metrics=stats))
+        with self.assertRaisesRegex(RuntimeError, "invalid simulation state"):
+            world.step(400)
+
+    def test_read_must_stay_on_the_same_tick(self):
+        world = self.connect(dict(tick=13, blocks=["minecraft:stone"]))
+        with self.assertRaisesRegex(RuntimeError, "advanced during read"):
+            world.blocks([(2, 3, 4)])
+
 
 class ServerTests(unittest.TestCase):
     def test_rejected_edit_prevents_sprint(self):
