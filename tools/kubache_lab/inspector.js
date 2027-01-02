@@ -12,6 +12,8 @@ const label = id => (id || "").split(":").pop().split("[")[0].replaceAll("_", " 
 const names = {barrel:"Бочка", hopper:"Воронка", encased_fan:"Вентилятор", creative_motor:"Мотор",
   fluid_tank:"Резервуар", basin:"Чаша", air:"Воздух", iron_ingot:"Железный слиток", crude_oil:"Нефть", water:"Вода"};
 function nameOf(id) {
+  if(id==="create:wheat_flour")return "Пшеничная мука";
+  if(id==="create:dough")return "Тесто";
   const k = (id || "").split(":").pop().split("[")[0];
   return Object.hasOwn(names, k) ? names[k] : label(k);
 }
@@ -24,7 +26,7 @@ function normalize(data) {
   if (Array.isArray(data.steps)) {
     steps = data.steps.map((s,i) => ({...s, command:data.scenario?.steps?.[i]}));
   } else if (data.timeline) {
-    steps = [timeline(data, "timeline")];
+    steps = [{...timeline(data, "timeline"), command:data.spec}];
     const detail = data.timeline.failure;
     if (detail) failure = {step:"timeline", tick:detail.tick, detail};
   } else if (data.resumed?.timeline) {
@@ -154,7 +156,9 @@ function show(n) {
   $("error").hidden = !failure;
   if (failure) {
     const f = failure.detail || {};
-    const info = f.reason || failure.error || ((f.path || f.item || "Проверка") + "   ·   ожидалось " +
+    const reasons = {"balance cell unloaded":"Чанк не загружен",
+      "unexpected item":"Посторонний предмет · "+f.actual, "inventory unavailable":"Инвентарь недоступен"};
+    const info = (Object.hasOwn(reasons,f.reason) ? reasons[f.reason] : f.reason) || failure.error || ((f.path || f.item || "Проверка") + "   ·   ожидалось " +
       JSON.stringify(f.expected) + ", получено " + (f.missing ? "нет поля" : JSON.stringify(f.actual)));
     $("error").textContent = (failure.step || "Сервер") + "   ·   " +
       (failure.tick != null ? "тик " + failure.tick : "последний тик " + failure.last_known_tick) + "   ·   " + info;
@@ -240,7 +244,15 @@ function icon(row) {
     part.setAttribute("d",d); part.setAttribute("fill",fill); svg.append(part);
   }
   const id=row.block||"";
-  if (id.includes("hopper")) {
+  if (row.drops?.[0]?.item==="create:dough") {
+    path("M2 19L7 10L19 6L27 10L31 19L24 26H9Z","#b77b37");
+    path("M3 17L9 9L20 6L27 11L29 17L23 22H10Z","#f1c87b");
+    path("M8 15L12 10L20 9L15 12L12 16Z","#ffedc5");
+  } else if (row.drops?.[0]?.item==="create:wheat_flour") {
+    path("M2 24L7 17L15 9L20 11L26 20L31 24L25 28H8Z","#afa38d");
+    path("M3 23L8 16L15 8L20 11L26 19L29 23L23 25H9Z","#ede4cc");
+    path("M8 19L15 9L20 12L16 12Z","#fff");
+  } else if (id.includes("hopper")) {
     path("M2 4H30V12H26V17H21V21H19V30H12V21H10V17H6V12H2Z","#536776");
     path("M4 6H28V9H4Z M8 12H23V15H8Z","#a2bac2");
   } else if (id.includes("barrel")) {
@@ -262,6 +274,7 @@ function icon(row) {
 }
 function summary(r) {
   if (r.loaded===false) return "Не загружен";
+  if (r.drops?.length) return r.drops.reduce((n,s)=>n+s.count,0)+" шт.";
   if (r.inventory) return r.inventory.stacks.reduce((n,s)=>n+s.count,0)+" шт.";
   if (r.mod?.kinetics) return fmt(r.mod.kinetics.rpm)+" об/мин";
   if (r.mod?.tank) return fmt(r.mod.tank.amount_mb)+" mB";
@@ -282,7 +295,7 @@ function draw() {
       visible.set(k,{...snap,fresh});
       const r=snap.row;
       const bad=model.bad.includes(k) && index===model.failed && tick===model.end;
-      const title=nameOf(r.block)||snap.source;
+      const title=r.drops?.length===1 ? nameOf(r.drops[0].item) : nameOf(r.block)||snap.source;
       btn.title=title+" · "+k;
       btn.className="tile"+(k===selected?" selected":"")+(bad?" failed":"")+(!fresh?" old":"");
       btn.replaceChildren(icon(r),node("strong",title),node("span",summary(r),"number"),
@@ -307,6 +320,22 @@ function draw() {
     describe(d,visible.get(selected));
   }
   const step=model.steps[index];
+  $("balance").replaceChildren();
+  for(const rule of step?.command?.assertions||[]) {
+    if(rule.kind!=="item_balance") continue;
+    const records=rule.positions.map(pos=>visible.get(key(pos)));
+    const bar=node("div");
+    if(records.every(r=>r?.fresh && r.row.loaded && Array.isArray(r.row.drops))) {
+      const outside=records.flatMap(r=>r.row.drops);
+      const slots=records.flatMap(r=>r.row.inventory?.stacks||[]);
+      const sum=stacks=>stacks.reduce((n,s)=>n+s.count,0);
+      const total=sum(outside)+sum(slots);
+      const valid=total===rule.count && [...outside,...slots].every(s=>rule.items.includes(s.item));
+      bar.append(node("span","Баланс "+total+" / "+rule.count,valid?"tag":"tag bad"),
+        node("span","Вне слотов "+sum(outside)+"  ·  В слотах "+sum(slots),"mono"));
+    } else bar.append(node("span","Баланс недоступен","tag bad"));
+    $("balance").append(bar);
+  }
   if (step?.op==="items" && step.result && tick===step.end_tick) {
     d.append(node("h3","Выпавшие предметы"));
     if (!step.result.length) d.append(node("p","Область пуста"));
@@ -322,6 +351,7 @@ function centerBlock() {
 }
 function metric(r) {
   if(r.inventory) return [r.inventory.stacks.reduce((n,s)=>n+s.count,0),"шт."];
+  if(r.drops) return [r.drops.reduce((n,s)=>n+s.count,0),"шт."];
   if(r.mod?.kinetics) return [r.mod.kinetics.rpm,"об/мин"];
   if(r.mod?.tank) return [r.mod.tank.amount_mb,"mB"];
   return [];
@@ -334,8 +364,10 @@ function historyPanel(d, current) {
   let peak=1, active;
   for(const snap of point.history) {
     const [value,u]=metric(snap.row);
-    if(u!==unit || !Number.isFinite(value) || value===changes.at(-1)?.value) continue;
-    const change={snap,value};
+    const item=snap.row.drops?.length===1 && !snap.row.inventory ? snap.row.drops[0].item : null;
+    if(u!==unit || !Number.isFinite(value) ||
+        (value===changes.at(-1)?.value && item===changes.at(-1)?.item)) continue;
+    const change={snap,value,item};
     changes.push(change);
     if(snap.tick<=tick && snap.index<=index) active=change;
     peak=Math.max(peak,Math.abs(value));
@@ -350,7 +382,8 @@ function historyPanel(d, current) {
     const track=node("i"),fill=node("b");
     fill.style.width=(100*Math.abs(value)/peak)+"%";
     track.append(fill);
-    b.append(node("span",relative(snap.tick)),track,node("em",fmt(value)+" "+unit));
+    b.append(node("span",relative(snap.tick)),track,
+      node("em",fmt(value)+" "+(change.item ? nameOf(change.item) : unit)));
     b.onclick=()=>{stop();seek(snap.tick,snap.index);};
     list.append(b);
   }
@@ -366,6 +399,11 @@ function describe(d,snap) {
   pair(d,snap.fresh?"Источник":"Последняя запись",snap.source+" "+relative(snap.tick));
   if (snap.source==="Команда") d.append(node("p","Показана команда установки. Содержимое ещё не считано.","small"));
   if (r.loaded===false) d.append(node("p","Чанк не загружен"));
+  if (r.drops && r.loaded) {
+    d.append(node("h3","Предметы вне слотов"));
+    if (!r.drops.length) d.append(node("p","Нет предметов"));
+    for (const s of r.drops) pair(d,nameOf(s.item),s.count+" шт.");
+  }
   if (r.inventory) {
     d.append(node("h3","Инвентарь · "+r.inventory.stacks.length+" / "+r.inventory.size+" слотов"));
     if (!r.inventory.stacks.length) d.append(node("p","Пусто"));

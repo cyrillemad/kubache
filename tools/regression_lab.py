@@ -19,7 +19,8 @@ def plan(paths, restore):
     if paths:
         jobs = [(path, restore) for path in paths]
     else:
-        jobs = [(EXAMPLES / name, None) for name in ("hopper.json", "fan-drive.json", "tanks.json")]
+        jobs = [(EXAMPLES / name, None) for name in
+                ("hopper.json", "fan-drive.json", "tanks.json", "flour-wash.json")]
         if restore:
             jobs.append((EXAMPLES / "resume-hopper.json", restore))
     return [(path.stem, load(path), source) for path, source in jobs]

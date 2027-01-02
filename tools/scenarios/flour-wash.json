@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "steps": [
+    {"id":"shell","op":"fill","start":[132,179,-352],"end":[134,181,-350],"block":"minecraft:glass"},
+    {"id":"barrel","op":"set_block","pos":[133,178,-351],"block":"minecraft:barrel"},
+    {"id":"lock","op":"set_block","pos":[134,179,-351],"block":"minecraft:redstone_block"},
+    {"id":"hopper","op":"set_block","pos":[133,179,-351],"block":"minecraft:hopper[facing=down]"},
+    {"id":"chamber","op":"set_block","pos":[133,180,-351],"block":"minecraft:air"},
+    {"id":"water","op":"set_block","pos":[132,180,-351],"block":"minecraft:water"},
+    {"id":"fan","op":"set_block","pos":[131,180,-351],"block":"create:encased_fan[facing=east]"},
+    {"id":"motor","op":"set_block","pos":[130,180,-351],"block":"create:creative_motor[facing=east]"},
+    {"id":"warm","op":"step","ticks":30},
+    {"id":"supply","op":"drop","pos":[133.5,180.2,-350.5],"item":"create:wheat_flour","count":16},
+    {"id":"before","op":"items","minimum":[128,175,-352],"maximum":[144,182,-336],
+     "expect":{"/0/item":"create:wheat_flour","/0/count":16}},
+    {"id":"wash","op":"timeline","ticks":320,
+     "positions":[[133,180,-351],[133,179,-351],[133,178,-351],[131,180,-351]],
+     "assertions":[
+       {"kind":"item_balance","positions":[[133,180,-351],[133,179,-351],[133,178,-351]],"items":["create:wheat_flour","create:dough"],"count":16},
+       {"kind":"equals","pos":[131,180,-351],"path":"/mod/kinetics/rpm","value":16.0}]},
+    {"id":"after","op":"items","minimum":[128,175,-352],"maximum":[144,182,-336],
+     "expect":{"/0/item":"create:dough","/0/count":16}},
+    {"id":"check","op":"inspect",
+     "positions":[[133,179,-351],[133,178,-351],[131,180,-351]],
+     "expect":{"/0/inventory/stacks":[],"/1/inventory/stacks":[]}},
+    {"id":"unlock","op":"set_block","pos":[134,179,-351],"block":"minecraft:glass"},
+    {"id":"collect","op":"timeline","ticks":180,
+     "positions":[[133,180,-351],[133,179,-351],[133,178,-351],[131,180,-351]],
+     "assertions":[
+       {"kind":"item_balance","positions":[[133,180,-351],[133,179,-351],[133,178,-351]],"items":["create:dough"],"count":16},
+       {"kind":"equals","pos":[131,180,-351],"path":"/mod/kinetics/rpm","value":16.0}]},
+    {"id":"remaining","op":"items","minimum":[128,175,-352],"maximum":[144,182,-336],"expect":{"":[]}},
+    {"id":"output","op":"inspect",
+     "positions":[[133,179,-351],[133,178,-351]],
+     "expect":{"/0/inventory/stacks":[],"/1/inventory/stacks":[{"slot":0,"item":"create:dough","count":16}]}}
+  ]
+}

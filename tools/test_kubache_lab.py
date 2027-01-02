@@ -88,7 +88,7 @@ class RegressionTests(unittest.TestCase):
 
     def test_defaults_only_restore_the_resume_case(self):
         jobs = regression_lab.plan([], Path("saved"))
-        self.assertEqual([source for _, _, source in jobs], [None, None, None, Path("saved")])
+        self.assertEqual([source for _, _, source in jobs], [None, None, None, None, Path("saved")])
         self.assertEqual(jobs[-1][0], "resume-hopper")
 
 
@@ -108,9 +108,28 @@ class VisualTests(unittest.TestCase):
 
 class ScenarioTests(unittest.TestCase):
     def test_examples_validate(self):
-        for name in ("hopper", "resume-hopper", "fan-drive", "tanks"):
+        for name in ("hopper", "resume-hopper", "fan-drive", "tanks", "flour-wash"):
             with self.subTest(name=name):
                 scenario.load(Path(__file__).parent / "scenarios" / (name + ".json"))
+
+    def test_balance_requires_distinct_cells_and_items(self):
+        path = Path(__file__).parent / "scenarios/flour-wash.json"
+        for field, value in (("items", []), ("items", ["x", "x"]), ("count", -1),
+                             ("positions", [[0, 0, 0]]), ("positions", [[133, 180, -351]] * 2)):
+            spec = scenario.load(path)
+            step = next(s for s in spec["steps"] if s["id"] == "wash")
+            step["assertions"][0][field] = value
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "wash"):
+                scenario.validate(spec)
+
+    def test_empty_pointer_checks_all_drops(self):
+        step = dict(id="remaining", op="items", minimum=[0, 0, 0], maximum=[1, 1, 1], expect={"": []})
+        for stacks in ([], [dict(item="create:dough", count=1)]):
+            world = Mock(tick=24)
+            world.items.return_value = stacks
+            report = {}
+            scenario.execute(world, dict(version=1, steps=[step]), report)
+            self.assertEqual(report["passed"], not stacks)
 
     def test_validation_precedes_all_edits(self):
         edit = dict(id="place", op="set_block", pos=[1, 2, 3], block="minecraft:stone")

@@ -41,8 +41,18 @@ def _assertion(rule, positions):
     if rule.get("kind") == "equals":
         return (rule.keys() == {"kind", "pos", "path", "value"} and _path(rule["path"])
                 and _pos(rule["pos"]) and rule["pos"] in positions)
-    if rule.get("kind") == "item_total":
-        return (rule.keys() == {"kind", "positions", "item", "count"} and _item(rule["item"])
+    if rule.get("kind") in ("item_total", "item_balance"):
+        if rule["kind"] == "item_balance":
+            items = rule.get("items")
+            if (not isinstance(items, list) or not 1 <= len(items) <= 64
+                    or not all(map(_item, items)) or len(set(items)) != len(items)):
+                return False
+            field = "items"
+        else:
+            if not _item(rule.get("item")):
+                return False
+            field = "item"
+        return (rule.keys() == {"kind", "positions", field, "count"}
                 and type(rule["count"]) is int and 0 <= rule["count"] < 2**64
                 and _positions(rule["positions"], 64)
                 and all(p in positions and rule["positions"].count(p) == 1 for p in rule["positions"]))
@@ -101,7 +111,7 @@ def _validate_step(step):
         raise ValueError("empty item area")
     if "expect" in step:
         expect = step["expect"]
-        if not isinstance(expect, dict) or not expect or not all(map(_path, expect)):
+        if not isinstance(expect, dict) or not expect or not all(p == "" or _path(p) for p in expect):
             raise ValueError("expect requires JSON Pointer keys")
 
 
@@ -141,7 +151,8 @@ def load(path):
 def _expect(result, expectations):
     for path, expected in expectations.items():
         value = result
-        for token in path[1:].split("/"):
+        # RFC 6901: the empty pointer selects the whole response, including [].
+        for token in path[1:].split("/") if path else ():
             key = token.replace("~1", "/").replace("~0", "~")
             if isinstance(value, dict) and key in value:
                 value = value[key]
