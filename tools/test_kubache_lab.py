@@ -85,6 +85,31 @@ class NativeTests(unittest.TestCase):
         self.assertEqual([r["op"] for r in requests], ["status", "edit", "blocks", "items"])
         self.assertEqual(requests[1]["edits"][0]["pos"], [2, 3, 4])
 
+    def test_watch_flushes_and_advances_only_actual_ticks(self):
+        stats = dict(ledger=1, efficient=1, held=28, checks=2, mismatches=0)
+        event = dict(tick=14, ticks=2, metrics=stats, matched=True, row=dict(pos=[1, 2, 3]))
+        world = self.connect(dict(tick=12, applied=1), event, dict(event, ticks=0))
+        world.set_block((1, 2, 3), "minecraft:barrel")
+        condition = dict(kind="equals", path="/loaded", value=True)
+        self.assertEqual(world.wait_until((1, 2, 3), condition, ticks=5), event)
+        self.assertEqual(world.wait_until((1, 2, 3), condition, ticks=5)["ticks"], 0)
+        self.assertEqual(world.tick, 14)
+        requests = [json.loads(s) for s in world.proc.stdin.getvalue().splitlines()]
+        self.assertEqual([r["op"] for r in requests], ["status", "edit", "step", "step"])
+        self.assertEqual(requests[2]["until"], dict(pos=[1, 2, 3], condition=condition))
+
+    def test_watch_timeout_requires_full_budget(self):
+        stats = dict(ledger=1, efficient=1, held=28, checks=3, mismatches=0)
+        event = dict(tick=15, ticks=3, metrics=stats, matched=False, row=dict(pos=[1, 2, 3]))
+        condition = dict(kind="changed", path="/block")
+        self.assertFalse(self.connect(event).wait_until([1, 2, 3], condition, ticks=3)["matched"])
+        with self.assertRaisesRegex(RuntimeError, "invalid watch"):
+            self.connect(event).wait_until([1, 2, 3], condition, ticks=4)
+        with self.assertRaisesRegex(RuntimeError, "invalid watch"):
+            self.connect(event).wait_until([1, 2, 4], condition, ticks=3)
+        with self.assertRaisesRegex(RuntimeError, "invalid simulation state"):
+            self.connect(dict(event, tick=16)).wait_until([1, 2, 3], condition, ticks=3)
+
     def test_step_checks_ledger_and_elapsed_time(self):
         stats = dict(ledger=1, efficient=1, held=28, checks=3, mismatches=0)
         result = dict(tick=15, ticks=3, elapsed_ns=7500000, metrics=stats)

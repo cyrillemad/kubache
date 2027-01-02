@@ -135,6 +135,52 @@ python -B tools/inspect_lab.py D:/lab/config.json D:/lab/inspect-01 --at 137 73 
 нефти в соседнем резервуаре и 750 мБ воды на входе чаши. После 20 дополнительных
 тиков два чтения должны совпасть.
 
+## Остановка по условию
+
+Стенд проверяет одну позицию до запуска и после каждого полного тика на сервере.
+Один запрос возвращает первую подходящую строку World Inspector. Время уже
+выполненного условия — ноль тиков. Пример для двух слитков в бочке
+
+```python
+event = world.wait_until(
+    (132, 180, -347),
+    {"kind": "inventory", "item": "minecraft:iron_ingot", "at_least": 2},
+    ticks=200,
+)
+if not event["matched"]:
+    raise AssertionError(event["row"])
+print(event["tick"], event["ticks"], event["row"])
+```
+
+Варианты условий для `step.until.condition`
+
+| Условие | Когда срабатывает |
+| --- | --- |
+| `{"kind":"inventory","item":"minecraft:iron_ingot","at_least":2}` | Сумма во всех слотах достигла порога |
+| `{"kind":"changed","path":"/mod/kinetics/rpm"}` | Значение отличается от значения до запуска |
+| `{"kind":"equals","path":"/mod/tank/amount_mb","value":0}` | Поле равно указанному JSON-значению |
+
+Путь задаётся через JSON Pointer. Отсутствующее поле не равно JSON null.
+Для `changed` начальное поле обязательно. Исчезновение поля не вызывает
+срабатывания. Для выгрузки используйте `equals` с `/loaded` и `false`.
+
+```jsonl
+{"op":"step","ticks":200,"until":{"pos":[137,73,-346],"condition":{"kind":"changed","path":"/mod/tank/amount_mb"}}}
+```
+
+Пример для PowerShell 7.3+ с передачей аргументов в режиме Standard
+
+```powershell
+python -B tools/inspect_lab.py config.json watch-01 --at 137 73 -346 --until '{"kind":"changed","path":"/mod/tank/amount_mb"}' --budget 200
+```
+
+После прогрева (`--ticks`, по умолчанию 400) даётся отдельный бюджет
+ожидания (`--budget`). Если он исчерпан, Python API возвращает
+`matched=False` и последнюю строку. CLI сохраняет `inspect.json` и завершает
+работу с ненулевым кодом. Для проверки переноса трёх слитков воронкой
+запустите `inspect_lab.py` с `--check-alpha`. Время наблюдения включает
+чтение инспектора на каждом тике. Для измерения MSPT используйте обычный `step`.
+
 ## Чертежи
 
 [Blueprint API](../../core/crates/sunrise-gameplay/src/game/interface/dedicated/test_lab/blueprint.rs)

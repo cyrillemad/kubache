@@ -51,6 +51,35 @@ def check(world):
     return rows
 
 
+def check_watch(world):
+    source, dest = (132, 181, -347), (132, 180, -347)
+    item = "minecraft:iron_ingot"
+    world.set_block(dest, "minecraft:barrel")
+    world.set_block(source, "minecraft:hopper[facing=down]")
+    world.put(source, 0, item, 3)
+    events = []
+
+    def watch(condition, limit=100, expected=True):
+        event = world.wait_until(dest, condition, ticks=limit)
+        if event["matched"] != expected or event["row"] != world.inspect([dest])[0]:
+            raise ValueError(event)
+        events.append(event)
+        return event["ticks"]
+
+    first = watch(dict(kind="changed", path="/inventory/stacks"))
+    second = watch(dict(kind="inventory", item=item, at_least=2))
+    immediate = watch(dict(kind="equals", path="/inventory/stacks/0/count", value=2))
+    timeout = watch(dict(kind="inventory", item=item, at_least=4), 20, False)
+    if not (0 < first < 100 and 0 < second < 100 and immediate == 0 and timeout == 20):
+        raise ValueError(events)
+    world.step(1)
+    hopper, barrel = world.inspect([source, dest])
+    if (hopper["inventory"]["stacks"]
+            or barrel["inventory"]["stacks"] != [dict(slot=0, item=item, count=3)]):
+        raise ValueError((hopper, barrel))
+    return events
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -59,7 +88,11 @@ def main():
     mode.add_argument("--at", type=int, nargs=3, action="append", metavar=("X", "Y", "Z"))
     mode.add_argument("--check-alpha", action="store_true")
     parser.add_argument("--ticks", type=int, default=400)
+    parser.add_argument("--until", type=json.loads, help="watch condition JSON for one --at")
+    parser.add_argument("--budget", type=int, default=200)
     args = parser.parse_args()
+    if args.until is not None and (not args.at or len(args.at) != 1 or not isinstance(args.until, dict)):
+        parser.error("--until requires one --at and a condition object")
     if args.ticks < 1:
         parser.error("expected positive warmup ticks")
     cfg = load_config(args.config)
@@ -69,10 +102,22 @@ def main():
         with (out / "server.log").open("w", encoding="utf8", buffering=1) as log:
             with server(cfg, cfg.a, Path(tmp) / "instance", log) as world:
                 world.step(args.ticks)
-                rows = check(world) if args.check_alpha else world.inspect(args.at)
+                watch = None
+                if args.check_alpha:
+                    watch = check_watch(world)
+                    rows = check(world)
+                elif args.until is not None:
+                    watch = world.wait_until(args.at[0], args.until, ticks=args.budget)
+                    rows = [watch["row"]]
+                else:
+                    rows = world.inspect(args.at)
                 result = dict(tick=world.tick, metrics=world.metrics, blocks=rows)
+                if watch is not None:
+                    result["watch"] = watch
     (out / "inspect.json").write_text(json.dumps(result, indent=2), encoding="utf8")
     print(f"{len(rows)} positions at tick {world.tick}: {out / 'inspect.json'}")
+    if args.until is not None and not watch["matched"]:
+        raise SystemExit("condition not reached within tick budget")
 
 
 if __name__ == "__main__":

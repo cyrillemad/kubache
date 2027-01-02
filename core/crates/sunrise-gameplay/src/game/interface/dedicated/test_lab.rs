@@ -23,6 +23,7 @@ enum Request {
     Status,
     Step {
         ticks: u32,
+        until: Option<Watch>,
     },
     Blocks {
         positions: Vec<[i32; 3]>,
@@ -117,7 +118,53 @@ impl Edit {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Watch {
+    pos: [i32; 3],
+    condition: Condition,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Condition {
+    Equals { path: String, value: Value },
+    Changed { path: String },
+    Inventory { item: String, at_least: u32 },
+}
+
+impl Watch {
+    fn valid(&self, first: &Value) -> bool {
+        match &self.condition {
+            Condition::Equals { path, .. } => path.starts_with('/'),
+            Condition::Changed { path } => path.starts_with('/') && first.pointer(path).is_some(),
+            Condition::Inventory { item, at_least } => !item.is_empty() && *at_least > 0,
+        }
+    }
+
+    fn matches(&self, row: &Value, first: &Value) -> bool {
+        match &self.condition {
+            Condition::Equals { path, value } => row.pointer(path) == Some(value),
+            Condition::Changed { path } => row
+                .pointer(path)
+                .is_some_and(|v| Some(v) != first.pointer(path)),
+            Condition::Inventory { item, at_least } => row
+                .pointer("/inventory/stacks")
+                .and_then(Value::as_array)
+                .is_some_and(|stacks| {
+                    stacks
+                        .iter()
+                        .filter(|s| s["item"].as_str() == Some(item.as_str()))
+                        .filter_map(|s| s["count"].as_u64())
+                        .sum::<u64>()
+                        >= u64::from(*at_least)
+                }),
+        }
+    }
+}
+
 pub(super) struct Lab {
+    watch: Option<(Watch, Value)>,
     bots: bots::Roster,
     left: u32,
     start_tick: i64,
@@ -173,6 +220,7 @@ impl Lab {
             return Err("test lab requires loopback, no RCON/query, no pause or scene gate".into());
         }
         Ok(Some(Self {
+            watch: None,
             bots: bots::Roster::default(),
             left: 0,
             start_tick: 0,
@@ -217,7 +265,24 @@ impl Lab {
                     reply(json!({"stopping":true}))?;
                     return Ok(false);
                 }
-                Request::Step { ticks } if (1..=1_000_000).contains(&ticks) => {
+                Request::Step { ticks, until } if (1..=1_000_000).contains(&ticks) => {
+                    let watch = if let Some(watch) = until {
+                        let first = inspect(game, watch.pos);
+                        if !watch.valid(&first) {
+                            reply(
+                                json!({"error":"invalid watch or missing initial field","row":first}),
+                            )?;
+                            continue;
+                        }
+                        if watch.matches(&first, &first) {
+                            reply(json!({"tick":tick,"ticks":0,"elapsed_ns":0,"matched":true,
+                                "row":first,"metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}))?;
+                            continue;
+                        }
+                        Some((watch, first))
+                    } else {
+                        None
+                    };
                     // SUNRISE_STILL seeds deterministic fixtures and starts the
                     // world frozen. Give the simulation clock the same budget
                     // as the outer server loop, including on the very first tick.
@@ -226,6 +291,7 @@ impl Lab {
                         reply(json!({"error":"clock refused step"}))?;
                         continue;
                     }
+                    self.watch = watch;
                     self.ticks = ticks;
                     self.left = ticks;
                     self.start_tick = tick;
@@ -299,8 +365,22 @@ impl Lab {
         Ok(true)
     }
 
-    pub(super) fn after_tick(&mut self, game: &ServerGame<'_>) -> Result<()> {
+    pub(super) fn after_tick(&mut self, game: &mut ServerGame<'_>) -> Result<()> {
         self.left -= 1;
+        let mut observation = None;
+        if let Some((watch, first)) = &self.watch {
+            let row = inspect(game, watch.pos);
+            let matched = watch.matches(&row, first);
+            if matched && self.left > 0 {
+                game.common.clock.stop_step();
+                self.ticks -= self.left;
+                self.left = 0;
+            }
+            if self.left == 0 {
+                observation = Some((matched, row));
+                self.watch = None;
+            }
+        }
         if self.left == 0 {
             let elapsed = self.started.elapsed().as_nanos() as u64;
             let tick = game.common.world.game_time;
@@ -309,8 +389,13 @@ impl Lab {
                     json!({"error":"world tick mismatch","start":self.start_tick,"tick":tick}),
                 );
             }
-            reply(json!({"tick":tick,"ticks":self.ticks,"elapsed_ns":elapsed,
-                         "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}))?;
+            let mut response = json!({"tick":tick,"ticks":self.ticks,"elapsed_ns":elapsed,
+                         "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()});
+            if let Some((matched, row)) = observation {
+                response["matched"] = Value::Bool(matched);
+                response["row"] = row;
+            }
+            reply(response)?;
         }
         Ok(())
     }

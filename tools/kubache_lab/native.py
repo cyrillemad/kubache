@@ -155,6 +155,21 @@ class NativeWorld:
             raise RuntimeError("incomplete deployment")
         return result
 
+    def wait_until(self, pos, condition, *, ticks):
+        """Return the first matching inspection, or the last one with matched=False."""
+        if type(ticks) is not int or not 1 <= ticks <= 1_000_000:
+            raise ValueError("invalid wait budget")
+        self.flush()
+        result = self._request("step", ticks=ticks, until=dict(pos=pos, condition=condition))
+        ran = result["ticks"]
+        if (type(ran) is not int or not 0 <= ran <= ticks
+                or type(result.get("matched")) is not bool
+                or (not result["matched"] and ran != ticks)
+                or result["row"]["pos"] != list(pos)):
+            raise RuntimeError(f"invalid watch result: {result}")
+        self._state(result, ran)
+        return result
+
     def step(self, ticks):
         self.flush()
         result = self._request("step", ticks=ticks)
