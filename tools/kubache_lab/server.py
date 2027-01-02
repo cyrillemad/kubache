@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 
 import bench_factory_live as live
-from .native import NativeWorld, PREFIX
+from .native import NativeWorld, PREFIX, stage_blueprints
 
 
 def coordinates(pos):
@@ -105,8 +105,9 @@ class World:
 
 
 @contextmanager
-def server(config, game, dest, log, *, native=True):
+def server(config, game, dest, log, *, native=True, blueprints=()):
     live.prepare(config, dest)
+    stage_blueprints(dest, blueprints)
     env = dict(os.environ, SUNRISE_HOME=str(config.home), SUNRISE_STILL="1",
                KUBACHE_TEST_LAB="1" if native else "0",
                KUBACHE_FACTORY="new", KUBACHE_FACTORY_PROFILE="efficient",
@@ -133,7 +134,7 @@ def server(config, game, dest, log, *, native=True):
         reader.start()
         try:
             if native:
-                world = NativeWorld(proc, lines)
+                world = NativeWorld(proc, lines, dest)
                 yield world
                 world.flush()
             else:

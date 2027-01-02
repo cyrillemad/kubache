@@ -1,13 +1,35 @@
 """Versioned JSON protocol on the child process's standard streams."""
 import json
+from pathlib import Path
 import queue
+import re
+import shutil
 import time
 
 PREFIX = "KUBACHE_LAB/1 "
+BLUEPRINTS = Path("world/generated/kubache_lab/structures")
+
+
+def blueprint_name(name):
+    if not re.fullmatch(r"[a-z0-9_-]{1,64}", name):
+        raise ValueError("expected a simple lowercase blueprint name")
+    return name
+
+
+def stage_blueprints(dest, paths):
+    for path in paths:
+        path = Path(path)
+        if path.suffix != ".nbt":
+            raise ValueError("expected a .nbt structure")
+        target = dest / BLUEPRINTS / (blueprint_name(path.stem) + ".nbt")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("rb") as source, target.open("xb") as out:
+            shutil.copyfileobj(source, out)
 
 
 class NativeWorld:
-    def __init__(self, proc, lines):
+    def __init__(self, proc, lines, dest=None):
+        self.dest = dest
         self.proc = proc
         self.lines = lines
         self.pending = []
@@ -85,6 +107,31 @@ class NativeWorld:
 
     def items(self, minimum, maximum):
         return self._read("items", min=minimum, max=maximum)
+
+    def capture_blueprint(self, name, origin, size, *, library=None):
+        """Save a structure under the instance root and optionally export a durable copy."""
+        name = blueprint_name(name)
+        self.flush()
+        result = self._request("capture", name=name, origin=origin, size=size)
+        if result["tick"] != self.tick or result["size"] != list(size):
+            raise RuntimeError("inconsistent capture")
+        if library is not None:
+            source = self.dest / BLUEPRINTS / (name + ".nbt")
+            target = Path(library) / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open("rb") as src, target.open("xb") as out:
+                shutil.copyfileobj(src, out)
+        return result
+
+    def deploy_blueprint(self, name, origins):
+        """Place a batch at absolute minimum corners, refusing occupied volumes."""
+        name = blueprint_name(name)
+        origins = list(origins)
+        self.flush()
+        result = self._request("deploy", name=name, origins=origins)
+        if result["tick"] != self.tick or result["copies"] != len(origins):
+            raise RuntimeError("incomplete deployment")
+        return result
 
     def step(self, ticks):
         self.flush()

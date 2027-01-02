@@ -2,13 +2,15 @@
 import io
 import json
 import queue
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call
 
 from kubache_lab import fan_wash
 from kubache_lab.server import World
-from kubache_lab.native import NativeWorld, PREFIX
+from kubache_lab.native import BLUEPRINTS, NativeWorld, PREFIX, stage_blueprints
 from run_lab import compare
 
 
@@ -29,6 +31,30 @@ class NativeTests(unittest.TestCase):
             lines.put(PREFIX + json.dumps(response))
         lines.put(None)
         return NativeWorld(SimpleNamespace(stdin=io.StringIO()), lines)
+
+    def test_blueprints_survive_a_new_instance_without_overwriting_the_library(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            library = root / "library"
+            path = source / BLUEPRINTS / "drive.nbt"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fixture")
+            world = self.connect(dict(tick=12, size=[2, 1, 1]))
+            world.dest = source
+            world.capture_blueprint("drive", (1, 2, 3), (2, 1, 1), library=library)
+            stage_blueprints(root / "new", [library / "drive.nbt"])
+            self.assertEqual((root / "new" / BLUEPRINTS / "drive.nbt").read_bytes(), b"fixture")
+            with self.assertRaises(FileExistsError):
+                stage_blueprints(root / "new", [library / "drive.nbt"])
+
+    def test_blueprint_validation(self):
+        world = self.connect(dict(tick=12, copies=1))
+        for name in ("", "../drive", "a/b", "name.nbt", "a" * 65):
+            with self.assertRaises(ValueError):
+                world.capture_blueprint(name, (0, 0, 0), (1, 1, 1))
+        with self.assertRaisesRegex(RuntimeError, "incomplete deployment"):
+            world.deploy_blueprint("drive", [(0, 0, 0), (10, 0, 0)])
 
     def test_edits_are_fenced_before_live_reads(self):
         world = self.connect(dict(tick=12, applied=1), dict(tick=12, blocks=["minecraft:stone"]),

@@ -11,15 +11,37 @@ use std::{
 };
 use sunrise_game_data::Result;
 
+mod blueprint;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
-    Step { ticks: u32 },
-    Blocks { positions: Vec<[i32; 3]> },
-    Inspect { positions: Vec<[i32; 3]> },
-    Items { min: [f64; 3], max: [f64; 3] },
-    Edit { edits: Vec<Edit> },
+    Step {
+        ticks: u32,
+    },
+    Blocks {
+        positions: Vec<[i32; 3]>,
+    },
+    Inspect {
+        positions: Vec<[i32; 3]>,
+    },
+    Capture {
+        name: String,
+        origin: [i32; 3],
+        size: [i32; 3],
+    },
+    Deploy {
+        name: String,
+        origins: Vec<[i32; 3]>,
+    },
+    Items {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Edit {
+        edits: Vec<Edit>,
+    },
     Stop,
 }
 
@@ -180,6 +202,10 @@ impl Lab {
             };
             let tick = game.common.world.game_time;
             let value = match request {
+                Request::Capture { name, origin, size } => {
+                    blueprint::capture(game, &name, origin, size)
+                }
+                Request::Deploy { name, origins } => blueprint::deploy(game, &name, origins),
                 Request::Stop => {
                     reply(json!({"stopping":true}))?;
                     return Ok(false);
