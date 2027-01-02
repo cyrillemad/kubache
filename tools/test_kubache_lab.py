@@ -85,6 +85,38 @@ class NativeTests(unittest.TestCase):
         self.assertEqual([r["op"] for r in requests], ["status", "edit", "blocks", "items"])
         self.assertEqual(requests[1]["edits"][0]["pos"], [2, 3, 4])
 
+    def test_timeline_early_stop_and_resume(self):
+        a, b = [1, 2, 3], [1, 3, 3]
+        stats = dict(ledger=1, efficient=1, held=28, checks=2, mismatches=0)
+        events = [dict(tick=12, rows=[dict(pos=a), dict(pos=b)]),
+                  dict(tick=14, rows=[dict(pos=b)])]
+        failure = dict(tick=14, assertion=0, expected=True, actual=False)
+        reply = dict(tick=14, ticks=2, metrics=stats, timeline=dict(events=events, failure=failure))
+        world = self.connect(dict(tick=12, applied=1), reply,
+                             dict(tick=15, ticks=1, metrics=dict(stats, checks=3), elapsed_ns=1))
+        world.set_block(a, "minecraft:barrel")
+        rule = dict(kind="equals", pos=b, path="/loaded", value=True)
+        self.assertEqual(world.timeline([a, b], ticks=20, assertions=[rule]), reply)
+        world.step(1)
+        self.assertEqual(world.tick, 15)
+        calls = [json.loads(s) for s in world.proc.stdin.getvalue().splitlines()]
+        self.assertEqual([r["op"] for r in calls], ["status", "edit", "step", "step"])
+        self.assertEqual(calls[2]["timeline"], dict(positions=[a, b], assertions=[rule]))
+
+    def test_timeline_rejects_partial_or_invalid_history(self):
+        pos = [1, 2, 3]
+        stats = dict(ledger=1, efficient=1, held=28, checks=2, mismatches=0)
+        start = dict(tick=12, rows=[dict(pos=pos)])
+        for events in ([], [start, start], [dict(start, tick=13)], [start, dict(start, tick=15)],
+                       [start, dict(tick=13, rows=[dict(pos=[9, 9, 9])])]):
+            reply = dict(tick=14, ticks=2, metrics=stats, timeline=dict(events=events, failure=None))
+            with self.subTest(events=events), self.assertRaises(RuntimeError):
+                self.connect(reply).timeline([pos], ticks=2)
+        reply["timeline"]["events"] = [start]
+        with self.assertRaises(RuntimeError):
+            self.connect(reply).timeline([pos], ticks=3)
+        self.assertEqual(self.connect(reply).timeline([pos], ticks=2), reply)
+
     def test_watch_flushes_and_advances_only_actual_ticks(self):
         stats = dict(ledger=1, efficient=1, held=28, checks=2, mismatches=0)
         event = dict(tick=14, ticks=2, metrics=stats, matched=True, row=dict(pos=[1, 2, 3]))

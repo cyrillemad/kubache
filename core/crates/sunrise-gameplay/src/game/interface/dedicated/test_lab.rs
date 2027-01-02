@@ -13,6 +13,7 @@ use sunrise_game_data::Result;
 
 mod blueprint;
 mod bots;
+mod timeline;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,6 +25,7 @@ enum Request {
     Step {
         ticks: u32,
         until: Option<Watch>,
+        timeline: Option<timeline::Spec>,
     },
     Blocks {
         positions: Vec<[i32; 3]>,
@@ -164,6 +166,7 @@ impl Watch {
 }
 
 pub(super) struct Lab {
+    timeline: Option<timeline::Recording>,
     watch: Option<(Watch, Value)>,
     bots: bots::Roster,
     left: u32,
@@ -221,6 +224,7 @@ impl Lab {
         }
         Ok(Some(Self {
             watch: None,
+            timeline: None,
             bots: bots::Roster::default(),
             left: 0,
             start_tick: 0,
@@ -265,7 +269,27 @@ impl Lab {
                     reply(json!({"stopping":true}))?;
                     return Ok(false);
                 }
-                Request::Step { ticks, until } if (1..=1_000_000).contains(&ticks) => {
+                Request::Step {
+                    ticks,
+                    until,
+                    timeline,
+                } if (1..=1_000_000).contains(&ticks) => {
+                    let recording = if let Some(spec) = timeline {
+                        let Some(mut recording) = spec.start().filter(|_| until.is_none()) else {
+                            reply(json!({"error":"invalid timeline or conflicting watch"}))?;
+                            continue;
+                        };
+                        if recording.sample(game) {
+                            reply(
+                                json!({"tick":tick,"ticks":0,"elapsed_ns":0,"timeline":recording.finish(),
+                                "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}),
+                            )?;
+                            continue;
+                        }
+                        Some(recording)
+                    } else {
+                        None
+                    };
                     let watch = if let Some(watch) = until {
                         let first = inspect(game, watch.pos);
                         if !watch.valid(&first) {
@@ -292,6 +316,7 @@ impl Lab {
                         continue;
                     }
                     self.watch = watch;
+                    self.timeline = recording;
                     self.ticks = ticks;
                     self.left = ticks;
                     self.start_tick = tick;
@@ -371,15 +396,16 @@ impl Lab {
         if let Some((watch, first)) = &self.watch {
             let row = inspect(game, watch.pos);
             let matched = watch.matches(&row, first);
-            if matched && self.left > 0 {
-                game.common.clock.stop_step();
-                self.ticks -= self.left;
-                self.left = 0;
-            }
-            if self.left == 0 {
+            if matched || self.left == 0 {
                 observation = Some((matched, row));
                 self.watch = None;
             }
+        }
+        let failed = self.timeline.as_mut().is_some_and(|rec| rec.sample(game));
+        if self.left > 0 && (failed || observation.is_some()) {
+            game.common.clock.stop_step();
+            self.ticks -= self.left;
+            self.left = 0;
         }
         if self.left == 0 {
             let elapsed = self.started.elapsed().as_nanos() as u64;
@@ -394,6 +420,9 @@ impl Lab {
             if let Some((matched, row)) = observation {
                 response["matched"] = Value::Bool(matched);
                 response["row"] = row;
+            }
+            if let Some(rec) = self.timeline.take() {
+                response["timeline"] = rec.finish();
             }
             reply(response)?;
         }

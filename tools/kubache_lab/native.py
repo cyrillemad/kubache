@@ -155,6 +155,36 @@ class NativeWorld:
             raise RuntimeError("incomplete deployment")
         return result
 
+    def timeline(self, positions, *, ticks, assertions=()):
+        """Record changes until the budget expires or an invariant fails."""
+        if type(ticks) is not int or not 1 <= ticks <= 1_000_000:
+            raise ValueError("invalid timeline budget")
+        positions = [list(pos) for pos in positions]
+        spec = dict(positions=positions, assertions=list(assertions))
+        self.flush()
+        result = self._request("step", ticks=ticks, timeline=spec)
+        ran = result["ticks"]
+        recording = result["timeline"]
+        failure = recording["failure"]
+        if (type(ran) is not int or not 0 <= ran <= ticks
+                or (failure is None and ran != ticks)
+                or (failure is not None and failure["tick"] != result["tick"])):
+            raise RuntimeError("inconsistent timeline stop")
+        previous = self.tick - 1
+        events = recording["events"]
+        if not events and (not failure or "reason" not in failure):
+            raise RuntimeError("missing initial snapshot")
+        for i, event in enumerate(events):
+            rows = [row["pos"] for row in event["rows"]]
+            if (not previous < event["tick"] <= result["tick"]
+                    or not rows or any(pos not in positions for pos in rows)
+                    or len({tuple(pos) for pos in rows}) != len(rows)
+                    or (i == 0 and (event["tick"] != self.tick or rows != positions))):
+                raise RuntimeError("invalid timeline event")
+            previous = event["tick"]
+        self._state(result, ran)
+        return result
+
     def wait_until(self, pos, condition, *, ticks):
         """Return the first matching inspection, or the last one with matched=False."""
         if type(ticks) is not int or not 1 <= ticks <= 1_000_000:
