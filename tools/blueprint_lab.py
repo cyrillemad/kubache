@@ -11,11 +11,14 @@ from run_lab import load_config
 
 
 @contextmanager
-def instance(config, out, label, blueprints=()):
+def instance(config, out, label, blueprints=(), *, restore=None, checkpoint=None, build="a"):
     with TemporaryDirectory(dir=out, prefix="lab-") as tmp:
         with (out / f"{label}.log").open("w", encoding="utf8", buffering=1) as log:
-            with server(config, config.a, Path(tmp) / "instance", log, blueprints=blueprints) as world:
-                world.step(400)
+            game = {"a": config.a, "b": config.b}[build]
+            with server(config, game, Path(tmp) / "instance", log, blueprints=blueprints,
+                        restore=restore, checkpoint=checkpoint) as world:
+                if restore is None:
+                    world.step(400)
                 yield world
 
 

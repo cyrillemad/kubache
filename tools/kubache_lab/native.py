@@ -59,7 +59,7 @@ class NativeWorld:
         stats = response["metrics"]
         if (stats["ledger"] != 1 or stats["mismatches"] or stats["efficient"] != 1
                 or (ticks is not None and (
-                    not stats["held"] or response["ticks"] != ticks
+                    (ticks > 0 and not stats["held"]) or response["ticks"] != ticks
                     or response["tick"] - self.tick != ticks
                     or stats["checks"] - self.checks != ticks))):
             raise RuntimeError(f"invalid simulation state: {response}")
@@ -118,6 +118,13 @@ class NativeWorld:
 
     def blocks(self, positions):
         return self._read("blocks", positions=positions)
+
+    def timing(self, pos):
+        """Read current chunk eligibility and hopper delay without a tick."""
+        result = self._read("timing", pos=pos)
+        if result["pos"] != list(pos):
+            raise RuntimeError("wrong timing position")
+        return result
 
     def inspect(self, positions):
         """Read loaded block, physical slots and mod state in the requested order."""

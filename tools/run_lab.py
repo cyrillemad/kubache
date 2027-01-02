@@ -41,10 +41,12 @@ def compare(reference, current):
                 raise ValueError(f"different {phase} {key}")
 
 
-def load_config(path):
+def load_config(path, *, restoring=False):
     data = json.loads(path.read_text(encoding="utf8"))
     paths = {}
     for key in ("snapshot", "seeds", "eula", "home", "resources", "a", "b"):
+        if restoring and key in ("snapshot", "seeds"):
+            continue
         target = (path.parent / data[key]).resolve(strict=True)
         if not (target.is_dir() if key in ("resources", "home") else target.is_file()):
             raise ValueError(f"invalid {key}: {target}")

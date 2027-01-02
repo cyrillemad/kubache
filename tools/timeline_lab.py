@@ -52,12 +52,21 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--spec", type=Path)
     mode.add_argument("--check-alpha", action="store_true")
+    parser.add_argument("--restore", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--build", choices=["a", "b"], default="a")
     args = parser.parse_args()
-    config = load_config(args.config)
+    if args.check_alpha and args.restore:
+        parser.error("--check-alpha requires a fresh fixture")
+    config = load_config(args.config, restoring=args.restore is not None)
     spec = json.loads(args.spec.read_text(encoding="utf-8-sig")) if args.spec else None
     out = args.out.resolve()
+    if args.restore and (out.is_relative_to(args.restore.resolve())
+                         or (args.checkpoint and args.checkpoint.resolve().is_relative_to(args.restore.resolve()))):
+        parser.error("output and new checkpoint must be outside the restored snapshot")
     out.mkdir(parents=True, exist_ok=False)
-    with instance(config, out, "timeline") as world:
+    with instance(config, out, "timeline", restore=args.restore, checkpoint=args.checkpoint,
+                  build=args.build) as world:
         if args.check_alpha:
             result = check_alpha(world)
             failure = None

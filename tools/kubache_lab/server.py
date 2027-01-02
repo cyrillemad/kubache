@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 import bench_factory_live as live
 from .native import NativeWorld, PREFIX, stage_blueprints
+from . import snapshots
 
 
 def coordinates(pos):
@@ -105,8 +106,18 @@ class World:
 
 
 @contextmanager
-def server(config, game, dest, log, *, native=True, blueprints=()):
-    live.prepare(config, dest)
+def server(config, game, dest, log, *, native=True, blueprints=(), restore=None, checkpoint=None):
+    if not native and (restore is not None or checkpoint is not None):
+        raise ValueError("snapshots require native Test Lab")
+    if checkpoint is not None and checkpoint.exists():
+        raise FileExistsError(checkpoint)
+    if restore is not None and checkpoint is not None and checkpoint.resolve().is_relative_to(restore.resolve()):
+        raise ValueError("new checkpoint must be outside the restored snapshot")
+    if restore is None:
+        live.prepare(config, dest)
+    else:
+        expected_tick = snapshots.restore(restore, dest)
+        live.prepare_server(config, dest)
     stage_blueprints(dest, blueprints)
     env = dict(os.environ, SUNRISE_HOME=str(config.home), SUNRISE_STILL="1",
                KUBACHE_TEST_LAB="1" if native else "0",
@@ -135,8 +146,15 @@ def server(config, game, dest, log, *, native=True, blueprints=()):
         try:
             if native:
                 world = NativeWorld(proc, lines, dest)
+                if restore is not None and world.tick != expected_tick:
+                    raise RuntimeError(f"restored tick {world.tick}, expected {expected_tick}")
                 yield world
                 world.flush()
+                if checkpoint is not None:
+                    if world.bots():
+                        raise RuntimeError("remove virtual players before checkpoint")
+                    if world._request("stop").get("stopping") is not True:
+                        raise RuntimeError("snapshot stop refused")
             else:
                 world = World(proc, lines)
                 world._wait(r"Done \(")
@@ -162,3 +180,5 @@ def server(config, game, dest, log, *, native=True, blueprints=()):
                 reader.join(timeout=10)
         if proc.returncode:
             raise RuntimeError(f"server exit {proc.returncode}")
+    if checkpoint is not None:
+        snapshots.capture(dest, checkpoint, world.tick)

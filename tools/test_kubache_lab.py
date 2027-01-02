@@ -1,4 +1,5 @@
 """Run with python -B -m unittest discover -s tools -p test_kubache_lab.py."""
+import gzip
 import io
 import json
 import queue
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call
 
-from kubache_lab import fan_wash
+from kubache_lab import fan_wash, snapshots
 from kubache_lab.server import World
 from kubache_lab.native import BLUEPRINTS, NativeWorld, PREFIX, stage_blueprints
 from run_lab import compare
@@ -20,6 +21,52 @@ def world_with(*lines):
         output.put("System chat: " + line)
     output.put(None)
     return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.instance = self.root / "source"
+        self.checkpoint = self.root / "save"
+        world = self.instance / "world"
+        world.mkdir(parents=True)
+        (world / "session.lock").write_bytes(b"unused")
+        (world / "fixture").write_bytes(b"original")
+        (self.instance / "server.properties").write_bytes(b"never copy")
+        mod = self.instance / "sunrise-mod-data/create"
+        mod.mkdir(parents=True)
+        (mod / "state").write_bytes(b"oil")
+        with gzip.open(world / "level.dat", "wb") as level:
+            level.write(bytes.fromhex("0a0000 0a000444617461 04000454696d65 000000000000002a 0000"))
+
+    def test_restore_copies_world_and_mod_data_independently(self):
+        snapshots.capture(self.instance, self.checkpoint, 42)
+        a, b = self.root / "a", self.root / "b"
+        self.assertEqual(snapshots.restore(self.checkpoint, a), 42)
+        (a / "world/fixture").write_bytes(b"changed")
+        (a / "sunrise-mod-data/create/state").write_bytes(b"empty")
+        self.assertEqual(snapshots.restore(self.checkpoint, b), 42)
+        self.assertEqual((b / "world/fixture").read_bytes(), b"original")
+        self.assertEqual((b / "sunrise-mod-data/create/state").read_bytes(), b"oil")
+        self.assertFalse((b / "world/session.lock").exists())
+        self.assertFalse((b / "server.properties").exists())
+        with self.assertRaises(FileExistsError):
+            snapshots.restore(self.checkpoint, a)
+
+    def test_rejects_wrong_tick_overwrite_and_changed_file(self):
+        with self.assertRaisesRegex(ValueError, "saved tick"):
+            snapshots.capture(self.instance, self.checkpoint, 41)
+        self.assertFalse(self.checkpoint.exists())
+        snapshots.capture(self.instance, self.checkpoint, 42)
+        with self.assertRaises(ValueError):
+            snapshots.capture(self.instance, self.checkpoint, 42)
+        with self.assertRaises(ValueError):
+            snapshots.restore(self.checkpoint, self.checkpoint / "new")
+        (self.checkpoint / "world/fixture").write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            snapshots.restore(self.checkpoint, self.root / "bad")
 
 
 class NativeTests(unittest.TestCase):
@@ -84,6 +131,17 @@ class NativeTests(unittest.TestCase):
         requests = [json.loads(s) for s in world.proc.stdin.getvalue().splitlines()]
         self.assertEqual([r["op"] for r in requests], ["status", "edit", "blocks", "items"])
         self.assertEqual(requests[1]["edits"][0]["pos"], [2, 3, 4])
+
+    def test_timing_read_and_initial_assertion_before_ticket_metrics(self):
+        pos = [1, 2, 3]
+        stats = dict(ledger=1, efficient=1, held=0, checks=0, mismatches=0)
+        timing = dict(pos=pos, hopper_cooldown=5, block_ticking=False, loaded=True)
+        reply = dict(tick=12, ticks=0, metrics=stats, timeline=dict(
+            events=[dict(tick=12, rows=[dict(pos=pos)])], failure=dict(tick=12, assertion=0)))
+        world = self.connect(dict(tick=12, timing=timing), reply)
+        self.assertEqual(world.timing(pos), timing)
+        self.assertEqual(world.timeline([pos], ticks=5), reply)
+        self.assertEqual(world.tick, 12)
 
     def test_timeline_early_stop_and_resume(self):
         a, b = [1, 2, 3], [1, 3, 3]

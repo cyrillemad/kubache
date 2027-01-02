@@ -22,6 +22,9 @@ enum Request {
         command: bots::Command,
     },
     Status,
+    Timing {
+        pos: [i32; 3],
+    },
     Step {
         ticks: u32,
         until: Option<Watch>,
@@ -261,6 +264,23 @@ impl Lab {
             let tick = game.common.world.game_time;
             let value = match request {
                 Request::Bot { command } => self.bots.execute(game, command),
+                Request::Timing { pos: [x, y, z] } => {
+                    let world = &game.common.world;
+                    let loaded = world.loaded(x, z);
+                    let hopper = loaded
+                        && game
+                            .common
+                            .res
+                            .facts()
+                            .get(world.block(x, y, z))
+                            .name
+                            .as_ref()
+                            == "minecraft:hopper";
+                    let cooldown = hopper.then(|| game.hopper_cooldown((x, y, z)));
+                    json!({"tick":tick,"timing":{"pos":[x,y,z],"loaded":loaded,
+                        "block_ticking":loaded && game.block_ticking_at(x,z),
+                        "hopper_cooldown":cooldown}})
+                }
                 Request::Capture { name, origin, size } => {
                     blueprint::capture(game, &name, origin, size)
                 }
