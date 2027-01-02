@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 import benchlock
 from kubache_lab.server import server
+from kubache_lab.visual import write_report
 from run_lab import load_config
 
 
@@ -114,7 +115,7 @@ def main():
                 result = dict(tick=world.tick, metrics=world.metrics, blocks=rows)
                 if watch is not None:
                     result["watch"] = watch
-    (out / "inspect.json").write_text(json.dumps(result, indent=2), encoding="utf8")
+    write_report(out / "inspect.json", result)
     print(f"{len(rows)} positions at tick {world.tick}: {out / 'inspect.json'}")
     if args.until is not None and not watch["matched"]:
         raise SystemExit("condition not reached within tick budget")

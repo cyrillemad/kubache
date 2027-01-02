@@ -1,11 +1,11 @@
 """Run a versioned JSON scenario on a disposable native Test Lab server."""
 import argparse
-import json
 from pathlib import Path
 
 import benchlock
 from blueprint_lab import instance
 from kubache_lab.scenario import execute, load
+from kubache_lab.visual import write_report
 from run_lab import load_config
 
 
@@ -50,7 +50,7 @@ def run(args, spec):
         report["error"] = str(exc)
         raise
     finally:
-        path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf8")
+        write_report(path, report)
         print(path)
     if not report["passed"]:
         raise SystemExit(f"Scenario failed: {report['failure']}")

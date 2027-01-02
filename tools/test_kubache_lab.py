@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, call
 
 from kubache_lab import fan_wash, scenario, snapshots
+from kubache_lab.visual import write_report
 from kubache_lab.server import World
 from kubache_lab.native import BLUEPRINTS, NativeWorld, PREFIX, stage_blueprints
 from run_lab import compare
@@ -21,6 +22,20 @@ def world_with(*lines):
         output.put("System chat: " + line)
     output.put(None)
     return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class VisualTests(unittest.TestCase):
+    def test_offline_report_preserves_data_and_escapes_html(self):
+        result = dict(steps=[], passed=False, error="Ошибка </script><script>bad()</script>")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            write_report(path, result)
+            self.assertEqual(json.loads(path.read_text(encoding="utf8")), result)
+            html = path.with_name("inspector.html").read_text(encoding="utf8")
+            self.assertNotIn("<script>bad()", html)
+            self.assertNotIn("<script src=", html)
+            payload = html.split('id="data">', 1)[1].split("</script>", 1)[0]
+            self.assertEqual(json.loads(payload)[0]["data"], result)
 
 
 class ScenarioTests(unittest.TestCase):

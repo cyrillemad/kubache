@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Kubache · Инспектор экспериментов</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182e30;--line:#d8dfdc;--muted:#556b6e;--accent:#00735c;--pale:#ddf5e9;--red:#b82f21;--paper:#fff;--mono:Consolas,monospace}
+body{background:#f0f3f1;color:var(--ink);font:14px/1.45 "Segoe UI",sans-serif;margin:0}
+header,.row,.transport,.heading{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header{background:#102e30;color:white;padding:16px max(3%,calc((100% - 1450px)/2));gap:14px}
+header b{letter-spacing:1px}header span{color:#b4cecc}header select{margin-left:auto;max-width:100%;background:#224648;color:white;border-color:#527170}
+main{width:94%;max-width:1450px;margin:24px auto}
+button,select,label.file{font:inherit;font-weight:600;background:white;color:var(--ink);cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:8px 12px}
+button:disabled{opacity:.38;cursor:default}button:hover:enabled,label.file:hover{background:var(--pale)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #e8a142}
+h1,h2,p{margin:0}h1{font-size:clamp(21px,2vw,30px);letter-spacing:-.7px;overflow-wrap:anywhere}
+h2{font-size:15px}.heading{justify-content:space-between;margin-bottom:16px}
+.mono,code,pre,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.small,small,summary{font-size:12px;color:var(--muted)}.tag{font-size:12px;font-weight:700;color:var(--accent);background:var(--pale);padding:5px 10px;border-radius:5px}
+.bad,#error{background:#ffe8e1;color:var(--red)}
+#error{display:block;width:100%;text-align:left;margin:0 0 14px;border-color:#eeb5a6;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+section,aside{background:var(--paper);border:1px solid var(--line);border-radius:12px;min-width:0;overflow:hidden}
+.timeline{padding:16px 20px;margin:0 0 16px}
+.transport{gap:6px}.transport button{min-width:40px}
+#play{background:var(--accent);border-color:var(--accent);color:white}
+#tick{font-size:20px;font-weight:bold}#absolute{margin-left:auto}
+.track{position:relative;margin:16px 0 0;height:29px}
+input[type=range]{width:100%;margin:0;accent-color:var(--accent);cursor:pointer;position:absolute;top:0}
+#marks{position:absolute;inset:18px 8px auto;height:9px}
+.mark{position:absolute;height:7px;width:2px;background:#399a83}.mark.fail{background:var(--red);width:4px}
+.ends,.pair{display:flex;justify-content:space-between;gap:8px}
+.grid{display:grid;grid-template-columns:235px minmax(320px,1fr) 325px;gap:14px;align-items:start}
+.bar{padding:15px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:58px}
+.bar select{font-size:12px;padding:5px}
+#steps,#detail{max-height:62vh;overflow:auto}
+#steps{padding:6px}
+.step{width:100%;border:none;display:block;text-align:left;padding:12px;overflow-wrap:anywhere}
+.step strong{display:block;font-size:14px;margin:4px 0}
+.step.selected{background:var(--pale);box-shadow:inset 3px 0 var(--accent)}
+.step.failed{color:var(--red);box-shadow:inset 3px 0 var(--red)}
+.step.failed.selected{background:#fff1ec}
+.changes{max-height:165px;overflow:auto}
+.change{display:flex;gap:8px;width:100%;align-items:center;border:none;font:13px var(--mono);padding:7px}
+.change.current{background:var(--pale)}
+.change i{flex:1;height:6px;border-radius:2px;background:#ebf0ef;overflow:hidden}
+.change i b{display:block;height:100%;background:#229577}
+.change span{min-width:38px;text-align:left}
+.change em{min-width:74px;text-align:right;font-style:normal}
+#viewport{overflow:auto;height:clamp(345px,47vh,640px);background-color:#f9fbfa;background-image:radial-gradient(#cbd9d5 1px,transparent 1px);background-size:16px 16px}
+#map{position:relative;width:100%;height:100%}
+.tile{position:absolute;transform:translate(-50%,-50%);width:148px;padding:8px;border:1px solid #acbfba;box-shadow:0 3px 0 #cad6d2;text-align:left}
+.tile.selected{border:2px solid var(--accent);background:#f0fff8;box-shadow:0 3px 0 var(--accent)}
+.tile.failed{border:2px solid var(--red);background:#fff3ef;box-shadow:0 3px 0 var(--red)}
+.tile.old{border-style:dashed}
+.tile strong,.tile small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile strong{font-size:13px}.tile .number{font-size:15px;color:var(--accent)}
+.tile svg{width:30px;height:30px;float:left;margin:0 7px 4px 0}
+.axis{position:absolute;transform:translate(-50%,-50%);font:12px var(--mono);color:var(--muted)}
+#key{border-top:1px solid var(--line);padding:12px 16px}
+#detail{padding:16px;overflow-wrap:anywhere}#detail h2{font-size:19px}
+#detail h3{font-size:12px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin:18px 0 6px}
+.pair{padding:6px 0;border-bottom:1px solid #edf1ef;align-items:baseline}
+.pair b{text-align:right}.gauge{height:7px;background:#e0eae8;margin:8px 0;border-radius:3px;overflow:hidden}
+.gauge div{height:100%;background:#158e79}
+details{padding:12px 16px;border-top:1px solid var(--line)}summary{cursor:pointer}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+#empty{padding:32px;text-align:center;color:var(--muted)}#points{width:100%;margin-bottom:14px}
+footer{margin:14px 0;color:var(--muted);font-size:12px}
+@media(max-width:1030px){.grid{grid-template-columns:minmax(320px,1fr) 300px}.nav{grid-column:1/-1}#steps{display:flex}.step{min-width:170px}header select{margin-left:0}}
+@media(max-width:690px){.grid{grid-template-columns:100%}#absolute{margin-left:0}main{margin:12px auto}.timeline{padding:12px}header{gap:9px}.transport button{min-width:32px;padding:7px}#detail{max-height:none}}
+</style>
+<header>
+<svg width="30" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#75ebbc" d="M1 8 15 0 29 8 15 16Z"/><path fill="#39b98f" d="M1 10 14 18 14 32 1 24Z"/><path fill="#e1fae9" d="M16 18 29 10 29 24 16 32Z"/></svg>
+<b>KUBACHE</b><span>Test Lab / Инспектор</span>
+<select id="reports" aria-label="Отчёт"></select><button id="open">Открыть JSON</button><input hidden type="file" id="files" accept=".json" multiple>
+</header>
+<main>
+<div class="heading"><div class="row"><h1 id="title">Эксперимент</h1><span class="tag" id="status"></span></div><span id="meta" class="small"></span></div>
+<button id="error" hidden></button>
+<section class="timeline">
+<div class="transport">
+<button id="prev" title="Предыдущее событие">|‹</button><button id="back" title="Назад на тик">−1</button>
+<button id="play" title="Воспроизвести или остановить">▶</button>
+<button id="next" title="Вперёд на тик">+1</button><button id="skip" title="Следующее событие">›|</button>
+<select id="speed" aria-label="Скорость"><option value="1">1 тик/с</option><option value="5" selected>5 тиков/с</option><option value="20">20 тиков/с</option><option value="100">100 тиков/с</option></select>
+<span id="absolute" class="small mono"></span><span id="tick" class="number"></span>
+</div>
+<div class="track"><input type="range" id="slider" aria-label="Игровой тик"><div id="marks"></div></div>
+<div class="ends small"><span id="start"></span><span id="cursor"></span><span id="end"></span></div>
+</section>
+<div class="grid">
+<aside class="nav"><div class="bar"><h2>Шаги</h2><span class="small" id="count"></span></div><div id="steps"></div></aside>
+<section><div class="bar"><h2>Схема блоков</h2><select id="plane" aria-label="Проекция"><option>XY</option><option>XZ</option><option>ZY</option></select></div>
+<div id="viewport"><div id="map"></div></div>
+<div id="key" class="small">Координаты без масштаба · Пунктир — последняя запись вне наблюдения</div>
+<details><summary>Команда и результат шага</summary><pre id="raw"></pre></details></section>
+<aside><div class="bar"><h2>Состояние блока</h2></div><div id="detail"></div></aside>
+</div><footer>Локальный отчёт · ← и → меняют тик · Пробел запускает воспроизведение · JSON можно перетащить в окно</footer>
+</main>
+<script type="application/json" id="data">/* REPORTS */</script>
+<script>/* SCRIPT */</script>
+</html>

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import benchlock
 from blueprint_lab import instance
+from kubache_lab.visual import write_report
 from run_lab import load_config
 
 
@@ -75,7 +76,7 @@ def main():
             result["spec"] = spec
             failure = result["timeline"]["failure"]
     report = out / "timeline.json"
-    report.write_text(json.dumps(result, indent=2), encoding="utf8")
+    write_report(report, result)
     print(report)
     if failure is not None:
         raise SystemExit(f"Timeline stopped at tick {failure['tick']}: {failure}")
