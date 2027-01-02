@@ -32,6 +32,25 @@ class NativeTests(unittest.TestCase):
         lines.put(None)
         return NativeWorld(SimpleNamespace(stdin=io.StringIO()), lines)
 
+    def test_bot_commands_do_not_step_world(self):
+        reply = dict(tick=12, players=[dict(name="Ada")])
+        world = self.connect(reply, reply, reply, reply, dict(tick=12, players=[]))
+        world.spawn_bot("Ada", (1, 2, 3))
+        world.summon_mob("minecraft:pig", (3, 2, 3), stationary=True)
+        world.order_bot("Ada", "hunt", "minecraft:pig")
+        self.assertEqual(world.bots(), reply["players"])
+        self.assertEqual(world.remove_bot("Ada"), [])
+        requests = [json.loads(s) for s in world.proc.stdin.getvalue().splitlines()][1:]
+        self.assertEqual([r["op"] for r in requests], ["bot"] * 5)
+        self.assertEqual([r["command"]["action"] for r in requests],
+                         ["spawn", "summon", "order", "list", "remove"])
+        self.assertTrue(requests[1]["command"]["stationary"])
+        self.assertEqual(requests[2]["command"]["target"], "minecraft:pig")
+
+    def test_bot_read_detects_tick_drift(self):
+        with self.assertRaisesRegex(RuntimeError, "advanced"):
+            self.connect(dict(tick=13, players=[])).bots()
+
     def test_blueprints_survive_a_new_instance_without_overwriting_the_library(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

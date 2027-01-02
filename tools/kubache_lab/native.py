@@ -94,6 +94,28 @@ class NativeWorld:
             raise RuntimeError("world advanced during read")
         return result[op]
 
+    def _bot(self, action, **options):
+        self.flush()
+        response = self._request("bot", command=dict(action=action, **options))
+        if response["tick"] != self.tick:
+            raise RuntimeError("world advanced during bot command")
+        return response["players"]
+
+    def spawn_bot(self, name, pos):
+        return self._bot("spawn", name=name, pos=pos)
+
+    def order_bot(self, name, mode, target=""):
+        return self._bot("order", name=name, mode=mode, target=target)
+
+    def bots(self):
+        return self._bot("list")
+
+    def remove_bot(self, name):
+        return self._bot("remove", name=name)
+
+    def summon_mob(self, kind, pos, *, stationary=False):
+        return self._bot("summon", kind=kind, pos=pos, stationary=stationary)
+
     def blocks(self, positions):
         return self._read("blocks", positions=positions)
 

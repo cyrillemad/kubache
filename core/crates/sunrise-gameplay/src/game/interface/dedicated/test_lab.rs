@@ -12,10 +12,14 @@ use std::{
 use sunrise_game_data::Result;
 
 mod blueprint;
+mod bots;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Bot {
+        command: bots::Command,
+    },
     Status,
     Step {
         ticks: u32,
@@ -114,6 +118,7 @@ impl Edit {
 }
 
 pub(super) struct Lab {
+    bots: bots::Roster,
     left: u32,
     start_tick: i64,
     started: Instant,
@@ -168,6 +173,7 @@ impl Lab {
             return Err("test lab requires loopback, no RCON/query, no pause or scene gate".into());
         }
         Ok(Some(Self {
+            bots: bots::Roster::default(),
             left: 0,
             start_tick: 0,
             started: Instant::now(),
@@ -202,6 +208,7 @@ impl Lab {
             };
             let tick = game.common.world.game_time;
             let value = match request {
+                Request::Bot { command } => self.bots.execute(game, command),
                 Request::Capture { name, origin, size } => {
                     blueprint::capture(game, &name, origin, size)
                 }
@@ -288,6 +295,7 @@ impl Lab {
             };
             reply(value)?;
         }
+        self.bots.tick(game);
         Ok(true)
     }
 
