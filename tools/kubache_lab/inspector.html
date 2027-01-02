@@ -67,6 +67,17 @@ input[type=range]{width:100%;margin:0;accent-color:var(--accent);cursor:pointer;
 .gauge div{height:100%;background:#158e79}
 details{padding:12px 16px;border-top:1px solid var(--line)}summary{cursor:pointer}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 #empty{padding:32px;text-align:center;color:var(--muted)}#points{width:100%;margin-bottom:14px}
+#comparison{margin-bottom:22px}
+#comparison .bar{flex-wrap:wrap}
+#comparison .case{display:grid;grid-template-columns:minmax(140px,1fr) minmax(165px,2fr) auto;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line)}
+#comparison .case:last-child{border-bottom:none}
+#comparison .case.current{background:#f7fbfa;box-shadow:inset 4px 0 var(--accent)}
+#comparison .case strong,#comparison .case small{overflow-wrap:anywhere;display:block}
+#comparison button{font-family:var(--mono);padding:5px 14px}
+#comparison button.current{background:var(--ink);color:white}
+#comparison .reason{font:12px/1.6 var(--mono);color:var(--red);overflow-wrap:anywhere}
+@media(max-width:690px){#comparison .case{grid-template-columns:1fr auto;gap:6px}
+#comparison .case>div:nth-child(2){grid-row:2;grid-column:1/-1}}
 footer{margin:14px 0;color:var(--muted);font-size:12px}
 @media(max-width:1030px){.grid{grid-template-columns:minmax(320px,1fr) 300px}.nav{grid-column:1/-1}#steps{display:flex}.step{min-width:170px}header select{margin-left:0}}
 @media(max-width:690px){.grid{grid-template-columns:100%}#absolute{margin-left:0}main{margin:12px auto}.timeline{padding:12px}header{gap:9px}.transport button{min-width:32px;padding:7px}#detail{max-height:none}}
@@ -77,6 +88,7 @@ footer{margin:14px 0;color:var(--muted);font-size:12px}
 <select id="reports" aria-label="Отчёт"></select><button id="open">Открыть JSON</button><input hidden type="file" id="files" accept=".json" multiple>
 </header>
 <main>
+<section id="comparison" hidden></section>
 <div class="heading"><div class="row"><h1 id="title">Эксперимент</h1><span class="tag" id="status"></span></div><span id="meta" class="small"></span></div>
 <button id="error" hidden></button>
 <section class="timeline">

@@ -3,13 +3,16 @@ import json
 from pathlib import Path
 
 
-def export_html(path, reports):
+def export_html(path, reports, *, suite=None):
     root = Path(__file__).parent
     template = (root / "inspector.html").read_text(encoding="utf8")
     script = (root / "inspector.js").read_text(encoding="utf8")
     payload = json.dumps(reports, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     # Stop even a report containing an HTML closing script tag from leaving its data element.
     html = template.replace("/* SCRIPT */", script).replace("/* REPORTS */", payload.replace("<", "\\u003c"))
+    if suite is not None:
+        data = json.dumps(suite, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
+        html = html.replace("<main>", '<main><script type="application/json" id="suite">' + data + '</script>', 1)
     path.write_text(html, encoding="utf8")
 
 

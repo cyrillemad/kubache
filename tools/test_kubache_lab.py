@@ -1,5 +1,6 @@
 """Run with python -B -m unittest discover -s tools -p test_kubache_lab.py."""
 import gzip
+from copy import deepcopy
 import io
 import json
 import queue
@@ -7,9 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
-from kubache_lab import fan_wash, scenario, snapshots
+import regression_lab
+
+from kubache_lab import fan_wash, regression, scenario, snapshots
 from kubache_lab.visual import write_report
 from kubache_lab.server import World
 from kubache_lab.native import BLUEPRINTS, NativeWorld, PREFIX, stage_blueprints
@@ -22,6 +25,71 @@ def world_with(*lines):
         output.put("System chat: " + line)
     output.put(None)
     return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        trace = dict(events=[
+            dict(tick=10, rows=[dict(pos=[1, 2, 3], amount=3)]),
+            dict(tick=12, rows=[dict(pos=[1, 2, 3], amount=2)]),
+            dict(tick=14, rows=[dict(pos=[1, 2, 3], amount=1)]),
+        ], failure=None)
+        result = dict(timeline=trace, metrics=dict(checks=5), elapsed_ns=810)
+        self.a = dict(build="a", passed=True, scenario=dict(steps=[dict(id="balance")]),
+                      steps=[dict(id="balance", op="timeline", start_tick=10, end_tick=15, result=result)])
+        self.b = deepcopy(self.a)
+        self.b["build"] = "b"
+        self.result = self.b["steps"][0]["result"]
+
+    def test_service_counters_ignored_but_transient_change_detected(self):
+        self.result.update(metrics=dict(checks=900), elapsed_ns=5000)
+        self.assertEqual(regression.compare(self.a, self.b)["status"], "passed")
+        self.result["timeline"]["events"][1]["rows"][0]["amount"] = 4
+        comparison = regression.compare(self.a, self.b)
+        self.assertEqual((comparison["step"], comparison["tick"]), ("balance", 12))
+        self.assertEqual(comparison["diff"], dict(path="/timeline/events/1/rows/0/amount", a=2, b=4))
+
+    def test_missing_event_and_drift(self):
+        events = self.result["timeline"]["events"]
+        events[1]["tick"] = 13
+        self.assertEqual(regression.compare(self.a, self.b)["tick"], 12)
+        events.pop(1)
+        self.assertEqual(regression.compare(self.a, self.b)["tick"], 12)
+
+    def test_matching_failures_are_not_success(self):
+        self.b.update(passed=False, failure=dict(step="balance", tick=12))
+        self.assertEqual(regression.compare(self.a, self.b)["status"], "candidate_failed")
+        self.a.update(passed=False, failure=self.b["failure"])
+        self.assertEqual(regression.compare(self.a, self.b)["status"], "baseline_failed")
+        self.b.update(error="server failed")
+        self.assertEqual(regression.compare(self.a, self.b)["status"], "error")
+
+    def test_missing_field_is_not_null_and_bool_is_not_number(self):
+        self.assertEqual(regression.difference({}, {"value": None})["missing"], "a")
+        self.assertIsNotNone(regression.difference(False, 0))
+        self.assertIsNone(regression.difference({"a": 1, "b": 2}, {"b": 2, "a": 1}))
+
+    def test_suite_continues_after_difference_and_returns_failure(self):
+        bad = deepcopy(self.b)
+        bad["steps"][0]["result"]["timeline"]["events"][1]["rows"][0]["amount"] = 4
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "reports"
+            config = SimpleNamespace(a=Path(__file__), b=Path(__file__))
+            jobs = [(name, self.a["scenario"], None) for name in ("first", "second")]
+            with patch.object(regression_lab, "run_case", side_effect=[self.a, bad, self.a, self.b]), \
+                    patch("builtins.print"), self.assertRaises(SystemExit) as raised:
+                regression_lab.run(config, out, jobs, [])
+            self.assertEqual(raised.exception.code, 1)
+            summary = json.loads((out / "suite.json").read_text(encoding="utf8"))
+            self.assertFalse(summary["passed"])
+            self.assertEqual([c["status"] for c in summary["cases"]], ["different", "passed"])
+            self.assertEqual(summary["cases"][0]["tick"], 12)
+            self.assertIn('id="suite"', (out / "index.html").read_text(encoding="utf8"))
+
+    def test_defaults_only_restore_the_resume_case(self):
+        jobs = regression_lab.plan([], Path("saved"))
+        self.assertEqual([source for _, _, source in jobs], [None, None, None, Path("saved")])
+        self.assertEqual(jobs[-1][0], "resume-hopper")
 
 
 class VisualTests(unittest.TestCase):
@@ -40,7 +108,7 @@ class VisualTests(unittest.TestCase):
 
 class ScenarioTests(unittest.TestCase):
     def test_examples_validate(self):
-        for name in ("hopper", "resume-hopper", "fan-drive"):
+        for name in ("hopper", "resume-hopper", "fan-drive", "tanks"):
             with self.subTest(name=name):
                 scenario.load(Path(__file__).parent / "scenarios" / (name + ".json"))
 

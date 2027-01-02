@@ -37,23 +37,29 @@ def run(args, spec):
     out = args.out.resolve()
     if args.restore and (out.is_relative_to(args.restore.resolve())
                          or (args.checkpoint and args.checkpoint.resolve().is_relative_to(args.restore.resolve()))):
-        parser.error("output and new checkpoint must be outside the restored snapshot")
+        raise ValueError("output and new checkpoint must be outside the restored snapshot")
+    report = run_case(config, out, spec, build=args.build, blueprints=args.blueprint,
+                      restore=args.restore, checkpoint=args.checkpoint)
+    if not report["passed"]:
+        raise SystemExit(f"Scenario failed: {report.get('failure') or report.get('error')}")
+
+
+def run_case(config, out, spec, *, build, blueprints=(), restore=None, checkpoint=None):
+    """Run one isolated case. Keep server errors in the report for suite callers."""
     out.mkdir(parents=True, exist_ok=False)
     path = out / "report.json"
-    report = dict(scenario=spec, build=args.build, passed=False)
+    report = dict(scenario=spec, build=build, passed=False, steps=[])
     try:
-        with instance(config, out, "scenario", args.blueprint, restore=args.restore,
-                      checkpoint=args.checkpoint, build=args.build) as world:
+        with instance(config, out, "scenario", blueprints, restore=restore,
+                      checkpoint=checkpoint, build=build) as world:
             execute(world, spec, report)
     except Exception as exc:
         report["passed"] = False
-        report["error"] = str(exc)
-        raise
+        report["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         write_report(path, report)
         print(path)
-    if not report["passed"]:
-        raise SystemExit(f"Scenario failed: {report['failure']}")
+    return report
 
 
 if __name__ == "__main__":

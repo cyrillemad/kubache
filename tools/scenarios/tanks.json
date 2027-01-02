@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "id": "tank-levels", "op": "timeline", "ticks": 40,
+      "positions": [[120,75,-341], [137,73,-346]],
+      "assertions": [
+        {"kind":"equals","pos":[120,75,-341],"path":"/mod/tank/fluid","value":"createdieselgenerators:crude_oil"},
+        {"kind":"equals","pos":[120,75,-341],"path":"/mod/tank/amount_mb","value":24000},
+        {"kind":"equals","pos":[137,73,-346],"path":"/mod/tank/amount_mb","value":0}
+      ]
+    }
+  ]
+}

@@ -135,6 +135,13 @@ function selectStep(i) {
 }
 function show(n) {
   stop();
+  for(const button of $("comparison").querySelectorAll("button")) {
+    const active=Number(button.dataset.report)===Number(n);
+    button.classList.toggle("current",active);
+    button.setAttribute("aria-pressed",String(active));
+  }
+  for(const row of $("comparison").querySelectorAll(".case"))
+    row.classList.toggle("current",!!row.querySelector("button.current"));
   model = reports[n].model;
   index = -1;
   $("reports").value = n;
@@ -424,6 +431,58 @@ document.addEventListener("keydown",e=>{
   else return;
   e.preventDefault();
 });
+function compareView(suite) {
+  const panel=$("comparison");
+  panel.hidden=false;
+  const heading=node("div",null,"bar");
+  const passed=suite.cases.filter(c=>c.status==="passed").length;
+  const hash=k=>suite.builds[k].sha256.slice(0,10);
+  heading.append(node("h2","Регрессионные проверки"),
+    node("span","A · "+hash("a")+"   /   B · "+hash("b"),"small mono"),
+    node("span","Совпало "+passed+" из "+suite.total,"tag"+(suite.passed?"":" bad")));
+  panel.append(heading);
+  const labels={passed:"Совпало",different:"Расхождение",error:"Ошибка запуска или шага",
+    candidate_failed:"Сбой B",baseline_failed:"Сбой эталона A"};
+  let firstIssue;
+  suite.cases.forEach((c,i)=>{
+    const row=node("div",null,"case");
+    const title=node("div"), info=node("div"), links=node("div",null,"row");
+    title.append(node("strong",c.name),node("small",c.source==="checkpoint"?"Из снимка":"Свежая копия"));
+    const step=c.step??c.failure?.step, at=c.tick??c.failure?.tick;
+    info.append(node("span",labels[c.status],"tag"+(c.status==="passed"?"":" bad")));
+    if(step)info.append(node("small",step+(at!=null?" · тик "+fmt(at):"")));
+    if(c.diff) {
+      const val=k=>c.diff.missing===k?"нет поля":JSON.stringify(c.diff[k]).slice(0,120);
+      info.append(node("div",c.diff.path+" · A "+val("a")+" / B "+val("b"),"reason"));
+    }
+    for(const [k,message] of Object.entries(c.errors||{}))
+      info.append(node("div",k.toUpperCase()+" · "+message,"reason"));
+    for(const [j,key] of ["A","B"].entries()) {
+      const id=i*2+j;
+      const button=node("button",key);
+      button.dataset.report=id;
+      button.setAttribute("aria-label",c.name+" · "+key);
+      button.onclick=()=>{
+        show(id);
+        const idx=model.steps.findIndex(s=>s.id===step);
+        if(idx<0)return;
+        const s=model.steps[idx];
+        const t=Math.min(s.end_tick,Math.max(s.start_tick,at??s.end_tick));
+        const match=c.diff?.path.match(/^\/timeline\/events\/(\d+)\/rows\/(\d+)/);
+        const pos=match?s.result?.timeline?.events[match[1]]?.rows[match[2]]?.pos:s.command?.pos;
+        if(validPos(pos))selected=pos.join(",");
+        seek(t,idx);
+        centerBlock();
+      };
+      if(c.status!=="passed" && !firstIssue &&
+          (c.status==="baseline_failed" || c.errors?.a ? j===0 : j===1)) firstIssue=button;
+      links.append(button);
+    }
+    row.append(title,info,links);
+    panel.append(row);
+  });
+  if(firstIssue)firstIssue.click();else show(0);
+}
 function register(name,data) {
   const parsed=normalize(data);
   reports.push({name,model:parsed});
@@ -447,5 +506,6 @@ document.addEventListener("dragover",e=>e.preventDefault());
 document.addEventListener("drop",e=>{e.preventDefault();loadFiles([...e.dataTransfer.files]);});
 try {
   for(const r of JSON.parse($("data").textContent)) register(r.name,r.data);
-  show(0);
+  if($("suite"))compareView(JSON.parse($("suite").textContent));
+  else show(0);
 } catch(e) {problem(e);}
