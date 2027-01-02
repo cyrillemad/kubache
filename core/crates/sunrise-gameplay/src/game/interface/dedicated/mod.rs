@@ -46,6 +46,8 @@ use sunrise_gameplay::dedicated::predicate_graph;
 pub mod report;
 #[cfg(feature = "state-digest")]
 mod scene_ticks;
+#[cfg(feature = "test-lab")]
+mod test_lab;
 mod status;
 mod transfer;
 
@@ -996,6 +998,8 @@ impl crate::game::ServerGame<'_> {
         let bind = (!props.server_ip.is_empty())
             .then(|| props.server_ip.parse().ok())
             .flatten();
+        #[cfg(feature = "test-lab")]
+        let mut lab = test_lab::Lab::from_env(&props)?;
         let listener = match sunrise_sim::lan::Lan::bind(bind, port) {
             Ok(listener) => listener,
             Err(e) => {
@@ -1363,6 +1367,13 @@ impl crate::game::ServerGame<'_> {
             log("INFO", "Scene tick gate ready");
         }
         while !self.stop_now(&state) {
+            #[cfg(feature = "test-lab")]
+            if let Some(lab) = &mut lab {
+                if !lab.before_tick(self, &mut state, watchdog.as_deref())? {
+                    break;
+                }
+                next = Instant::now();
+            }
             #[cfg(feature = "state-digest")]
             if let Some(scene) = &mut scene {
                 if !scene.before_tick(self, &mut state)? {
@@ -1390,6 +1401,8 @@ impl crate::game::ServerGame<'_> {
                         true
                     }
                 };
+                #[cfg(feature = "test-lab")]
+                let console_on_tick = console_on_tick && lab.is_none();
                 if console_on_tick {
                     while let Ok(line) = state.console.try_recv() {
                         self.console_line(&mut state, &line);
@@ -1514,6 +1527,11 @@ impl crate::game::ServerGame<'_> {
             #[cfg(feature = "state-digest")]
             if let Some(scene) = &mut scene {
                 scene.fence(self, true)?;
+                continue;
+            }
+            #[cfg(feature = "test-lab")]
+            if let Some(lab) = &mut lab {
+                lab.after_tick(self)?;
                 continue;
             }
             let wait_start = Instant::now();

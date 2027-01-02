@@ -7,6 +7,8 @@
 mod_platform::__install_engine_test_platform!();
 
 extern crate self as sunrise_client;
+#[cfg(feature = "test-lab")]
+pub use sunrise_gameplay::register_lab_metrics;
 #[cfg(feature = "client")]
 pub use sunrise_client_lib::carrier_store;
 #[cfg(feature = "client")]

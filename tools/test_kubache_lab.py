@@ -1,5 +1,6 @@
 """Run with python -B -m unittest discover -s tools -p test_kubache_lab.py."""
 import io
+import json
 import queue
 from types import SimpleNamespace
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import Mock, call
 
 from kubache_lab import fan_wash
 from kubache_lab.server import World
+from kubache_lab.native import NativeWorld, PREFIX
 from run_lab import compare
 
 
@@ -16,6 +18,42 @@ def world_with(*lines):
         output.put("System chat: " + line)
     output.put(None)
     return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class NativeTests(unittest.TestCase):
+    def connect(self, *responses):
+        lines = queue.Queue()
+        lines.put("unrelated server log")
+        stats = dict(ledger=1, efficient=1, held=28, checks=0, mismatches=0)
+        for response in (dict(tick=12, metrics=stats), *responses):
+            lines.put(PREFIX + json.dumps(response))
+        lines.put(None)
+        return NativeWorld(SimpleNamespace(stdin=io.StringIO()), lines)
+
+    def test_edits_are_fenced_before_live_reads(self):
+        world = self.connect(dict(tick=12, applied=1), dict(tick=12, blocks=["minecraft:stone"]),
+                             dict(tick=12, items=[]))
+        world.set_block((2, 3, 4), "minecraft:stone")
+        self.assertEqual(world.blocks([(2, 3, 4)]), ["minecraft:stone"])
+        self.assertEqual(world.items((0, 0, 0), (5, 5, 5)), [])
+        requests = [json.loads(s) for s in world.proc.stdin.getvalue().splitlines()]
+        self.assertEqual([r["op"] for r in requests], ["status", "edit", "blocks", "items"])
+        self.assertEqual(requests[1]["edits"][0]["pos"], [2, 3, 4])
+
+    def test_step_checks_ledger_and_elapsed_time(self):
+        stats = dict(ledger=1, efficient=1, held=28, checks=3, mismatches=0)
+        result = dict(tick=15, ticks=3, elapsed_ns=7500000, metrics=stats)
+        self.assertEqual(self.connect(result).step(3), 2.5)
+        stats["mismatches"] = 1
+        with self.assertRaisesRegex(RuntimeError, "invalid simulation state"):
+            self.connect(result).step(3)
+
+    def test_failed_edit_does_not_start_simulation(self):
+        world = self.connect(dict(error="edit failed", applied=0))
+        world.drop((1, 2, 3), "minecraft:sand", 4)
+        with self.assertRaisesRegex(RuntimeError, "edit failed"):
+            world.step(4)
+        self.assertNotIn('"step"', world.proc.stdin.getvalue())
 
 
 class ServerTests(unittest.TestCase):

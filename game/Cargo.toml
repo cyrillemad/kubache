@@ -11,6 +11,7 @@ name = "kubache"
 path = "src/main.rs"
 
 [features]
+test-lab = ["sunrise-game/test-lab", "create/test-lab"]
 factory-recovery = ["dep:kubache-factory-recovery"]
 default = ["sunrise-game/default", "client-icon"]
 client-icon = ["dep:sunrise-client-input", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]

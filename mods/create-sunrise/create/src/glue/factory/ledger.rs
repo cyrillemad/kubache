@@ -95,6 +95,13 @@ fn restart(_store: &Store<ActiveLines>) -> Ledger {
     Ledger::default()
 }
 
+#[cfg(feature = "test-lab")]
+pub(crate) fn lab_counts() -> (u64, u64) {
+    LEDGERS.with_borrow(|l| {
+        (l.iter().map(|d| d.checks).sum(), l.iter().map(|d| d.mismatches).sum())
+    })
+}
+
 /// The line `create_debug ledger` prints.
 pub(crate) fn describe() -> String {
     if !super::ledger_enabled() {

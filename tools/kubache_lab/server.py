@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 
 import bench_factory_live as live
+from .native import NativeWorld
 
 
 def coordinates(pos):
@@ -104,9 +105,10 @@ class World:
 
 
 @contextmanager
-def server(config, game, dest, log):
+def server(config, game, dest, log, *, native=True):
     live.prepare(config, dest)
     env = dict(os.environ, SUNRISE_HOME=str(config.home), SUNRISE_STILL="1",
+               KUBACHE_TEST_LAB="1" if native else "0",
                KUBACHE_FACTORY="new", KUBACHE_FACTORY_PROFILE="efficient",
                KUBACHE_FACTORY_LEDGER="1", KUBACHE_CREATE_PROBE="0",
                KUBACHE_MATH_LIVE="0", KUBACHE_MATH_SHADOW="0", KUBACHE_FLOW_EXEC="0",
@@ -127,20 +129,28 @@ def server(config, game, dest, log):
 
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
-        world = World(proc, lines)
         try:
-            world._wait(r"Done \(")
-            world._send("tick freeze")
-            world._wait("The game is frozen")
-            world._state()
-            yield world
-            world._flush()
-            world._send("save-all flush")
-            world._wait("Saved the game")
+            if native:
+                world = NativeWorld(proc, lines)
+                yield world
+                world.flush()
+            else:
+                world = World(proc, lines)
+                world._wait(r"Done \(")
+                world._send("tick freeze")
+                world._wait("The game is frozen")
+                world._state()
+                yield world
+                world._flush()
+                world._send("save-all flush")
+                world._wait("Saved the game")
         finally:
             try:
                 if proc.poll() is None:
-                    world._send("stop")
+                    if native:
+                        proc.stdin.close()
+                    else:
+                        world._send("stop")
                     proc.wait(timeout=80)
             finally:
                 if proc.poll() is None:

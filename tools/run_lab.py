@@ -64,13 +64,18 @@ def run(config, out, order, windows, report):
         with TemporaryDirectory(dir=out, prefix="lab-") as tmp:
             dest = Path(tmp) / "instance"
             with (out / f"{name}.log").open("w", encoding="utf8") as log:
-                with server(config, game, dest, log) as world:
+                native = report["backend"] == "native"
+                with server(config, game, dest, log, native=native) as world:
                     phases = fan_wash.run(world, windows)
+                    if native:
+                        before_save = fan_wash.inspect_live(world)
             items = read_items(dest)
             state = saves.state(dest, seeds)
             row = dict(label=label, game=str(game), phases=phases, items=items,
                        machines=len(state[0]), belt_chunks=len(state[1]))
             report["runs"].append(row)
+            if native and items != before_save:
+                raise ValueError("live and saved items differ")
             row["output"] = fan_wash.verify(items)
             if reference is None:
                 reference = state
@@ -91,13 +96,15 @@ def run(config, out, order, windows, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
+    parser.add_argument("--legacy-console", action="store_true", help="pre-test-lab builds only")
     parser.add_argument("out", type=Path, help="new directory only")
     parser.add_argument("--quick", action="store_true", help="one AB pair, one window per phase")
     args = parser.parse_args()
     config = load_config(args.config)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(scenario="fan_wash", passed=False, runs=[], median_mspt={})
+    report = dict(scenario="fan_wash", passed=False, runs=[], median_mspt={},
+                  backend="console" if args.legacy_console else "native")
     try:
         run(config, out, "ab" if args.quick else "abba", 1 if args.quick else 4, report)
         report["passed"] = True

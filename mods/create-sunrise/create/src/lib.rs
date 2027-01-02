@@ -7,6 +7,23 @@
 mod glue;
 mod platform;
 
+/// Read between server ticks, on the same thread as the factory hooks.
+#[cfg(feature = "test-lab")]
+pub fn lab_metrics() -> Vec<(&'static str, u64)> {
+    let (checks, mismatches) = glue::factory::ledger::lab_counts();
+    let (efficient, patched, fallback, skipped) = glue::factory::profile::lab_profile();
+    vec![
+        ("checks", checks),
+        ("mismatches", mismatches),
+        ("held", glue::chunkload::lab_held() as u64),
+        ("efficient", u64::from(efficient && glue::factory::enabled())),
+        ("ledger", u64::from(glue::factory::ledger_enabled())),
+        ("patched", patched),
+        ("fallback", fallback),
+        ("skipped", skipped),
+    ]
+}
+
 #[cfg(feature = "math-shadow")]
 pub use glue::factory::shadow::chests::offline::journal as press_journal;
 

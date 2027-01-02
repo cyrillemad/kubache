@@ -24,6 +24,16 @@ def run(world, windows):
     return phases
 
 
+def inspect_live(world):
+    blocks = world.blocks(CELLS)
+    if blocks != ["create:encased_fan"] * len(CELLS):
+        raise ValueError(f"unexpected live rig: {Counter(blocks)}")
+    items = world.items((128, 176, -352), (144, 320, -336))
+    rows = sorted((*d["pos"], d["item"], d["count"], d["age"]) for d in items)
+    verify(rows)
+    return rows
+
+
 def verify(items):
     expected = {(x+2, y, z) for x, y, z in CELLS}
     actual = set()

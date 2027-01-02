@@ -7,6 +7,7 @@ publish = false
 description = "Create for Sunrise: the native mod (game glue on the mod API)"
 
 [features]
+test-lab = []
 math-shadow = ["factory/math"]
 addons = []
 default = ["addons"]

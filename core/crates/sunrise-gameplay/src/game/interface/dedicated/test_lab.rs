@@ -1,0 +1,226 @@
+//! Single-owner tick gate. Only the dedicated process's stdin can issue requests.
+//! Reads and edits happen on the server thread, outside the timed tick loop.
+use super::{ServerProperties, ServerState, Watchdog};
+use crate::game::ServerGame;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    sync::mpsc::RecvTimeoutError,
+    time::{Duration, Instant},
+};
+use sunrise_game_data::Result;
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Status,
+    Step { ticks: u32 },
+    Blocks { positions: Vec<[i32; 3]> },
+    Items { min: [f64; 3], max: [f64; 3] },
+    Edit { edits: Vec<Edit> },
+    Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Edit {
+    Set {
+        pos: [i32; 3],
+        block: String,
+    },
+    Fill {
+        start: [i32; 3],
+        end: [i32; 3],
+        block: String,
+    },
+    Drop {
+        pos: [f64; 3],
+        item: String,
+        count: u8,
+    },
+}
+
+impl Edit {
+    // Use the game's placement, neighbour updates and item spawning semantics.
+    fn command(self) -> Option<String> {
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":_./-".contains(&b))
+        };
+        let block_id = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":_./-[]=,".contains(&b))
+        };
+        match self {
+            Self::Set {
+                pos: [x, y, z],
+                block,
+            } if block_id(&block) => Some(format!("setblock {x} {y} {z} {block}")),
+            Self::Fill {
+                start: [x, y, z],
+                end: [a, b, c],
+                block,
+            } if block_id(&block) => Some(format!("fill {x} {y} {z} {a} {b} {c} {block}")),
+            Self::Drop {
+                pos: [x, y, z],
+                item,
+                count,
+            } if valid(&item) && (1..=64).contains(&count) => Some(format!(
+                r#"summon item {x} {y} {z} {{Item:{{id:"{item}",count:{count}}},PickupDelay:32767s}}"#
+            )),
+            _ => None,
+        }
+    }
+}
+
+pub(super) struct Lab {
+    left: u32,
+    start_tick: i64,
+    started: Instant,
+    ticks: u32,
+}
+
+fn reply(value: Value) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "KUBACHE_LAB/1 {value}")?;
+    out.flush()?;
+    Ok(())
+}
+
+impl Lab {
+    pub(super) fn from_env(props: &ServerProperties) -> Result<Option<Self>> {
+        if std::env::var("KUBACHE_TEST_LAB").as_deref() != Ok("1") {
+            return Ok(None);
+        }
+        if props.server_ip != "127.0.0.1"
+            || props.enable_rcon
+            || props.enable_query
+            || props.pause_when_empty_seconds != 0
+            || std::env::var("SUNRISE_TEST_SCENE_TICKS").as_deref() == Ok("1")
+        {
+            return Err("test lab requires loopback, no RCON/query, no pause or scene gate".into());
+        }
+        Ok(Some(Self {
+            left: 0,
+            start_tick: 0,
+            started: Instant::now(),
+            ticks: 0,
+        }))
+    }
+
+    pub(super) fn before_tick(
+        &mut self,
+        game: &mut ServerGame<'_>,
+        state: &mut ServerState,
+        watchdog: Option<&Watchdog>,
+    ) -> Result<bool> {
+        while self.left == 0 {
+            if game.stop_now(state) {
+                return Ok(false);
+            }
+            if let Some(watchdog) = watchdog {
+                watchdog.tick_due(Instant::now(), game.common.clock.tick_duration());
+            }
+            let line = match state.console.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+            };
+            let request = match serde_json::from_str::<Request>(&line) {
+                Ok(r) => r,
+                Err(e) => {
+                    reply(json!({"error": e.to_string()}))?;
+                    continue;
+                }
+            };
+            let tick = game.common.world.game_time;
+            let value = match request {
+                Request::Stop => {
+                    reply(json!({"stopping":true}))?;
+                    return Ok(false);
+                }
+                Request::Step { ticks } if (1..=1_000_000).contains(&ticks) => {
+                    self.ticks = ticks;
+                    self.left = ticks;
+                    self.start_tick = tick;
+                    self.started = Instant::now();
+                    break;
+                }
+                Request::Status => json!({"tick":tick,"dimension":game.common.dim.id(),
+                    "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}),
+                Request::Blocks { positions } if positions.len() <= 4096 => {
+                    let blocks: Vec<_> = positions
+                        .into_iter()
+                        .map(|[x, y, z]| {
+                            let world = &game.common.world;
+                            world.loaded(x, z).then(|| {
+                                let block = world.block(x, y, z);
+                                game.common.res.facts().get(block).name.to_string()
+                            })
+                        })
+                        .collect();
+                    json!({"tick":tick,"blocks":blocks})
+                }
+                Request::Items { min, max } if (0..3).all(|a| min[a] < max[a]) => {
+                    let items: Vec<_> = game
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .filter_map(|d| {
+                            let p = d.core.position;
+                            let pos = [p.x, p.y, p.z];
+                            (0..3).all(|a| (min[a]..max[a]).contains(&pos[a])).then(|| {
+                                json!({"id":d.core.id,"pos":pos,"item":d.stack.item.to_string(),
+                                   "count":d.stack.count,"age":d.age})
+                            })
+                        })
+                        .collect();
+                    json!({"tick":tick,"items":items})
+                }
+                Request::Edit { edits } if edits.len() <= 4096 => {
+                    let Some(commands) = edits
+                        .into_iter()
+                        .map(Edit::command)
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        reply(json!({"error":"invalid edit"}))?;
+                        continue;
+                    };
+                    let mut result = json!({"tick":tick,"applied":commands.len()});
+                    for (index, cmd) in commands.iter().enumerate() {
+                        let outcome = game.native_run_command_with_output(cmd);
+                        if !outcome.success {
+                            result = json!({"error":"edit failed","applied":index,
+                                            "command":cmd,"feedback":outcome.feedback});
+                            break;
+                        }
+                    }
+                    result
+                }
+                _ => json!({"error":"request outside test lab limits"}),
+            };
+            reply(value)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn after_tick(&mut self, game: &ServerGame<'_>) -> Result<()> {
+        self.left -= 1;
+        if self.left == 0 {
+            let elapsed = self.started.elapsed().as_nanos() as u64;
+            let tick = game.common.world.game_time;
+            if tick - self.start_tick != i64::from(self.ticks) {
+                return reply(
+                    json!({"error":"world tick mismatch","start":self.start_tick,"tick":tick}),
+                );
+            }
+            reply(json!({"tick":tick,"ticks":self.ticks,"elapsed_ns":elapsed,
+                         "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}))?;
+        }
+        Ok(())
+    }
+}

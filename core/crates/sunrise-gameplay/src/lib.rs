@@ -1,6 +1,23 @@
 //! Vanilla's logical side: the gameplay the server jar holds, common code included.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "test-lab")]
+type LabMetrics = fn() -> Vec<(&'static str, u64)>;
+
+#[cfg(feature = "test-lab")]
+static LAB_METRICS: std::sync::OnceLock<LabMetrics> = std::sync::OnceLock::new();
+
+/// Register the distribution's server-thread counters before startup.
+#[cfg(feature = "test-lab")]
+pub fn register_lab_metrics(read: LabMetrics) {
+    assert!(LAB_METRICS.set(read).is_ok());
+}
+
+#[cfg(feature = "test-lab")]
+fn lab_metrics() -> std::collections::BTreeMap<&'static str, u64> {
+    LAB_METRICS.get().into_iter().flat_map(|read| read()).collect()
+}
+
 #[cfg(test)]
 mod_platform::__install_engine_test_platform!();
 
