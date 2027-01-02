@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call
 
-from kubache_lab import fan_wash, snapshots
+from kubache_lab import fan_wash, scenario, snapshots
 from kubache_lab.server import World
 from kubache_lab.native import BLUEPRINTS, NativeWorld, PREFIX, stage_blueprints
 from run_lab import compare
@@ -21,6 +21,70 @@ def world_with(*lines):
         output.put("System chat: " + line)
     output.put(None)
     return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_examples_validate(self):
+        for name in ("hopper", "resume-hopper", "fan-drive"):
+            with self.subTest(name=name):
+                scenario.load(Path(__file__).parent / "scenarios" / (name + ".json"))
+
+    def test_validation_precedes_all_edits(self):
+        edit = dict(id="place", op="set_block", pos=[1, 2, 3], block="minecraft:stone")
+        for invalid in (
+            edit, dict(id="x", op="_request"), dict(id="x", op="step", ticks=True),
+            dict(id="x", op="step", ticks=1, typo=True),
+            dict(id="x", op="timeline", ticks=1, positions=[[1, 2, 3]],
+                 assertions=[dict(kind="item_total", positions=[[1, 2, 4]], item="stone", count=3)]),
+            dict(id="x", op="capture_blueprint", name="foo", size=[1, 1, 1], origin=[1, 2, 3],
+                 library="outside"),
+        ):
+            world = Mock()
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                scenario.execute(world, dict(version=1, steps=[edit, invalid]), {})
+            world.set_block.assert_not_called()
+
+    def test_wait_timeout_and_assertion_stop_before_next_step(self):
+        pos = [1, 2, 3]
+        for step, result in (
+            (dict(op="wait_until", pos=pos, ticks=3, condition=dict(kind="changed", path="/block")),
+             dict(matched=False, row=dict(pos=pos))),
+            (dict(op="timeline", ticks=3, positions=[pos]), dict(timeline=dict(failure=dict(tick=14)))),
+        ):
+            world = Mock(tick=11)
+
+            def advance(**args):
+                world.tick = 14
+                return result
+
+            getattr(world, step["op"]).side_effect = advance
+            report = {}
+            steps = [dict(step, id="watch"), dict(op="step", id="later", ticks=1)]
+            scenario.execute(world, dict(version=1, steps=steps), report)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["failure"]["tick"], 14)
+            self.assertEqual(report["steps"][0]["result"], result)
+            world.step.assert_not_called()
+
+    def test_expect_distinguishes_absent_null_and_false(self):
+        world = Mock(tick=15)
+        world.inspect.return_value = [{"a/b": {"~": None}, "value": False}]
+        for path, value, passed in (("/0/a~1b/~0", None, True), ("/0/missing", None, False),
+                                    ("/0/value", 0, False), ("/0/value", False, True)):
+            step = dict(id="read", op="inspect", positions=[[1, 2, 3]], expect={path: value})
+            report = {}
+            scenario.execute(world, dict(version=1, steps=[step]), report)
+            self.assertEqual(report["passed"], passed)
+
+    def test_edit_error_belongs_to_its_own_step(self):
+        world = Mock(tick=42)
+        world.flush.side_effect = RuntimeError("edit rejected")
+        step = dict(id="supply", op="put", pos=[1, 2, 3], slot=0, item="minecraft:stone")
+        report = {}
+        with self.assertRaisesRegex(RuntimeError, "edit rejected"):
+            scenario.execute(world, dict(version=1, steps=[step]), report)
+        self.assertEqual(report["failure"]["step"], "supply")
+        self.assertEqual(report["end_tick"], 42)
 
 
 class SnapshotTests(unittest.TestCase):

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "steps": [
+    {"id":"barrel", "op":"set_block", "pos":[132,180,-347], "block":"minecraft:barrel"},
+    {"id":"hopper", "op":"set_block", "pos":[132,181,-347], "block":"minecraft:hopper[facing=down]"},
+    {"id":"supply", "op":"put", "pos":[132,181,-347], "slot":0, "item":"minecraft:iron_ingot", "count":3},
+    {
+      "id":"first-transfer", "op":"wait_until", "pos":[132,180,-347], "ticks":20,
+      "condition":{"kind":"inventory", "item":"minecraft:iron_ingot", "at_least":1},
+      "expect":{"/ticks":1, "/row/inventory/stacks/0/count":1}
+    },
+    {
+      "id":"balance", "op":"timeline", "ticks":20,
+      "positions":[[132,181,-347],[132,180,-347]],
+      "assertions":[
+        {"kind":"item_total", "positions":[[132,181,-347],[132,180,-347]], "item":"minecraft:iron_ingot", "count":3}
+      ]
+    },
+    {
+      "id":"output", "op":"inspect", "positions":[[132,181,-347],[132,180,-347]],
+      "expect":{"/0/inventory/stacks":[], "/1/inventory/stacks":[{"slot":0,"item":"minecraft:iron_ingot","count":3}]}
+    }
+  ]
+}

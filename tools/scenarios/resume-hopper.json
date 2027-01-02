@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "id":"restored", "op":"inspect", "positions":[[132,181,-347],[132,180,-347]],
+      "expect":{"/0/inventory/stacks/0/count":2, "/1/inventory/stacks/0/count":1}
+    },
+    {
+      "id":"remaining", "op":"timeline", "ticks":20,
+      "positions":[[132,181,-347],[132,180,-347]],
+      "assertions":[
+        {"kind":"item_total", "positions":[[132,181,-347],[132,180,-347]], "item":"minecraft:iron_ingot", "count":3}
+      ]
+    },
+    {
+      "id":"output", "op":"inspect", "positions":[[132,181,-347],[132,180,-347]],
+      "expect":{"/0/inventory/stacks":[], "/1/inventory/stacks":[{"slot":0,"item":"minecraft:iron_ingot","count":3}]}
+    }
+  ]
+}

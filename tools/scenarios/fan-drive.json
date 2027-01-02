@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "steps": [
+    {"id":"fan", "op":"set_block", "pos":[131,180,-351], "block":"create:encased_fan[facing=east]"},
+    {"id":"motor", "op":"set_block", "pos":[130,180,-351], "block":"create:creative_motor[facing=east]"},
+    {
+      "id":"spin-up", "op":"wait_until", "pos":[131,180,-351], "ticks":40,
+      "condition":{"kind":"equals","path":"/mod/kinetics/rpm","value":16.0}
+    },
+    {
+      "id":"steady", "op":"timeline", "ticks":20, "positions":[[130,180,-351],[131,180,-351]],
+      "assertions":[
+        {"kind":"equals","pos":[131,180,-351],"path":"/mod/kinetics/overstressed","value":false},
+        {"kind":"equals","pos":[131,180,-351],"path":"/mod/kinetics/rpm","value":16.0},
+        {"kind":"equals","pos":[130,180,-351],"path":"/mod/kinetics/rpm","value":16.0}
+      ]
+    },
+    {"id":"disconnect", "op":"set_block", "pos":[130,180,-351], "block":"minecraft:air"},
+    {
+      "id":"stop", "op":"wait_until", "pos":[131,180,-351], "ticks":40,
+      "condition":{"kind":"equals","path":"/mod/kinetics/rpm","value":0.0}
+    }
+  ]
+}
