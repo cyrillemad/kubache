@@ -1,0 +1,87 @@
+"""Run with python -B -m unittest discover -s tools -p test_kubache_lab.py."""
+import io
+import queue
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call
+
+from kubache_lab import fan_wash
+from kubache_lab.server import World
+from run_lab import compare
+
+
+def world_with(*lines):
+    output = queue.Queue()
+    for line in lines:
+        output.put("System chat: " + line)
+    output.put(None)
+    return World(SimpleNamespace(stdin=io.StringIO()), output)
+
+
+class ServerTests(unittest.TestCase):
+    def test_rejected_edit_prevents_sprint(self):
+        world = world_with("Could not set the block")
+        world.set_block((1, 2, 3), "minecraft:air")
+        with self.assertRaisesRegex(RuntimeError, "setblock"):
+            world.step(400)
+        self.assertNotIn("tick sprint", world.proc.stdin.getvalue())
+
+    def test_tick_fence(self):
+        world = world_with("Changed the block at 1, 2, 3", "The game time is 17")
+        world.set_block((1, 2, 3), "minecraft:air")
+        with self.assertRaisesRegex(RuntimeError, "advanced during edit"):
+            world.step(400)
+
+    def test_check_each_window_from_real_start(self):
+        for tick, checks, errors, held in [(407, 400, 0, 28), (408, 400, 0, 28),
+                                          (407, 399, 0, 28), (407, 400, 1, 28),
+                                          (407, 400, 0, 0)]:
+            world = world_with("Sprint completed with 400 ticks per second, or 2.5 ms per tick",
+                               f"holding {held} chunks", f"ledger: checks {checks}, mismatches {errors}",
+                               f"The game time is {tick}")
+            world.tick = 7
+            if (tick, checks, errors, held) == (407, 400, 0, 28):
+                self.assertEqual(world.step(400), 2.5)
+            else:
+                with self.assertRaises(RuntimeError):
+                    world.step(400)
+
+    def test_no_multiline_commands(self):
+        world = world_with()
+        with self.assertRaises(ValueError):
+            world.set_block((1, 2, 3), "minecraft:air\nstop")
+        self.assertEqual(world.proc.stdin.getvalue(), "")
+
+
+class WashTests(unittest.TestCase):
+    def test_alpha_fixture_matches_original_commands(self):
+        world = Mock()
+        fan_wash.run(world, 4)
+        self.assertEqual(world.sample.call_args_list, [call(400, 4)] * 3)
+        self.assertEqual(world.set_block.call_count, 512)
+        self.assertEqual(world.drop.call_count, 192)
+        self.assertEqual(world.drop.call_args_list[0],
+                         call((133.5, 180.2, -350.5), "minecraft:gravel", 16))
+        self.assertEqual(world.drop.call_args_list[-1],
+                         call((133.5, 225.2, -336.5), "minecraft:sand", 16))
+
+    def setUp(self):
+        self.items = [(x+2.5, y+0.1, z+0.5, "minecraft:flint", 1, 42)
+                      for x, y, z in fan_wash.CELLS]
+
+    def test_negative_z_and_duplicate_cell(self):
+        self.assertEqual(fan_wash.verify(self.items)["cells"], 128)
+        self.items[0] = self.items[1]
+        with self.assertRaisesRegex(ValueError, "wrong cells"):
+            fan_wash.verify(self.items)
+
+    def test_leftover_input(self):
+        self.items.append((133.5, 180, -350.5, "minecraft:gravel", 1, 10))
+        with self.assertRaisesRegex(ValueError, "unexpected output"):
+            fan_wash.verify(self.items)
+
+    def test_duplicate_stack_and_age_are_detected(self):
+        baseline = dict(items=self.items, phases={})
+        for other in (self.items + self.items[:1], [(*self.items[0][:-1], 41)] + self.items[1:]):
+            with self.assertRaisesRegex(ValueError, "item delta"):
+                compare(baseline, dict(items=other, phases={}))

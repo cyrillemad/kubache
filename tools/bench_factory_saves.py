@@ -58,7 +58,7 @@ def nbt(raw):
     return root
 
 
-def chunk(root, x, z):
+def region_record(root, x, z):
     path = root / f"r.{x // 32}.{z // 32}.mca"
     with path.open("rb") as f:
         f.seek(4 * (x % 32 + 32 * (z % 32)))
@@ -69,7 +69,11 @@ def chunk(root, x, z):
         size, codec = struct.unpack(">IB", f.read(5))
         if codec != 2 or size < 2:
             raise ValueError("expected local zlib chunk")
-        result = nbt(zlib.decompress(f.read(size - 1)))
+        return nbt(zlib.decompress(f.read(size - 1)))
+
+
+def chunk(root, x, z):
+    result = region_record(root, x, z)
     if (result[b"xPos"], result[b"zPos"]) != ((3, struct.pack(">i", x)), (3, struct.pack(">i", z))):
         raise ValueError("region slot mismatch")
     return result
