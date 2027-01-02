@@ -18,6 +18,8 @@
 #![forbid(unsafe_code)]
 
 pub use sunrise_mod_host::BuiltInMod;
+#[cfg(feature = "test-lab")]
+pub use sunrise_client::register_lab_metrics;
 
 /// Identifies an executable as the game for launcher imports, without an API version or build id.
 pub const GAME_IDENTITY: [u8; sunrise_mod_package::game_identity::MARK.len()] =

@@ -27,13 +27,17 @@ def prepare(args, dest):
         for name in archive.namelist():
             if name.startswith(("world/dimensions/", "world/data/")):
                 archive.extract(name, dest)
-    shutil.copyfile(args.eula, dest / "eula.txt")
     cfg = dest / "sunrise-mod-data/create"
     cfg.mkdir(parents=True)
     (cfg / "chunkload.cfg").write_text("mode = always-active\n", encoding="utf8")
     seed = dest / "world/create/always-active.txt"
     seed.parent.mkdir(exist_ok=True)
     shutil.copyfile(args.seeds, seed)
+    prepare_server(args, dest)
+
+
+def prepare_server(args, dest):
+    shutil.copyfile(args.eula, dest / "eula.txt")
     (dest / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=28744\nwhite-list=true\nonline-mode=false\n"
         "enforce-secure-profile=false\nmax-players=1\nview-distance=5\nsimulation-distance=5\n"

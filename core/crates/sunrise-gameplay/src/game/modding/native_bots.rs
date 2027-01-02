@@ -59,6 +59,17 @@ impl crate::game::ServerGame<'_> {
         player: mod_api::PlayerRef,
         input: PlayerInput,
     ) -> Option<SimulatedMove> {
+        self.player_name(player)?;
+        self.simulate_player_body(player, input)
+    }
+
+    // Callers validate the player identity first. Test Lab owns connectionless
+    // players that deliberately have no online player name.
+    pub(in crate::game) fn simulate_player_body(
+        &mut self,
+        player: mod_api::PlayerRef,
+        input: PlayerInput,
+    ) -> Option<SimulatedMove> {
         if !self.native_authoritative() || !(input.yaw.is_finite() && input.pitch.is_finite()) {
             return None;
         }
@@ -69,7 +80,6 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let keys = input_keys(&input)?;
-        self.player_name(player)?;
         let (mut body, unswapped) = self.native_bot_body(player.uuid())?;
         body.yaw = input.yaw;
         body.pitch = input.pitch.clamp(-90.0, 90.0);

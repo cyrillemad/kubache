@@ -80,6 +80,13 @@ pub(crate) fn skipped() {
     });
 }
 
+#[cfg(feature = "test-lab")]
+pub(crate) fn lab_profile() -> (bool, u64, u64, u64) {
+    let s = settings();
+    let t = TOTALS.get();
+    (s.name == "efficient" && s.save_delta && s.pipe_events, t.changed, t.fallback, t.skipped)
+}
+
 pub(super) fn describe() -> String {
     let s = settings();
     let t = TOTALS.get();

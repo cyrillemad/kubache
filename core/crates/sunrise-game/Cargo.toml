@@ -26,6 +26,7 @@ path = "src/main.rs"
 test = false
 
 [features]
+test-lab = ["sunrise-client/test-lab"]
 # `sunrise-client-lib/default` adds no code (it is that crate's `audio`), but Cargo hashes feature
 # names: without it, `-p sunrise-game` and `-p sunrise-game -p sunrise-client-lib` (which turns on the library's
 # default) built the library and sunrise-client twice into one target folder.

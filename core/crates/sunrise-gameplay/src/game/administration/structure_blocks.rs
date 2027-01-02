@@ -70,7 +70,7 @@ impl ServerGame<'_> {
 
     /// `StructureTemplateManager.save`: the file under the world's
     /// `generated` folder.
-    fn write_template(&self, name: &str, tag: &Tag) -> bool {
+    pub(in crate::game::server_side) fn write_template(&self, name: &str, tag: &Tag) -> bool {
         let Some(file) = template_file(&self.server.world_root, name) else {
             return false;
         };
@@ -86,7 +86,7 @@ impl ServerGame<'_> {
     /// `StructureTemplate.fillFromWorld` for a box at `origin`: every block
     /// but structure voids with its block entity's data, and the entities
     /// (never players) in it.
-    fn template_from_world(
+    pub(in crate::game::server_side) fn template_from_world(
         &mut self,
         origin: [i32; 3],
         size: [i32; 3],

@@ -110,6 +110,7 @@ libc = { version = "0.2", features = ["extra_traits"], optional = true }
 sunrise-game-discovery = { path = "../sunrise-game-discovery" }
 
 [features]
+test-lab = ["sunrise-gameplay/test-lab"]
 parity-fixtures = [
     "test-support",
     "dep:bytemuck",

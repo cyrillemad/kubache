@@ -638,6 +638,11 @@ impl Subsystem for ChunkLoad {
 
 // ---- commands ----
 
+#[cfg(feature = "test-lab")]
+pub(crate) fn lab_held() -> usize {
+    with_state(|s| s.held_total()).unwrap_or(0)
+}
+
 fn info() -> Vec<String> {
     with_state(|s| {
         let mut lines = if s.config.mode==Mode::AlwaysActive {vec![format!("Chunk loading: mode always-active, holding {} chunks (uncapped), {} startup entries",s.held_total(),s.seeds.len())]}else{vec![format!(
