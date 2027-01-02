@@ -40,10 +40,29 @@ def arena(world, trace):
     world.fill(*wall, stone)
     world.order_bot("Ada", "hunt", pig)
     bot = observe(45)
-    if (not 135 <= bot["pos"][0] < 136 or bot["hits"] or bot["state"] != "chasing"
+    if (not 135 <= bot["pos"][0] < 136 or bot["hits"] or bot["state"] != "blocked"
             or bot["target"] != target or bot["target_health"] != initial_hp):
         raise RuntimeError("expected pursuit blocked by wall")
-    world.fill(*wall, "minecraft:air")
+    # The direct line stays closed. Move the opening while the bot approaches it.
+    first = ((134, 180, -349), (134, 183, -348))
+    world.fill(*first, "minecraft:air")
+    for _ in range(6):
+        bot = observe(3)
+        if bot["state"] == "detour" and bot["pos"][2] < -345.2:
+            break
+    else:
+        raise RuntimeError("bot did not notice opening")
+    world.fill(*first, stone)
+    world.fill((134, 180, -342), (134, 183, -341), "minecraft:air")
+    for _ in range(50):
+        bot = observe(2)
+        x, _, z = bot["pos"]
+        if bot["hits"]:
+            raise RuntimeError("attack before crossing the wall")
+        if 134 <= x < 135 and -342 < z < -340:
+            break
+    else:
+        raise RuntimeError("bot did not cross through the new opening")
     damaged = False
     for _ in range(60):
         bot = observe(5)
@@ -57,6 +76,25 @@ def arena(world, trace):
         raise RuntimeError("failed to kill target and resume search")
     if world.remove_bot("Ada") or world.bots():
         raise RuntimeError("bot still present")
+
+    # Running directly away would pin the player against the wall at x=138.
+    world.fill(*wall, "minecraft:air")
+    world.fill((138, 180, -351), (138, 183, -338), stone)
+    world.spawn_bot("Bea", (133.5, 180, -344.5))
+    world.summon_mob(pig, (131.5, 180, -344.5), stationary=True)
+    world.order_bot("Bea", "flee", pig)
+    turned = False
+    for _ in range(20):
+        bot = observe(5)
+        turned |= bot["state"] == "detour"
+        if bot["state"] == "safe":
+            break
+    x, _, z = bot["pos"]
+    if (not turned or bot["state"] != "safe" or bot["hits"] or x >= 138
+            or (x - 131.5)**2 + (z + 344.5)**2 < 64):
+        raise RuntimeError("bot did not retreat along wall")
+    if world.remove_bot("Bea"):
+        raise RuntimeError("second bot still present")
 
 
 def main():

@@ -3,6 +3,7 @@ use crate::game::ServerGame;
 use mod_api::{ActionOutcome, PlayerAction, PlayerInput, PlayerRef};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 
@@ -56,6 +57,119 @@ struct Bot {
     hits: u64,
     kills: u64,
     blocked: bool,
+    route: Route,
+}
+
+type Cell = [i32; 2];
+
+#[derive(Default)]
+struct Route {
+    goal: Option<(u32, Cell, i32)>,
+    steps: VecDeque<Cell>,
+    retry: u8,
+}
+
+fn walkable(game: &ServerGame<'_>, [x, z]: Cell, y: i32) -> bool {
+    let world = &game.common.world;
+    y > world.shape.min_y
+        && open(game, [x as f64, y as f64, z as f64])
+        && game
+            .common
+            .res
+            .facts()
+            .get(world.block(x, y - 1, z))
+            .full_collision
+}
+
+// Only invoked after a collision. Fixed neighbour order makes ties reproducible.
+fn detour(
+    start: Cell,
+    target: Cell,
+    flee: bool,
+    passable: impl Fn(Cell) -> bool,
+) -> VecDeque<Cell> {
+    let mut queue = VecDeque::from([start]);
+    let mut parent = HashMap::from([(start, start)]);
+    while let Some(mut cell @ [x, z]) = queue.pop_front() {
+        let dx = x - target[0];
+        let dz = z - target[1];
+        if if flee {
+            dx * dx + dz * dz >= 81
+        } else {
+            cell == target
+        } {
+            let mut route = VecDeque::new();
+            while cell != start {
+                route.push_front(cell);
+                cell = parent[&cell];
+            }
+            return route;
+        }
+        for next in [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]] {
+            if (next[0] - start[0]).abs() <= 16
+                && (next[1] - start[1]).abs() <= 16
+                && !parent.contains_key(&next)
+                && passable(next)
+            {
+                parent.insert(next, cell);
+                queue.push_back(next);
+            }
+        }
+    }
+    VecDeque::new()
+}
+
+impl Route {
+    fn steer(
+        &mut self,
+        game: &ServerGame<'_>,
+        pos: Pos,
+        id: u32,
+        target: Vec3,
+        flee: bool,
+        blocked: bool,
+        input: &mut PlayerInput,
+    ) -> Option<&'static str> {
+        let [x, y, z] = pos;
+        let y = y.floor() as i32;
+        let start = [x.floor() as i32, z.floor() as i32];
+        let end = [target.x.floor() as i32, target.z.floor() as i32];
+        let key = (id, end, y);
+        if self.goal != Some(key) {
+            *self = Self::default();
+        }
+        if self.retry > 0 {
+            self.retry -= 1;
+            return Some("blocked");
+        }
+        if self
+            .steps
+            .front()
+            .is_some_and(|&cell| !walkable(game, cell, y))
+        {
+            self.steps.clear();
+        }
+        if self.steps.is_empty() && (blocked || self.goal.is_some()) {
+            self.goal = Some(key);
+            self.steps = detour(start, end, flee, |cell| walkable(game, cell, y));
+            if self.steps.is_empty() {
+                self.retry = 9;
+                return Some("blocked");
+            }
+        }
+        while let Some(&[a, b]) = self.steps.front() {
+            let dx = x - (a as f64 + 0.5);
+            let dz = (b as f64 + 0.5) - z;
+            if dx * dx + dz * dz > 0.04 {
+                input.yaw = dx.atan2(dz).to_degrees() as f32;
+                input.forward = 1.0;
+                return Some("detour");
+            }
+            self.steps.pop_front();
+        }
+        self.goal = None;
+        None
+    }
 }
 
 fn open(game: &ServerGame<'_>, pos: Pos) -> bool {
@@ -131,6 +245,7 @@ impl Roster {
                     hits: 0,
                     kills: 0,
                     blocked: false,
+                    route: Route::default(),
                 });
             }
             Command::Order { name, mode, target } => {
@@ -144,6 +259,8 @@ impl Roster {
                 bot.kind = target;
                 bot.target = None;
                 bot.state = "ordered";
+                bot.route = Route::default();
+                bot.blocked = false;
             }
             Command::Remove { name } => {
                 let Some(i) = self.players.iter().position(|b| b.name == name) else {
@@ -243,6 +360,7 @@ impl Bot {
                 let yaw = (x - p.x).atan2(p.z - z).to_degrees() as f32;
                 input.yaw = if flee { yaw + 180.0 } else { yaw };
                 if flee && ds >= 64.0 {
+                    self.route = Route::default();
                     self.state = "safe";
                 } else if !flee
                     && ds <= 4.0
@@ -250,15 +368,35 @@ impl Bot {
                         == Some(true)
                 {
                     self.state = "attacking";
+                    self.route = Route::default();
                     if game.player_attack_strength_scale(self.player, 0.5)? >= 1.0 {
                         attack = Some(id)
                     }
                 } else {
-                    self.state = if flee { "fleeing" } else { "chasing" };
-                    input.forward = 1.0;
-                    input.sprint = flee || ds > 16.0;
-                    input.jump = self.blocked;
+                    let front = [
+                        (x - input.yaw.to_radians().sin() as f64 * 0.7).floor() as i32,
+                        (z + input.yaw.to_radians().cos() as f64 * 0.7).floor() as i32,
+                    ];
+                    let jump = self.blocked && walkable(game, front, y.floor() as i32 + 1);
+                    if let Some(state) = self.route.steer(
+                        game,
+                        [x, y, z],
+                        id,
+                        p,
+                        flee,
+                        self.blocked && !jump,
+                        &mut input,
+                    ) {
+                        self.state = state;
+                    } else {
+                        self.state = if flee { "fleeing" } else { "chasing" };
+                        input.forward = 1.0;
+                        input.sprint = flee || ds > 16.0;
+                        input.jump = jump;
+                    }
                 }
+            } else {
+                self.route = Route::default();
             }
         }
         let movement = game.simulate_player_body(self.player, input)?;
