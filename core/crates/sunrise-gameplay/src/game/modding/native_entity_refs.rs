@@ -613,6 +613,43 @@ impl crate::game::ServerGame<'_> {
         let _ = self.server_process_level_events();
         Ok(true)
     }
+    /// What a comparator beside the block at `pos` reads of it; `side` leads from it to `pos`.
+    pub(in crate::game) fn level_analog_output(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: sunrise_core::geometry::Direction,
+    ) -> Result<Option<u8>, mod_api::LevelReadError> {
+        if !self.native_level_write_allowed(level, pos) {
+            return Err(if self.level_handle_current(level) {
+                mod_api::LevelReadError::Unavailable
+            } else {
+                mod_api::LevelReadError::Stale
+            });
+        }
+        if !self.level_in_place(level) {
+            return Err(mod_api::LevelReadError::Unavailable);
+        }
+        let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let output = self
+            .with_level(|b, level, ticks| b.analog_output(level, ticks, at, side.opposite()));
+        Ok(output.map(|output| output as u8))
+    }
+    /// What a comparator reads of the only item frame at `pos` that faces `facing`.
+    pub(in crate::game) fn level_item_frame_analog_output(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        facing: sunrise_core::geometry::Direction,
+    ) -> Option<u8> {
+        use sunrise_world::level::LevelAccess;
+        if !self.level_in_place(level) {
+            return None;
+        }
+        let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level(|_, level, _| level.item_frame_analog_output(at, facing))
+            .map(|output| output as u8)
+    }
     /// `Behaviours::settle_snow` for the column of `pos`, off the level in place false.
     pub(in crate::game) fn level_settle_snow(
         &mut self,

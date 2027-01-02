@@ -118,6 +118,9 @@ pub(crate) mod mining_component_tests;
 #[path = "modding/mod_container_openers_tests.rs"]
 pub(crate) mod mod_container_openers_tests;
 #[cfg(test)]
+#[path = "modding/native_analog_read_tests.rs"]
+pub(crate) mod native_analog_read_tests;
+#[cfg(test)]
 #[path = "modding/native_biome_keys_tests.rs"]
 pub(crate) mod native_biome_keys_tests;
 #[cfg(test)]

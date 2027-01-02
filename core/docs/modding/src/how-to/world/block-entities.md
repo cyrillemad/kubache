@@ -15,6 +15,12 @@ belongs to the farther block. Reading that cell never loads a chunk.
 These correspond to NeoForge's `IBlockExtension.onNeighborChange` and
 `getWeakChanges`. With no parts, vanilla's comparator rules are unchanged.
 
+A block that reads its neighbour as a comparator does calls
+`level.analog_output(host, pos, side)`: `side` leads from the reader to `pos`, and
+`Ok(None)` means that the block has no such output. It answers for every block, mods'
+parts included, and unpacks unopened loot as a comparator does.
+`level.item_frame_analog_output(host, pos, facing)` is the same for an item frame.
+
 ## Extending block entity validity
 
 Use `Hooks::block_entity_type_add_blocks` after retaining block and type keys from
