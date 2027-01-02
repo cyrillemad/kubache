@@ -111,6 +111,7 @@ dependencies = [
  "factory",
  "getrandom",
  "log",
+ "serde_json",
  "sunrise-mod-api",
  "toml",
 ]

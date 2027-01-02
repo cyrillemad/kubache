@@ -17,6 +17,7 @@ enum Request {
     Status,
     Step { ticks: u32 },
     Blocks { positions: Vec<[i32; 3]> },
+    Inspect { positions: Vec<[i32; 3]> },
     Items { min: [f64; 3], max: [f64; 3] },
     Edit { edits: Vec<Edit> },
     Stop,
@@ -39,6 +40,12 @@ enum Edit {
         item: String,
         count: u8,
     },
+    Put {
+        pos: [i32; 3],
+        slot: u16,
+        item: String,
+        count: u8,
+    },
 }
 
 impl Edit {
@@ -55,6 +62,14 @@ impl Edit {
                     .all(|b| b.is_ascii_alphanumeric() || b":_./-[]=,".contains(&b))
         };
         match self {
+            Self::Put {
+                pos: [x, y, z],
+                slot,
+                item,
+                count,
+            } if valid(&item) && (1..=64).contains(&count) => Some(format!(
+                "item replace block {x} {y} {z} container.{slot} with {item} {count}"
+            )),
             Self::Set {
                 pos: [x, y, z],
                 block,
@@ -81,6 +96,33 @@ pub(super) struct Lab {
     start_tick: i64,
     started: Instant,
     ticks: u32,
+}
+
+// Read stored slots without opening a menu, generating loot, or loading columns.
+fn inspect(game: &ServerGame<'_>, pos: [i32; 3]) -> Value {
+    let [x, y, z] = pos;
+    let world = &game.common.world;
+    if !world.loaded(x, z) {
+        return json!({"pos":pos,"loaded":false});
+    }
+    let block = world.block(x, y, z);
+    let name = game.common.res.facts().get(block).name.to_string();
+    let inventory = game.block_container_size(pos).map(|size| {
+        let slots = world.block_entities.get(&(x, y, z)).unwrap().slots();
+        let stacks: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, stack)| {
+                let stack = stack.as_ref()?;
+                Some(json!({"slot":slot,"item":stack.item.to_string(),"count":stack.count}))
+            })
+            .collect();
+        json!({"size":size,"stacks":stacks})
+    });
+    let data = crate::LAB_INSPECTOR
+        .get()
+        .map(|read| read(game.common.dim.id(), pos));
+    json!({"pos":pos,"loaded":true,"block":name,"inventory":inventory,"mod":data})
 }
 
 fn reply(value: Value) -> Result<()> {
@@ -159,6 +201,13 @@ impl Lab {
                 }
                 Request::Status => json!({"tick":tick,"dimension":game.common.dim.id(),
                     "metrics":crate::lab_metrics(),"mod_tickets":game.mod_tickets_hold_any()}),
+                Request::Inspect { positions } if positions.len() <= 4096 => {
+                    let rows: Vec<_> = positions
+                        .into_iter()
+                        .map(|pos| inspect(game, pos))
+                        .collect();
+                    json!({"tick":tick,"inspect":rows})
+                }
                 Request::Blocks { positions } if positions.len() <= 4096 => {
                     let blocks: Vec<_> = positions
                         .into_iter()

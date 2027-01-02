@@ -66,6 +66,18 @@ class NativeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "advanced during read"):
             world.blocks([(2, 3, 4)])
 
+    def test_inspector_checks_order_and_flushes_slot_edits(self):
+        pos = (1, 2, 3)
+        row = dict(pos=list(pos), loaded=True, inventory=dict(size=27, stacks=[]))
+        world = self.connect(dict(tick=12, applied=1), dict(tick=12, inspect=[row]))
+        world.put(pos, 4, "minecraft:iron_ingot", 16)
+        self.assertEqual(world.inspect([pos]), [row])
+        edit = json.loads(world.proc.stdin.getvalue().splitlines()[1])
+        self.assertEqual(edit["edits"], [dict(kind="put", pos=list(pos), slot=4,
+                                               item="minecraft:iron_ingot", count=16)])
+        with self.assertRaisesRegex(RuntimeError, "wrong positions"):
+            self.connect(dict(tick=12, inspect=[row])).inspect([(3, 2, 1)])
+
 
 class ServerTests(unittest.TestCase):
     def test_rejected_edit_prevents_sprint(self):

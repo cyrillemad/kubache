@@ -7,6 +7,11 @@
 mod glue;
 mod platform;
 
+#[cfg(feature = "test-lab")]
+mod lab;
+#[cfg(feature = "test-lab")]
+pub use lab::lab_inspect;
+
 /// Read between server ticks, on the same thread as the factory hooks.
 #[cfg(feature = "test-lab")]
 pub fn lab_metrics() -> Vec<(&'static str, u64)> {

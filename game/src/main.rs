@@ -42,7 +42,7 @@ fn set_dock_icon() {
 
 fn main() {
     #[cfg(feature = "test-lab")]
-    sunrise_game::register_lab_metrics(create::lab_metrics);
+    sunrise_game::register_lab_metrics(create::lab_metrics, create::lab_inspect);
     #[cfg(feature = "factory-recovery")]
     kubache_factory_recovery::install();
     std::hint::black_box(&GAME_IDENTITY);

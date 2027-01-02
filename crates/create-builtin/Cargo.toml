@@ -13,7 +13,7 @@ description = "create-sunrise compiled from its vendored sources as a statically
 path = "../../mods/create-sunrise/create/src/lib.rs"
 
 [features]
-test-lab = []
+test-lab = ["dep:serde_json"]
 math-shadow = ["factory/math"]
 addons = []
 default = []
@@ -24,6 +24,7 @@ version = "0.2"
 optional = true
 
 [dependencies]
+serde_json = { version = "1", optional = true }
 toml = "1.1"
 mod-api = { package = "sunrise-mod-api", path = "../../core/crates/sunrise-mod-api" }
 create-engine = { path = "../../mods/create-sunrise/create/src/engine" }

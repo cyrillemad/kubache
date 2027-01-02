@@ -54,6 +54,10 @@ class NativeWorld:
     def drop(self, pos, item, count=1):
         self.pending.append(dict(kind="drop", pos=pos, item=item, count=count))
 
+    def put(self, pos, slot, item, count=1):
+        """Replace a container slot for fixture setup, using the game's item command."""
+        self.pending.append(dict(kind="put", pos=pos, slot=slot, item=item, count=count))
+
     def flush(self):
         if self.pending:
             result = self._request("edit", edits=self.pending)
@@ -70,6 +74,14 @@ class NativeWorld:
 
     def blocks(self, positions):
         return self._read("blocks", positions=positions)
+
+    def inspect(self, positions):
+        """Read loaded block, physical slots and mod state in the requested order."""
+        positions = [list(p) for p in positions]
+        rows = self._read("inspect", positions=positions)
+        if [row["pos"] for row in rows] != positions:
+            raise RuntimeError("inspector returned wrong positions")
+        return rows
 
     def items(self, minimum, maximum):
         return self._read("items", min=minimum, max=maximum)

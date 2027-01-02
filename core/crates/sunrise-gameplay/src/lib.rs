@@ -7,10 +7,17 @@ type LabMetrics = fn() -> Vec<(&'static str, u64)>;
 #[cfg(feature = "test-lab")]
 static LAB_METRICS: std::sync::OnceLock<LabMetrics> = std::sync::OnceLock::new();
 
+#[cfg(feature = "test-lab")]
+type LabInspector = fn(&str, [i32; 3]) -> serde_json::Value;
+
+#[cfg(feature = "test-lab")]
+static LAB_INSPECTOR: std::sync::OnceLock<LabInspector> = std::sync::OnceLock::new();
+
 /// Register the distribution's server-thread counters before startup.
 #[cfg(feature = "test-lab")]
-pub fn register_lab_metrics(read: LabMetrics) {
+pub fn register_lab_metrics(read: LabMetrics, inspect: LabInspector) {
     assert!(LAB_METRICS.set(read).is_ok());
+    assert!(LAB_INSPECTOR.set(inspect).is_ok());
 }
 
 #[cfg(feature = "test-lab")]
